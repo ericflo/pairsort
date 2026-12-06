@@ -93,7 +93,7 @@ pairsort.sorter().by("Which is clearer?", depth="Which goes deeper?").objective(
     .calibrated("profile.json").on_event(log_event).verbose().sort(items)
 ```
 
-Also supports `.asort(items)`, `.insert(result, new_items)`, `.ainsert(result, new_items)`, and any other option via `.option(name=value)`. Run `pairsort.audit_judge("vllm")` (or `pairsort audit --judge vllm`) to sanity-check any judge's accuracy, bias, and latency in 12 calls before a big sort.
+Also supports `.asort(items)`, `.insert(result, new_items)`, `.ainsert(result, new_items)`, `.compare(a, b)`, `.acompare(a, b)`, `.coupling(...)`, `.max_requests(...)`, and any other option via `.option(name=value)`. Run `pairsort.audit_judge("vllm")` (or `pairsort audit --judge vllm`) to sanity-check any judge's accuracy, bias, and latency in 12 calls before a big sort.
 
 ---
 

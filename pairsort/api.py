@@ -949,6 +949,14 @@ class Sorter:
         """Hard spend circuit breaker in USD."""
         return self.option(max_cost_usd=float(usd))
 
+    def max_requests(self, count: int) -> "Sorter":
+        """Hard request-count circuit breaker."""
+        return self.option(max_requests=int(count))
+
+    def coupling(self, name: str) -> "Sorter":
+        """Pairwise coupling method: 'auto', 'pkpd', 'bt', 'wlw', or 'winrate'."""
+        return self.option(coupling=name)
+
     def focus_top_k(self, k: int) -> "Sorter":
         """Focus active pair selection on the top-k boundary."""
         return self.option(focus_top_k=int(k))
@@ -1012,6 +1020,32 @@ class Sorter:
         return await ainsert(
             result, new_items, self._dims or None, judge=self._judge, model=self._model,
             cache=self._cache, pairs_per_item=pairs_per_item, **self._opts,
+        )
+
+    def compare(self, a, b, question: str | None = None) -> float:
+        """Compare two items head-to-head using this builder's configured judge, objective, key, and spend cap."""
+        q = question or (self._dims[0].question if self._dims else "Which is better?")
+        return compare(
+            a, b, q,
+            judge=self._judge,
+            objective=str(self._opts.get("objective") or ""),
+            model=self._model,
+            key=self._opts.get("key"),
+            cache=self._cache,
+            max_cost_usd=self._opts.get("max_cost_usd"),
+        )
+
+    async def acompare(self, a, b, question: str | None = None) -> float:
+        """Async counterpart to :meth:`compare`."""
+        q = question or (self._dims[0].question if self._dims else "Which is better?")
+        return await acompare(
+            a, b, q,
+            judge=self._judge,
+            objective=str(self._opts.get("objective") or ""),
+            model=self._model,
+            key=self._opts.get("key"),
+            cache=self._cache,
+            max_cost_usd=self._opts.get("max_cost_usd"),
         )
 
 

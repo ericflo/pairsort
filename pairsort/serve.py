@@ -21,8 +21,9 @@ import math
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
-from .backends.base import BudgetExceededError, Choice, JudgeBackend
+from .backends.base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend
 from .sorter import _sanitize_json
 
 DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
@@ -301,6 +302,19 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
     return out
 
 
+def _per_request_caps(backend: JudgeBackend, body: dict) -> tuple[float | None, int | None]:
+    from .tools import _effective_max_cost
+
+    max_cost = _effective_max_cost(body.get("max_cost_usd"), backend.max_cost_usd)
+    max_req = backend.max_requests
+    if body.get("max_requests") is not None:
+        rc = int(body["max_requests"])
+        if rc < 1:
+            raise ValueError(f"max_requests must be >= 1, got {body['max_requests']!r}")
+        max_req = rc if max_req is None else min(rc, max_req)
+    return max_cost, max_req
+
+
 def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     """Handle ``POST /v1/sort`` using the server's configured backend."""
     from .api import sort
@@ -312,6 +326,7 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     questions = body.get("questions") if "questions" in body else body.get("by")
     if not items or questions is None:
         raise ValueError("'items' and 'questions' (or 'by') are required")
+    max_cost, max_req = _per_request_caps(backend, body)
     extra_kw = {}
     for opt in (
         "objective",
@@ -328,7 +343,14 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     ):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
-    res = sort(items, _normalize_questions_arg(questions), judge=backend, **extra_kw)
+    res = sort(
+        items,
+        _normalize_questions_arg(questions),
+        judge=backend,
+        max_cost_usd=max_cost,
+        max_requests=max_req,
+        **extra_kw,
+    )
     return res.to_dict()
 
 
@@ -345,13 +367,22 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
     questions = body.get("questions") if "questions" in body else body.get("by")
     if not isinstance(raw_res, dict) or not new_items:
         raise ValueError("'result' (SortResult dict) and 'new_items' are required")
+    max_cost, max_req = _per_request_caps(backend, body)
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
     for opt in ("objective", "pairs_per_item", "coupling", "norm", "both_orders", "seed"):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
     norm_q = _normalize_questions_arg(questions) if questions is not None else None
-    updated = insert(existing, new_items, norm_q, judge=backend, **extra_kw)
+    updated = insert(
+        existing,
+        new_items,
+        norm_q,
+        judge=backend,
+        max_cost_usd=max_cost,
+        max_requests=max_req,
+        **extra_kw,
+    )
     return updated.to_dict()
 
 
@@ -363,8 +394,16 @@ def handle_compare(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError("request body must be a JSON object")
     if "a" not in body or "b" not in body:
         raise ValueError("'a' and 'b' are required")
+    max_cost, _ = _per_request_caps(backend, body)
     q = str(body.get("question") or "Which is better?")
-    p = compare(body["a"], body["b"], q, judge=backend, objective=str(body.get("objective") or ""))
+    p = compare(
+        body["a"],
+        body["b"],
+        q,
+        judge=backend,
+        objective=str(body.get("objective") or ""),
+        max_cost_usd=max_cost,
+    )
     verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
     return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
 
@@ -423,7 +462,8 @@ def serve(
             self.end_headers()
 
         def do_GET(self):  # noqa: N802
-            if self.path.rstrip("/") in ("", "/health"):
+            path = urlsplit(self.path).path.rstrip("/")
+            if path in ("", "/health"):
                 self._send(
                     200,
                     {
@@ -444,7 +484,7 @@ def serve(
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):  # noqa: N802
-            path = self.path.rstrip("/")
+            path = urlsplit(self.path).path.rstrip("/")
             valid_paths = ("/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate")
             if path not in _SYSTEMONE_PATHS and path not in _DECISIONS_PATHS and path not in valid_paths:
                 return self._send(404, {"error": "POST /v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, or /v1/estimate"})
@@ -471,8 +511,10 @@ def serve(
                     self._send(200, handle_compare(backend, body))
                 else:
                     self._send(200, handle_estimate(body))
-            except ValueError as e:
+            except (ValueError, TypeError, KeyError) as e:
                 self._send(400, {"error": str(e)})
+            except BackendUnavailable as e:
+                self._send(503, {"error": str(e)})
             except BudgetExceededError as e:
                 payload = {"error": str(e), "budget_exceeded": True}
                 if e.partial_result is not None:

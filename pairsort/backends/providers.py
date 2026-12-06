@@ -378,6 +378,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self.provider_name = provider_name
         self.name = provider_name
         self._require_api_key = require_api_key
+        if mode not in ("auto", "logprobs", "verbal"):
+            raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode
         self._extra_headers = dict(extra_headers or {})
         self._extra_body = dict(extra_body or {})
@@ -933,6 +935,8 @@ class GeminiJudge(_HTTPJudgeBase):
         self._key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self._base_url = (base_url or self.BASE_URL).rstrip("/")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
+        if mode not in ("auto", "logprobs", "verbal"):
+            raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode
         self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
 

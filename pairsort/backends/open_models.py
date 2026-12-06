@@ -135,16 +135,57 @@ class InProcessSystemOne(JudgeBackend):
         super().__init__(cache_dir=cache_dir, **kw)
         self._fn = fn
         self.name = name
+        self._label_masses: list[float] = []
+
+    @property
+    def mean_label_mass(self) -> float | None:
+        if not self._label_masses:
+            return None
+        return float(sum(self._label_masses) / len(self._label_masses))
 
     def _answer(self, state, questions):
         wire = {k: q.to_wire() for k, q in questions.items()}
         res = self._fn(state, wire)
         self.usage.add(requests=1)
         if isinstance(res, dict):
-            answers = res.get("answers") or res.get("decisions") or res.get("results") or res
+            diag = res.get("diagnostics")
+            if isinstance(diag, dict) and diag.get("label_mass") is not None:
+                try:
+                    lm = float(diag["label_mass"])
+                    if lm == lm and abs(lm) != float("inf"):
+                        self._label_masses.append(min(max(lm, 0.0), 1.0))
+                except (TypeError, ValueError):
+                    pass
+            raw_answers = None
+            for env_key in ("answers", "decisions", "results"):
+                if env_key in res and res[env_key] is not None:
+                    raw_answers = res[env_key]
+                    break
+            if raw_answers is None:
+                raw_answers = res
         else:
-            answers = res
-        return {k: parse_answer(answers[k], q.options) for k, q in questions.items()}
+            raw_answers = res
+
+        if isinstance(raw_answers, list):
+            answers: dict = {}
+            q_keys = list(questions.keys())
+            for idx, entry in enumerate(raw_answers):
+                if not isinstance(entry, dict):
+                    continue
+                ename = entry.get("name") or entry.get("id") or (q_keys[idx] if idx < len(q_keys) else None)
+                if ename is not None:
+                    answers[str(ename)] = entry
+        elif isinstance(raw_answers, dict):
+            answers = raw_answers
+        else:
+            raise RuntimeError(f"{self.name}: unexpected answers type {type(raw_answers).__name__}")
+
+        out = {}
+        for k, q in questions.items():
+            if k not in answers:
+                raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
+            out[k] = parse_answer(answers[k], q.options)
+        return out
 
 
 def _need(pkg: str, hint: str):

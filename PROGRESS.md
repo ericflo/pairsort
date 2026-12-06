@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 257 passing (`pytest`, offline, ~5.8 s).
+- **Tests**: 262 passing (`pytest`, offline, ~5.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -219,6 +219,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/open_models.py`: included `PROMPT_VERSION` in `HFCausalChoiceJudge.cache_id` (matching all other prompt-based judges), computed exact `mean_label_mass` from next-token logits, and preferred `dtype="auto"` with `torch_dtype="auto"` fallback for warning-free compatibility across `transformers` versions.
   - `eval.py`: rendered `label mass` (with `<90%` leakage warning) in `format_audit()`, independently guarded `kendall_tau` and `pairwise_accuracy` against `None`, and handled `q_ab is None` in `_oriented(..., which="raw")` for one-order audits.
   - `cli.py`: added positional `QUESTION` arguments, `--norm {z,rankgauss,none}` (persisting calibrated `meta["norm"]`), and fail-fast `--cv-folds >= 1` validation to `pairsort calibrate` (`257` tests passing).
+- **Cycle 34 — Production HTTP `serve` Hardening, Mode Typo Validation, `InProcessSystemOne` Parity & Complete `Sorter` Builder**:
+  - `serve.py`: stripped query strings via `urlsplit(self.path).path` (fixing `404` on `/health?probe=1` and traced `/v1/*` requests); added monotonic per-request `max_cost_usd` and `max_requests` circuit-breaker support on `handle_sort`, `handle_insert`, and `handle_compare` (never mutating or bypassing the server's own cap); returned HTTP `503 Service Unavailable` on `BackendUnavailable` and `400` on `TypeError`/`KeyError`.
+  - `backends/providers.py` & `backends/open_models.py`: validated `mode in ("auto", "logprobs", "verbal")` in `OpenAICompatJudge` and `GeminiJudge` (catching silent typo fallbacks like `mode="logprob"`); upgraded `InProcessSystemOne` to handle list-shaped answer envelopes, emit descriptive missing-question errors, and track `diagnostics.label_mass` (`mean_label_mass`).
+  - `api.py` & `docs/quickstart.md`: completed the `Sorter` fluent builder with `.compare()`, `.acompare()`, `.coupling()`, and `.max_requests()`, refreshed `docs/quickstart.md`, and verified clean wheel/sdist build (`262` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -227,4 +231,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 33).
+Last commit: see `git log -1` (Audit cycle 34).
