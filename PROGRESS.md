@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 558 passing (`pytest`, offline, ~14.6 s).
+- **Tests**: 579 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -506,6 +506,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 123 — Spaced CSV/TSV Header Normalization (Zero Label Leakage), Agreement Glob/CLI Resilience & `SyntheticJudge` Guards**:
   - `io.py`: normalized padded CSV/TSV header names (`id, text, overall`) collision-safely in `load_items()`, preventing `_item_from()` from missing `"text"` and leaking ground-truth label columns into judge prompts (and fixing `labels_of()` returning `NaN`).
   - `agreement.py`, `backends/mock.py` & `docs/usage.md`: read ballot files with `utf-8-sig` and skipped unreadable/non-UTF-8 files matched by globs, stripped whitespace on `pick` in `votes_from_ballots()`, surfaced `ballots_from_github()` failures as clean CLI `error:` exits, guarded non-dict `state` and empty `options` in `SyntheticJudge`, and updated `docs/usage.md` (`575` tests passing).
+- **Cycle 124 — `compare()`/`acompare()` Input Validation, `insert()` Abstention Inheritance & `None`-Config Resilience, Strict CI Warnings**:
+  - `api.py` & `cli.py`: fail-fast validated `question` (non-empty stripped string) and `objective` (string or `None`) in `compare()` / `acompare()` before constructing or calling backends, and stripped whitespace-only questions in `cli.cmd_compare()`.
+  - `api.py` & `cli.py`: inherited saved `tau` and `delta_explicit` abstention thresholds across `pairsort.insert()`, `pairsort.ainsert()`, and `cli.cmd_insert()` (overridable via explicit kwargs) and coalesced `None`-valued `result.config` fields (`coupling`, `norm`, `both_orders`, `tau`, `objective`) cleanly without crashing.
+  - `.github/workflows/{ci,publish}.yml`: enforced `-W error::DeprecationWarning -W error::RuntimeWarning` in CI and sdist verification, and removed a duplicated `--version` smoke-test line (`579` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -513,4 +517,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 123).
+Last commit: see `git log -1` (Audit cycle 124).

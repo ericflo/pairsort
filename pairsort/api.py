@@ -642,13 +642,19 @@ def compare(
     max_requests: int | None = None,
 ) -> float:
     """P(``a`` is better than ``b``), asked in both orders in one batched call and averaged (position bias cancels)."""
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be a non-empty string")
+    if objective is not None and not isinstance(objective, str):
+        raise ValueError(f"objective must be a string or None, got {type(objective).__name__}")
+    question = question.strip()
+    obj_text = objective.strip() if objective else ""
     owns_backend = not isinstance(judge, JudgeBackend)
     j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     from .pairwise import symmetrize
 
     ta, tb = _text_of(a, key=key), _text_of(b, key=key)
     try:
-        state = objective or "Compare the two options."
+        state = obj_text or "Compare the two options."
         ans = j.system_one(
             state,
             {
@@ -676,13 +682,19 @@ async def acompare(
     max_requests: int | None = None,
 ) -> float:
     """Async counterpart to :func:`compare`."""
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("question must be a non-empty string")
+    if objective is not None and not isinstance(objective, str):
+        raise ValueError(f"objective must be a string or None, got {type(objective).__name__}")
+    question = question.strip()
+    obj_text = objective.strip() if objective else ""
     owns_backend = not isinstance(judge, JudgeBackend)
     j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     from .pairwise import symmetrize
 
     ta, tb = _text_of(a, key=key), _text_of(b, key=key)
     try:
-        state = objective or "Compare the two options."
+        state = obj_text or "Compare the two options."
         ans = await j.asystem_one(
             state,
             {
@@ -908,19 +920,33 @@ def insert(
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
-        obj = objective if objective is not None else result.config.get("objective", "")
+        cfg = result.config if isinstance(result.config, dict) else {}
+        obj = objective if objective is not None else (cfg.get("objective") or "")
         prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
-        focus_k = options.pop("focus_top_k", result.config.get("focus_top_k"))
-        stop_conf = options.pop("stop_confidence", result.config.get("stop_confidence"))
+        focus_k = options.pop("focus_top_k", cfg.get("focus_top_k"))
+        stop_conf = options.pop("stop_confidence", cfg.get("stop_confidence"))
+        coupling_val = options.pop("coupling", cfg.get("coupling"))
+        if coupling_val is None:
+            coupling_val = "auto"
+        norm_val = options.pop("norm", cfg.get("norm"))
+        both_orders_val = options.pop("both_orders", cfg.get("both_orders"))
+        if both_orders_val is None:
+            both_orders_val = True
+        tau_val = options.pop("tau", cfg.get("tau"))
+        if tau_val is None:
+            tau_val = 0.0
+        delta_val = options.pop("delta", cfg.get("delta_explicit"))
         sorter_ = PairSorter(
             backend,
             dims,
             obj,
-            coupling=options.pop("coupling", result.config.get("coupling", "auto")),
-            norm=options.pop("norm", result.config.get("norm", "z")),
+            coupling=coupling_val,
+            norm=norm_val,
             focus_top_k=focus_k,
             stop_confidence=stop_conf,
-            both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            both_orders=both_orders_val,
+            tau=tau_val,
+            delta=delta_val,
             profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
@@ -967,19 +993,33 @@ async def ainsert(
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
-        obj = objective if objective is not None else result.config.get("objective", "")
+        cfg = result.config if isinstance(result.config, dict) else {}
+        obj = objective if objective is not None else (cfg.get("objective") or "")
         prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
-        focus_k = options.pop("focus_top_k", result.config.get("focus_top_k"))
-        stop_conf = options.pop("stop_confidence", result.config.get("stop_confidence"))
+        focus_k = options.pop("focus_top_k", cfg.get("focus_top_k"))
+        stop_conf = options.pop("stop_confidence", cfg.get("stop_confidence"))
+        coupling_val = options.pop("coupling", cfg.get("coupling"))
+        if coupling_val is None:
+            coupling_val = "auto"
+        norm_val = options.pop("norm", cfg.get("norm"))
+        both_orders_val = options.pop("both_orders", cfg.get("both_orders"))
+        if both_orders_val is None:
+            both_orders_val = True
+        tau_val = options.pop("tau", cfg.get("tau"))
+        if tau_val is None:
+            tau_val = 0.0
+        delta_val = options.pop("delta", cfg.get("delta_explicit"))
         sorter_ = PairSorter(
             backend,
             dims,
             obj,
-            coupling=options.pop("coupling", result.config.get("coupling", "auto")),
-            norm=options.pop("norm", result.config.get("norm", "z")),
+            coupling=coupling_val,
+            norm=norm_val,
             focus_top_k=focus_k,
             stop_confidence=stop_conf,
-            both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            both_orders=both_orders_val,
+            tau=tau_val,
+            delta=delta_val,
             profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,

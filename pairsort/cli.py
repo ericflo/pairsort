@@ -429,7 +429,8 @@ def cmd_insert(args) -> int:
     new_items, extra = _read_items(args.new_items)
     if not new_items:
         raise SystemExit(f"error: no new items found in {args.new_items}")
-    objective = args.objective if args.objective is not None else (extra.get("objective") or existing.config.get("objective", ""))
+    cfg = existing.config if isinstance(existing.config, dict) else {}
+    objective = args.objective if args.objective is not None else (extra.get("objective") or cfg.get("objective") or "")
     has_explicit_q = bool(
         getattr(args, "questions", None)
         or getattr(args, "dim", None)
@@ -452,19 +453,31 @@ def cmd_insert(args) -> int:
     )
     backend = _backend(args)
     try:
-        focus_k = args.focus_top_k if getattr(args, "focus_top_k", None) is not None else existing.config.get("focus_top_k")
+        focus_k = args.focus_top_k if getattr(args, "focus_top_k", None) is not None else cfg.get("focus_top_k")
         stop_conf = (
             args.stop_confidence
             if getattr(args, "stop_confidence", None) is not None
-            else existing.config.get("stop_confidence")
+            else cfg.get("stop_confidence")
         )
+        coupling_val = args.coupling if args.coupling is not None else cfg.get("coupling")
+        if coupling_val is None:
+            coupling_val = "auto"
+        norm_val = args.norm if args.norm is not None else cfg.get("norm")
+        raw_both = cfg.get("both_orders")
+        both_orders_val = False if args.one_order else (True if raw_both is None else bool(raw_both))
+        tau_val = cfg.get("tau")
+        if tau_val is None:
+            tau_val = 0.0
+        delta_val = cfg.get("delta_explicit")
         sorter = PairSorter(
             backend, dims, objective,
-            coupling=args.coupling or existing.config.get("coupling", "auto"),
-            norm=args.norm or existing.config.get("norm", "z"),
+            coupling=coupling_val,
+            norm=norm_val,
             focus_top_k=focus_k,
             stop_confidence=stop_conf,
-            both_orders=(not args.one_order) if args.one_order else bool(existing.config.get("both_orders", True)),
+            both_orders=both_orders_val,
+            tau=tau_val,
+            delta=delta_val,
             profile=profile,
             seed=args.seed,
             progress=_progress(args.quiet),
@@ -552,10 +565,13 @@ def cmd_compare(args) -> int:
     from .pairwise import symmetrize
 
     _validate_run_args(args)
-    q = args.question_pos or args.question or "Which is better?"
+    q_pos = args.question_pos.strip() if isinstance(args.question_pos, str) else ""
+    q_opt = args.question.strip() if isinstance(args.question, str) else ""
+    q = q_pos or q_opt or "Which is better?"
     backend = _backend(args)
     try:
-        state = args.objective or "Compare the two options."
+        obj_text = args.objective.strip() if isinstance(args.objective, str) else ""
+        state = obj_text or "Compare the two options."
         ans = backend.system_one(
             state,
             {

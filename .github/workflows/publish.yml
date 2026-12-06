@@ -35,13 +35,12 @@ jobs:
         run: |
           python -m venv /tmp/w && /tmp/w/bin/pip install dist/*.whl
           /tmp/w/bin/pairsort --version
-          /tmp/w/bin/pairsort --version
           /tmp/w/bin/pairsort demo --offline -q | tail -1
           /tmp/w/bin/python -c "import pairsort; print(pairsort.sort(['a','bbb','cc'], 'Which is longer?', judge=lambda q,a,b: len(a)>len(b)).sorted)"
       - name: run the tests from the sdist
         run: |
           mkdir /tmp/s && tar xzf dist/*.tar.gz -C /tmp/s --strip-components=1
-          cd /tmp/s && python -m venv .v && .v/bin/pip install '.[dev]' && .v/bin/pytest -q
+          cd /tmp/s && python -m venv .v && .v/bin/pip install '.[dev]' && .v/bin/pytest -W error::DeprecationWarning -W error::RuntimeWarning -q
       - uses: actions/upload-artifact@v4
         with:
           name: dist
