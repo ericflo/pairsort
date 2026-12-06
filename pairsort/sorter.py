@@ -776,9 +776,12 @@ class PairSorter:
             if not isinstance(entry, (tuple, list)) or len(entry) != 2:
                 raise ValueError(f"each pair must be a 2-tuple of item indices, got {entry!r}")
             raw_a, raw_b = entry
-            if isinstance(raw_a, (bool, float)) or isinstance(raw_b, (bool, float)):
+            if raw_a is None or raw_b is None or isinstance(raw_a, (bool, float)) or isinstance(raw_b, (bool, float)):
                 raise ValueError(f"pair indices must be integers, got ({raw_a!r}, {raw_b!r})")
-            ia, ib = int(raw_a), int(raw_b)
+            try:
+                ia, ib = int(raw_a), int(raw_b)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"pair indices must be integers, got ({raw_a!r}, {raw_b!r})") from exc
             if not (0 <= ia < K and 0 <= ib < K):
                 raise IndexError(f"pair ({ia}, {ib}) out of range for k={K}")
             if ia == ib:
@@ -1296,9 +1299,17 @@ class PairSorter:
                 asked.add((a, b))
 
         # Default O(log K) budget per new item (e.g. ~8 pairs/item for K=16, ~14 for K=100).
-        if pairs_per_item is not None and (isinstance(pairs_per_item, (bool, float)) or int(pairs_per_item) < 1):
-            raise ValueError(f"pairs_per_item must be an integer >= 1, got {pairs_per_item!r}")
-        ppi = int(pairs_per_item) if pairs_per_item is not None else min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
+        if pairs_per_item is not None:
+            if isinstance(pairs_per_item, (bool, float)):
+                raise ValueError(f"pairs_per_item must be an integer >= 1, got {pairs_per_item!r}")
+            try:
+                ppi = int(pairs_per_item)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"pairs_per_item must be an integer >= 1, got {pairs_per_item!r}") from exc
+            if ppi < 1:
+                raise ValueError(f"pairs_per_item must be an integer >= 1, got {pairs_per_item!r}")
+        else:
+            ppi = min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
         max_new_pairs = M * K0 + M * (M - 1) // 2
         new_budget = min(max(1, int(ppi) * M), max_new_pairs)
         return all_items, all_originals, mats, asked, K0, K, new_budget

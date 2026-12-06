@@ -252,7 +252,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
     """Handle ``POST /v1/decisions`` (vLLM / OpenAI / LiteLLM Structured Decisions API)."""
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
-    raw_state = body["input"] if "input" in body else body.get("state", "")
+    raw_state = body["input"] if body.get("input") is not None else body.get("state", "")
     state = "" if raw_state is None else raw_state
     raw_questions = body.get("questions")
     if raw_questions is None:
@@ -446,7 +446,7 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
     items = body.get("items")
-    questions = body.get("questions") if "questions" in body else body.get("by")
+    questions = body.get("questions") if body.get("questions") is not None else body.get("by")
     if not isinstance(items, (list, dict)) or not items or questions is None:
         raise ValueError("'items' (non-empty JSON array or object) and 'questions' (or 'by') are required")
     max_cost, max_req = _per_request_caps(backend, body)
@@ -494,7 +494,7 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError("request body must be a JSON object")
     raw_res = body.get("result")
     new_items = body.get("new_items")
-    questions = body.get("questions") if "questions" in body else body.get("by")
+    questions = body.get("questions") if body.get("questions") is not None else body.get("by")
     if not isinstance(raw_res, dict) or not isinstance(new_items, (list, dict)) or not new_items:
         raise ValueError("'result' (SortResult dict) and 'new_items' (non-empty JSON array or object) are required")
     max_cost, max_req = _per_request_caps(backend, body)
@@ -511,6 +511,7 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
         "focus_top_k",
         "stop_confidence",
         "coupling",
+        "fusion",
         "norm",
         "both_orders",
         "tau",
@@ -569,24 +570,38 @@ def handle_estimate(body: dict) -> dict:
 
     if not isinstance(body, dict) or body.get("n_items") is None:
         raise ValueError("'n_items' is required")
-    for key in ("n_items", "n_dims", "max_pairs", "avg_item_chars", "context_chars"):
-        if isinstance(body.get(key), (bool, float)):
-            raise ValueError(f"{key!r} must be an integer, got {body[key]!r}")
+
+    def _req_int(val, key: str) -> int:
+        if val is None or isinstance(val, (bool, float)):
+            raise ValueError(f"{key!r} must be an integer, got {val!r}")
+        try:
+            return int(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{key!r} must be an integer, got {val!r}") from exc
+
+    n_items_i = _req_int(body["n_items"], "n_items")
+    n_dims_i = _req_int(1 if body.get("n_dims") is None else body["n_dims"], "n_dims")
+    max_pairs_i = _req_int(body["max_pairs"], "max_pairs") if body.get("max_pairs") is not None else None
+    avg_chars_i = _req_int(300 if body.get("avg_item_chars") is None else body["avg_item_chars"], "avg_item_chars")
+    ctx_chars_i = _req_int(0 if body.get("context_chars") is None else body["context_chars"], "context_chars")
     for key in ("input_usd_per_1m", "output_usd_per_1m"):
         if isinstance(body.get(key), bool):
             raise ValueError(f"{key!r} must be numeric, got {body[key]!r}")
     raw_bo = True if body.get("both_orders") is None else body["both_orders"]
     if not isinstance(raw_bo, bool):
         raise ValueError(f"'both_orders' must be a boolean, got {raw_bo!r}")
+    raw_strat = "auto" if body.get("pair_strategy") is None else body["pair_strategy"]
+    if not isinstance(raw_strat, str):
+        raise ValueError(f"'pair_strategy' must be a string, got {raw_strat!r}")
     return estimate(
-        int(body["n_items"]),
-        int(1 if body.get("n_dims") is None else body["n_dims"]),
-        pair_strategy=str("auto" if body.get("pair_strategy") is None else body["pair_strategy"]),
-        max_pairs=body.get("max_pairs"),
+        n_items_i,
+        n_dims_i,
+        pair_strategy=raw_strat,
+        max_pairs=max_pairs_i,
         both_orders=raw_bo,
         model=body.get("model"),
-        avg_item_chars=int(300 if body.get("avg_item_chars") is None else body["avg_item_chars"]),
-        context_chars=int(0 if body.get("context_chars") is None else body["context_chars"]),
+        avg_item_chars=avg_chars_i,
+        context_chars=ctx_chars_i,
         input_usd_per_1m=body.get("input_usd_per_1m"),
         output_usd_per_1m=body.get("output_usd_per_1m"),
     )
@@ -607,12 +622,22 @@ def serve(
     host = host.strip()
     if not isinstance(cors, bool):
         raise ValueError(f"cors must be a boolean, got {cors!r}")
-    if isinstance(port, (bool, float)) or not (0 <= int(port) <= 65535):
+    if port is None or isinstance(port, (bool, float)):
         raise ValueError(f"port must be an integer in [0, 65535], got {port!r}")
-    port = int(port)
-    if isinstance(max_body_bytes, (bool, float)) or int(max_body_bytes) < 1:
+    try:
+        port = int(port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"port must be an integer in [0, 65535], got {port!r}") from exc
+    if not (0 <= port <= 65535):
+        raise ValueError(f"port must be an integer in [0, 65535], got {port!r}")
+    if max_body_bytes is None or isinstance(max_body_bytes, (bool, float)):
         raise ValueError(f"max_body_bytes must be an integer >= 1, got {max_body_bytes!r}")
-    max_body_bytes = int(max_body_bytes)
+    try:
+        max_body_bytes = int(max_body_bytes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"max_body_bytes must be an integer >= 1, got {max_body_bytes!r}") from exc
+    if max_body_bytes < 1:
+        raise ValueError(f"max_body_bytes must be an integer >= 1, got {max_body_bytes!r}")
     class Handler(BaseHTTPRequestHandler):
         timeout = 60
 
@@ -728,9 +753,10 @@ def serve(
             pass
 
     httpd = ThreadingHTTPServer((host, port), Handler)
+    bound_port = httpd.server_address[1]
     print(
-        f"pairsort: serving {backend.describe()} on http://{host}:{port} "
-        f"(/v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)"
+        f"pairsort: serving {backend.describe()} on http://{host}:{bound_port} "
+        f"(/v1/models, /v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)"
     )
     try:
         httpd.serve_forever()

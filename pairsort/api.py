@@ -789,43 +789,38 @@ def estimate(
     from .backends.providers import estimate_token_cost
     from .schedule import default_budget
 
-    for pname, pval in (
-        ("n_items", n_items),
-        ("n_dims", n_dims),
-        ("max_pairs", max_pairs),
-        ("avg_item_chars", avg_item_chars),
-        ("context_chars", context_chars),
-        ("max_round_robin", max_round_robin),
-        ("max_shared_chars", max_shared_chars),
-    ):
-        if pval is not None and isinstance(pval, (bool, float)):
-            raise ValueError(f"{pname} must be an integer, got {pval!r}")
+    def _est_int(pval, pname: str, *, min_val: int = 0) -> int:
+        if pval is None or isinstance(pval, (bool, float)):
+            raise ValueError(f"{pname} must be an integer >= {min_val}, got {pval!r}")
+        try:
+            iv = int(pval)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{pname} must be an integer >= {min_val}, got {pval!r}") from exc
+        if iv < min_val:
+            raise ValueError(f"{pname} must be >= {min_val}, got {pval!r}")
+        return iv
+
+    k = _est_int(n_items, "n_items", min_val=0)
+    d = _est_int(n_dims, "n_dims", min_val=1)
+    max_pairs_i = _est_int(max_pairs, "max_pairs", min_val=0) if max_pairs is not None else None
+    avg_item_chars = _est_int(avg_item_chars, "avg_item_chars", min_val=0)
+    context_chars = _est_int(context_chars, "context_chars", min_val=0)
+    max_round_robin = _est_int(max_round_robin, "max_round_robin", min_val=0)
+    max_shared_chars = _est_int(max_shared_chars, "max_shared_chars", min_val=1)
     for pname, pval in (
         ("input_usd_per_1m", input_usd_per_1m),
         ("output_usd_per_1m", output_usd_per_1m),
     ):
-        if isinstance(pval, bool):
-            raise ValueError(f"{pname} must be numeric, got {pval!r}")
-    k = int(n_items)
-    d = int(n_dims)
-    if k < 0:
-        raise ValueError(f"n_items must be >= 0, got {n_items!r}")
-    if d < 1:
-        raise ValueError(f"n_dims must be >= 1, got {n_dims!r}")
-    if max_pairs is not None and int(max_pairs) < 0:
-        raise ValueError(f"max_pairs must be >= 0, got {max_pairs!r}")
-    if int(avg_item_chars) < 0:
-        raise ValueError(f"avg_item_chars must be >= 0, got {avg_item_chars!r}")
-    if int(context_chars) < 0:
-        raise ValueError(f"context_chars must be >= 0, got {context_chars!r}")
-    if int(max_round_robin) < 0:
-        raise ValueError(f"max_round_robin must be >= 0, got {max_round_robin!r}")
-    if int(max_shared_chars) < 1:
-        raise ValueError(f"max_shared_chars must be >= 1, got {max_shared_chars!r}")
-    avg_item_chars = int(avg_item_chars)
-    context_chars = int(context_chars)
-    max_round_robin = int(max_round_robin)
-    max_shared_chars = int(max_shared_chars)
+        if pval is not None:
+            if isinstance(pval, bool):
+                raise ValueError(f"{pname} must be numeric, got {pval!r}")
+            try:
+                fv = float(pval)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{pname} must be numeric, got {pval!r}") from exc
+            if not math.isfinite(fv) or fv < 0.0:
+                raise ValueError(f"{pname} must be finite and >= 0, got {pval!r}")
+    max_pairs = max_pairs_i
     if not isinstance(both_orders, bool):
         raise ValueError(f"both_orders must be a bool, got {both_orders!r}")
     if not isinstance(pair_strategy, str):

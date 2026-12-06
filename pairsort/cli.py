@@ -474,6 +474,7 @@ def cmd_insert(args) -> int:
             backend, dims, objective,
             coupling=coupling_val,
             norm=norm_val,
+            fusion=getattr(args, "fusion", "linear") or "linear",
             focus_top_k=focus_k,
             stop_confidence=stop_conf,
             both_orders=both_orders_val,
@@ -1314,6 +1315,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--stop-confidence", type=float, default=None, metavar="P", help="stop early once top-K separation reaches confidence P in (0.5, 1) (default: from RESULT)")
     ins.add_argument("--coupling", default=None, choices=["auto", "pkpd", "bt", "wlw"])
     ins.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"])
+    ins.add_argument("--fusion", default="linear", help="linear | linear+meta | linear+pairwise | linear+meta+pairwise")
     ins.add_argument("--profile", help="optional calibration profile JSON")
     ins.add_argument("--one-order", action="store_true", help="ask each new pair in one order only")
     ins.add_argument("--seed", type=int, default=0)

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 657 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.9 s).
+- **Tests**: 660 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -584,6 +584,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `schedule.py`: augmented the medium-scale (`128 < K <= 800`) Sherman–Morrison shortlist with a guaranteed $O(K \log K)$ dyadic stride cover, per-node best incident pair, lowest-variance anchor edges, and component-representative bridges — fixing flat-tie `np.argpartition` starvation so `K=200` empty start (`n=100`) improves from `114/200` → `200/200` coverage (exact perfect matching) and `50 obs + 150 isolated` under default `prior=1e-4` improves from `59` disconnected components → `1` single connected component.
   - `schedule.py`: added $O(K + |E|)$ Union-Find connected-component inference in `_active_pairs_large()` (`K > 800`) when `comp_ids` is `None` and high-uncertainty/unanchored nodes exist, fixing `K=900` (`50 obs + 850 isolated`) fragmentation under default `prior=1e-4` from `213` disconnected islands → `1` single connected component.
   - `schedule.py`, `agreement.py`, `eval.py` & `backends/mock.py`: normalized `None`/non-numeric parameter validation to clean `ValueError` (instead of `TypeError`) and coerced `objective=None` to `""` in `real_suite()` (`657` tests passing).
+- **Cycle 150 — `serve.py` JSON `null`-Alias Fallbacks & Bound `port=0` Banner, `insert` `fusion` Parity & `estimate`/`sorter` `ValueError` Hardening**:
+  - `serve.py`: fixed JSON `null` alias shadowing in `handle_decisions()` (`input: null` now falls back to `state`), `handle_sort()`, and `handle_insert()` (`questions: null` now falls back to `by`); forwarded `fusion` in `handle_insert()`; normalized `None`/non-numeric validation in `handle_estimate()` and `serve()` to `ValueError`; printed the actual OS-assigned bound port (`httpd.server_address[1]`) and `/v1/models` in the `serve()` startup banner.
+  - `cli.py`, `api.py` & `sorter.py`: added `--fusion` to `pairsort insert` (matching Python `insert()` and `POST /v1/insert`); hardened `estimate()`, `PairSorter._validate_pairs()`, and `_prepare_insert(pairs_per_item=...)` to raise clean `ValueError` on `None`/container inputs; verified 0 missing public return annotations, 0 Python 3.11+ APIs, 0 invalid `__all__`, 0 broken docs links, and clean `docs/*.js` syntax (`660` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -591,4 +594,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 149).
+Last commit: see `git log -1` (Audit cycle 150).
