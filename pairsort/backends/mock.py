@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import threading
 
@@ -53,13 +54,26 @@ class SyntheticJudge(JudgeBackend):
         """``latent``: {item_id: {dim: value}}. ``questions``: {dim: question text}.
         ``overall``: {item_id: value} used for "overall" / meta questions."""
         super().__init__()
+        for pname, pval in (
+            ("beta", beta),
+            ("overconfidence", overconfidence),
+            ("position_bias", position_bias),
+            ("opinion_noise", opinion_noise),
+            ("call_noise", call_noise),
+        ):
+            if isinstance(pval, bool) or not math.isfinite(float(pval)):
+                raise ValueError(f"{pname} must be a finite number, got {pval!r}")
+        if float(opinion_noise) < 0.0:
+            raise ValueError(f"opinion_noise must be >= 0, got {opinion_noise!r}")
+        if float(call_noise) < 0.0:
+            raise ValueError(f"call_noise must be >= 0, got {call_noise!r}")
         self.latent = latent
         self.questions = questions or {}
-        self.beta = beta
-        self.overconfidence = overconfidence
-        self.position_bias = position_bias
-        self.opinion_noise = opinion_noise
-        self.call_noise = call_noise
+        self.beta = float(beta)
+        self.overconfidence = float(overconfidence)
+        self.position_bias = float(position_bias)
+        self.opinion_noise = float(opinion_noise)
+        self.call_noise = float(call_noise)
         self.seed = seed
         self.overall = overall
         self._rng = np.random.default_rng(seed)
@@ -109,9 +123,15 @@ class SyntheticJudge(JudgeBackend):
             if m:
                 infos[k] = float(m.group(1))
         p_stop = 0.9 if stable else 0.05
-        tot = sum(infos.values()) or 1.0
-        out = {k: (1 - p_stop) * v / tot for k, v in infos.items()}
-        out["STOP"] = p_stop
+        others = [k for k in q.options if k != "STOP"]
+        tot = sum(infos.get(k, 0.0) for k in others)
+        if tot > 0.0:
+            out = {k: (1.0 - p_stop) * infos.get(k, 0.0) / tot for k in others}
+        elif others:
+            out = {k: (1.0 - p_stop) / len(others) for k in others}
+        else:
+            out = {}
+        out["STOP"] = p_stop if others else 1.0
         self.usage.add(requests=1)
         return out
 

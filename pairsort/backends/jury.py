@@ -70,6 +70,9 @@ class JuryJudge(JudgeBackend):
         self.judges: list[JudgeBackend] = list(judges)
         if not self.judges:
             raise ValueError("JuryJudge requires at least one judge")
+        for j in self.judges:
+            if not isinstance(j, JudgeBackend):
+                raise TypeError(f"JuryJudge members must be JudgeBackend instances, got {type(j).__name__}")
         if combine not in ("logit", "mean"):
             raise ValueError(f"unknown combine mode {combine!r}; use 'logit' or 'mean'")
         self.combine = combine
@@ -77,7 +80,10 @@ class JuryJudge(JudgeBackend):
         if weights is None:
             w = np.ones(len(self.judges), dtype=float)
         else:
-            w = np.asarray(list(weights), dtype=float)
+            raw_w = list(weights)
+            if any(isinstance(x, bool) for x in raw_w):
+                raise ValueError("weights must be positive finite numbers, not booleans")
+            w = np.asarray(raw_w, dtype=float)
             if len(w) != len(self.judges) or np.any(~np.isfinite(w)) or np.any(w <= 0.0):
                 raise ValueError("weights must be positive finite numbers matching the number of judges")
         self.weights = (w / w.sum()).tolist()
@@ -85,11 +91,16 @@ class JuryJudge(JudgeBackend):
         if temperatures is None:
             self.temperatures = [1.0] * len(self.judges)
         else:
-            temps = [float(t) for t in temperatures]
+            raw_t = list(temperatures)
+            if any(isinstance(x, bool) for x in raw_t):
+                raise ValueError("temperatures must be positive finite numbers, not booleans")
+            temps = [float(t) for t in raw_t]
             if len(temps) != len(self.judges) or any(not math.isfinite(t) or t <= 0.0 for t in temps):
                 raise ValueError("temperatures must be positive finite numbers matching the number of judges")
             self.temperatures = temps
 
+        if min_judges is not None and isinstance(min_judges, bool):
+            raise ValueError(f"min_judges must be an integer in [1, {len(self.judges)}], got {min_judges!r}")
         self.min_judges = len(self.judges) if min_judges is None else int(min_judges)
         if not (1 <= self.min_judges <= len(self.judges)):
             raise ValueError(f"min_judges must be in [1, {len(self.judges)}], got {self.min_judges}")

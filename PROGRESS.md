@@ -337,6 +337,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 65 — Open-Model `model=` Routing, `parse_answer()` Hardening, Zero-Network `VLLMJudge` Replay, `OPENROUTER_BASE_URL` & Gemini `models/` Normalization**:
   - `backends/jev.py`: hardened `_safe_float()` (rejecting booleans) and `parse_answer()` (preserving all option keys on short probability arrays, clamping negative values to `>= 0.0`, case-insensitive choice fallback); skipped live `GET /v1/models` auto-discovery in `VLLMJudge` when `max_requests == 0` for true zero-network cache-only replay.
   - `backends/__init__.py`, `backends/openrouter.py`, `backends/providers.py`, `backends/open_models.py`: honored `model=` / `--model` across all open-model specs (`d3`, `hf-systemone`, `karpo`, `strands`, `decider`, `laya`, `meteor`, `nanojev`, `hf`), honored `OPENROUTER_BASE_URL` in `OpenRouterJudge`, stripped optional leading `"models/"` prefix in `GeminiJudge`, and guarded NanoJev/Verdict/HF-tokenizer edge cases (`379` tests passing).
+- **Cycle 66 — Warning-Free Small-K `synthetic_suite()`, `audit_judge()` Parity & `JuryJudge`/`SyntheticJudge` Guards**:
+  - `eval.py`: eliminated all-NaN slice `RuntimeWarning` in `synthetic_suite()` on small `k`, validated `w_true` / `n_seeds` / `seed`, added fail-fast `len(items) >= 2` and JSON-safe `None` `truth_overall` serialization in `real_suite()`, fixed `audit_judge()` to read `res.usage["questions"]` (not non-existent `"judgments"`), and added `max_requests` parameter parity.
+  - `backends/jury.py` & `backends/mock.py`: validated `JudgeBackend` elements and rejected boolean `min_judges`/`weights`/`temperatures` in `JuryJudge.__init__()`; validated finite non-negative noise parameters in `SyntheticJudge.__init__()` and ensured complete option keys in `SyntheticJudge._referee()` (`382` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -344,4 +347,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 65).
+Last commit: see `git log -1` (Audit cycle 66).

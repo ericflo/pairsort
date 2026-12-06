@@ -129,10 +129,13 @@ def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 
     if isinstance(rho, bool) or not np.isfinite(float(rho)) or abs(float(rho)) > 1.0:
         raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
     k, rho = int(k), float(rho)
+    w_arr = np.asarray(w_true, dtype=float).ravel()
+    if len(w_arr) != len(DIMS) or not np.all(np.isfinite(w_arr)):
+        raise ValueError(f"w_true must have {len(DIMS)} finite weights, got {w_true!r}")
     rng = np.random.default_rng(seed)
     g = rng.normal(size=k)
     lat = np.column_stack([rho * g + np.sqrt(1 - rho**2) * rng.normal(size=k) for _ in DIMS])
-    overall = lat @ np.asarray(w_true)
+    overall = lat @ w_arr
     items = [Item(f"{prefix}{n:03d}", f"[{prefix}{n:03d}] synthetic item") for n in range(k)]
     latent = {it.id: {d: float(lat[n, c]) for c, d in enumerate(DIMS)} for n, it in enumerate(items)}
     ov = {it.id: float(overall[n]) for n, it in enumerate(items)}
@@ -214,7 +217,11 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
     """Everything the figures need, offline. ~1 minute on a laptop."""
     if isinstance(k, bool) or int(k) < 2:
         raise ValueError(f"k must be >= 2, got {k!r}")
-    k = int(k)
+    if isinstance(n_seeds, bool) or int(n_seeds) < 1:
+        raise ValueError(f"n_seeds must be >= 1, got {n_seeds!r}")
+    if isinstance(seed, bool):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    k, n_seeds, seed = int(k), int(n_seeds), int(seed)
     t0 = time.time()
     # a realistically noisy judge: 3x overconfident, position-biased, with
     # persistent per-pair errors (intransitivity) and per-call noise
@@ -273,7 +280,17 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
             # step-interpolate: tau at the largest judged count <= g (NaN before first)
             G.append([ys[xs <= g][-1] if (xs <= g).any() else np.nan for g in grid])
         G = np.array(G, dtype=float)
-        res["tau_vs_pairs"]["strategies"][strat] = {"mean": np.nanmean(G, 0).tolist(), "std": np.nanstd(G, 0).tolist()}
+        means, stds = [], []
+        for col in range(G.shape[1]):
+            vals = G[:, col]
+            fin = vals[np.isfinite(vals)]
+            if len(fin) == 0:
+                means.append(float("nan"))
+                stds.append(float("nan"))
+            else:
+                means.append(float(np.mean(fin)))
+                stds.append(float(np.std(fin)))
+        res["tau_vs_pairs"]["strategies"][strat] = {"mean": means, "std": stds}
 
     # 3) coupling under intransitive noise: PKPD Eq.7 / BT on full round robin (K=12),
     #    and BT vs naive win-rate on a sparse, uneven schedule (35% of pairs)
@@ -341,6 +358,8 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
 
     t0 = time.time()
     K = len(items)
+    if K < 2:
+        raise ValueError(f"real_suite requires at least 2 items, got {K}")
     truth = np.column_stack([labels_of(items, d) for d in DIMS])
     overall = labels_of(items, "overall")
     sorter = PairSorter(backend, "papers", objective, pair_strategy="round_robin", progress=progress)
@@ -435,7 +454,7 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
                                               "stop_tau": _masked_corr(kendall_tau, r.fused.log_strength, overall),
                                               "reason": r.config["stop_reason"]}
     out["ranking"] = full.rows()
-    out["truth_overall"] = {it.id: float(v) for it, v in zip(items, overall)}
+    out["truth_overall"] = {it.id: (float(v) if np.isfinite(v) else None) for it, v in zip(items, overall)}
     out["pairwise"] = {d: np.where(np.isnan(full.matrices[d].P), None, np.round(full.matrices[d].P, 4)).tolist() for d in DIMS}
     out["ids"] = [it.id for it in items]
     out["titles"] = {it.id: it.text.split("\n")[0] for it in items}
@@ -520,6 +539,7 @@ def audit_judge(
     objective: str = "",
     cache: bool = False,
     max_cost_usd: float | None = None,
+    max_requests: int | None = None,
 ) -> dict:
     """Run a fast pre-flight diagnostic on any judge backend (accuracy, position bias, order-flip rate, calibration spread, speed).
 
@@ -552,7 +572,7 @@ def audit_judge(
                 raise ValueError(f"truth length {len(truth_arr)} != len(items) {len(audit_items)}")
 
     owns_backend = not isinstance(judge, JudgeBackend)
-    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
         t0 = time.perf_counter()
         res = PairSorter(
@@ -589,7 +609,7 @@ def audit_judge(
     tau = _masked_corr(kendall_tau, res.fused.log_strength, truth_arr) if truth_arr is not None else float("nan")
     pw_acc = pairwise_accuracy(res.matrices["quality"].P, truth_arr) if truth_arr is not None else float("nan")
 
-    n_q = max(1, int(res.usage.get("judgments") or len(raw_probs) or 1))
+    n_q = max(1, int(res.usage.get("questions") or len(raw_probs) or 1))
     warns: list[str] = []
     failed = False
     if np.isfinite(tau) and tau < 0.5:
