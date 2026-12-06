@@ -10,7 +10,7 @@ better?"* for a fraction of a cent. pairsort turns its answers into one ranking 
 
 ```bash
 pip install pairsort
-export OPENROUTER_API_KEY=sk-or-...     # Jev is the default judge (or any OPENAI/ANTHROPIC/GEMINI/FASTINO key works automatically)
+export OPENROUTER_API_KEY=sk-or-...     # Jev is the default judge (or any OPENAI/ANTHROPIC/GEMINI/FASTINO/CLOUDFLARE key works automatically)
 ```
 
 ```python

@@ -108,6 +108,11 @@ def _backend(args):
             "typesafe": "export TYPESAFE_API_KEY=... (TypeSafe Jev is early access)",
             "fastino": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
             "glide": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
+            "cloudflare": "export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...",
+            "cloudflare-clef": "export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...",
+            "clef": "export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...",
+            "clef-omni": "export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...",
+            "clef-flash": "export CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=...",
             "openai-decisions": "export OPENAI_API_KEY=...",
             "openai_decisions": "export OPENAI_API_KEY=...",
             "anthropic": "export ANTHROPIC_API_KEY=...",
@@ -166,7 +171,7 @@ def _common(p, backend=True):
         g = p.add_argument_group("judge backend")
         g.add_argument("--judge", "--backend", dest="backend", default=None,
                        help="default: PAIRSORT_JUDGE, else openrouter (Jev), else any configured provider key | "
-                            "fastino | vllm[:URL#MODEL] | openai-decisions | decisions:URL | llm[:MODEL] | "
+                            "fastino | cloudflare[:MODEL] | vllm[:URL#MODEL] | openai-decisions | decisions:URL | llm[:MODEL] | "
                             "openai[:MODEL] | anthropic[:MODEL] | gemini[:MODEL] | deepseek | groq | cerebras | "
                             "together | fireworks | xai | mistral | hf-router | ollama[:MODEL] | sglang | "
                             "openai-compat:URL#MODEL | jury:A+B | karpo | strands | d3 | meteor | typesafe | jev-wire:URL | hf:REPO")
@@ -616,7 +621,9 @@ def cmd_estimate(args) -> int:
         output_usd_per_1m=args.output_price,
     )
     if args.json:
-        print(json.dumps(info, indent=2))
+        from .result import _sanitize_json
+
+        print(json.dumps(_sanitize_json(info), indent=2, allow_nan=False))
     else:
         print(
             f"{info['n_items']} items x {info['n_dims']} question{'s' if info['n_dims'] > 1 else ''} "
@@ -656,7 +663,9 @@ def cmd_cache(args) -> int:
         total_bytes = sum(p.stat().st_size for p in files)
         info = {"cache_dir": str(root), "exists": True, "entries": len(files), "bytes": total_bytes}
     if args.json:
-        print(json.dumps(info, indent=2))
+        from .result import _sanitize_json
+
+        print(json.dumps(_sanitize_json(info), indent=2, allow_nan=False))
     else:
         mb = info["bytes"] / (1024 * 1024)
         print(f"{info['cache_dir']}: {info['entries']} entries ({mb:.2f} MiB)")
@@ -664,16 +673,21 @@ def cmd_cache(args) -> int:
 
 
 def cmd_explain(args) -> int:
+    from .result import _sanitize_json
     from .sorter import SortResult
 
     p = Path(args.result)
     if not p.exists():
         raise SystemExit(f"error: no such result file: {p}")
     res = SortResult.load(p)
-    if args.json:
-        print(json.dumps(res.explain(args.item, top_k=args.top_k), indent=2, allow_nan=False))
-    else:
-        print(res.explain_text(args.item, top_k=args.top_k))
+    try:
+        if args.json:
+            print(json.dumps(_sanitize_json(res.explain(args.item, top_k=args.top_k)), indent=2, allow_nan=False))
+        else:
+            print(res.explain_text(args.item, top_k=args.top_k))
+    except KeyError as exc:
+        sample = ", ".join(res.ids[:8]) + ("..." if len(res.ids) > 8 else "")
+        raise SystemExit(f"error: {exc.args[0]} (available ids: {sample})") from None
     return 0
 
 
@@ -710,8 +724,11 @@ def cmd_merge(args) -> int:
 
 
 def cmd_audit(args) -> int:
+    import numpy as np
+
     from .eval import audit_judge, format_audit
-    from .io import load_items
+    from .io import labels_of, load_items
+    from .result import _sanitize_json
 
     _validate_run_args(args)
     items = None
@@ -722,8 +739,9 @@ def cmd_audit(args) -> int:
         items = loaded
         if not objective and extra.get("objective"):
             objective = str(extra["objective"])
-        if all(isinstance(it.meta.get("labels"), dict) and "overall" in it.meta["labels"] for it in loaded):
-            truth = {it.id: float(it.meta["labels"]["overall"]) for it in loaded}
+        ov = labels_of(loaded, "overall")
+        if len(ov) == len(loaded) and len(ov) >= 2 and bool(np.all(np.isfinite(ov))):
+            truth = {it.id: float(val) for it, val in zip(loaded, ov.tolist())}
     backend = _backend(args)
     try:
         report = audit_judge(
@@ -737,7 +755,7 @@ def cmd_audit(args) -> int:
     finally:
         backend.close()
     if args.json:
-        print(json.dumps(report, indent=2, allow_nan=False))
+        print(json.dumps(_sanitize_json(report), indent=2, allow_nan=False))
     else:
         print(format_audit(report))
     if args.strict and report["verdict"] == "fail":
@@ -774,8 +792,11 @@ def cmd_demo(args) -> int:
         ov = {it.id: sum(lat[it.id].values()) / 3 for it in items}
         backend = synthetic_judge(lat, ov, seed=1, beta=0.8)
         print("no OPENROUTER_API_KEY (or --offline): using the synthetic judge on the ground-truth labels", file=sys.stderr)
-    res = PairSorter(backend, "papers", extra["objective"], pair_strategy=args.pair_strategy, max_pairs=args.max_pairs,
-                    fusion=args.fusion, progress=_progress(args.quiet)).sort(items)
+    try:
+        res = PairSorter(backend, "papers", extra["objective"], pair_strategy=args.pair_strategy, max_pairs=args.max_pairs,
+                        fusion=args.fusion, progress=_progress(args.quiet)).sort(items)
+    finally:
+        backend.close()
     print(f"\n{_c('1', 'Objective:')} {extra['objective']}\n")
     print(res.table())
     tau = kendall_tau(res.fused.log_strength, labels_of(items, "overall"))
@@ -834,8 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = s.add_argument_group("coupling + fusion")
     g.add_argument("--coupling", default="auto", choices=["auto", "pkpd", "bt", "wlw"],
                    help="auto = PKPD Eq.7 if complete and K<=12, else Bradley-Terry (wlw = Wu-Lin-Weng)")
-    g.add_argument("--norm", default="z", choices=["z", "rankgauss", "none"],
-                   help="per-dimension normalizer before blending")
+    g.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"],
+                   help="per-dimension normalizer before blending (default: calibrated profile norm or z)")
     g.add_argument("--fusion", default="linear", help="linear | linear+meta (Jev meta-judge) | linear+pairwise | linear+meta+pairwise")
     g.add_argument("--top-m", type=int, default=5, help="items the meta-judge considers")
     g.add_argument("--profile", help="calibration profile from `pairsort calibrate` (temperatures + blend weights)")

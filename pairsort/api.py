@@ -830,13 +830,33 @@ def sort_dataframe(
     else:
         raise TypeError(f"sort_dataframe expects a Pandas/Polars DataFrame or list[dict], got {type(df).__name__}")
 
+    def _cell_str(v: Any) -> str:
+        if v is None or (isinstance(v, float) and math.isnan(v)):
+            return ""
+        return str(v)
+
+    if records:
+        avail_cols = set(records[0].keys())
+        if id_col is not None and id_col not in avail_cols:
+            raise KeyError(f"id_col {id_col!r} not found in columns {sorted(avail_cols)}")
+        req_text_cols = text_col if isinstance(text_col, list) else ([text_col] if isinstance(text_col, str) else [])
+        missing_cols = [c for c in req_text_cols if c not in avail_cols]
+        if missing_cols:
+            raise KeyError(f"text_col {missing_cols!r} not found in columns {sorted(avail_cols)}")
+
     items: list[Item] = []
     for idx, row in enumerate(records):
-        iid = str(row[id_col]) if (id_col and id_col in row and row[id_col] is not None) else f"row{idx}"
+        raw_id = row[id_col] if (id_col is not None and id_col in row) else None
+        iid = str(raw_id) if (raw_id is not None and not (isinstance(raw_id, float) and math.isnan(raw_id))) else f"row{idx}"
         if isinstance(text_col, list):
-            text = "\n".join(f"{c}: {row.get(c, '')}" for c in text_col if row.get(c) not in (None, ""))
+            parts = []
+            for c in text_col:
+                s = _cell_str(row.get(c))
+                if s != "":
+                    parts.append(f"{c}: {s}")
+            text = "\n".join(parts)
         elif isinstance(text_col, str):
-            text = str(row.get(text_col, ""))
+            text = _cell_str(row.get(text_col))
         else:
             from .io import _item_from
 

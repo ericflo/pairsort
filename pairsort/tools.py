@@ -14,6 +14,7 @@ Zero extra dependencies. Drop pairsort straight into any agent loop:
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
@@ -69,7 +70,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": (
                         "Optional judge backend spec: omit or 'auto' (PAIRSORT_JUDGE / OpenRouter Jev / any configured key), "
-                        "'openrouter' (Jev), 'fastino' (GLiDE), 'vllm' (native /v1/systemone & /v1/decisions), "
+                        "'openrouter' (Jev), 'fastino' (GLiDE), 'cloudflare' (Clef), 'vllm' (native /v1/systemone & /v1/decisions), "
                         "'openai-decisions', 'openai', 'anthropic', 'gemini', 'groq', 'ollama:MODEL', 'llm:MODEL', or 'jury:A+B'."
                     ),
                 },
@@ -162,6 +163,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                 },
                 "max_pairs": {"type": "integer", "minimum": 1},
                 "both_orders": {"type": "boolean"},
+                "model": {"type": "string", "description": "Optional model id (controls shared-state batching assumption; default: Jev)."},
                 "avg_item_chars": {"type": "integer", "minimum": 1},
                 "context_chars": {"type": "integer", "minimum": 0},
                 "input_usd_per_1m": {"type": "number", "minimum": 0.0},
@@ -172,7 +174,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "pairsort_backends",
-        "description": "Inspect which AI judge backends (Jev, Fastino GLiDE, OpenAI, Anthropic, Gemini, local Ollama, etc.) are configured and ready in this environment.",
+        "description": "Inspect which AI judge backends (Jev, Fastino GLiDE, Cloudflare Clef, OpenAI, Anthropic, Gemini, local vLLM/Ollama, etc.) are configured and ready in this environment.",
         "annotations": {
             "title": "List Configured Backends",
             "readOnlyHint": True,
@@ -187,7 +189,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
 
 def tool_schemas() -> list[dict[str, Any]]:
     """Canonical MCP-compatible tool descriptors (``name``, ``description``, ``inputSchema``)."""
-    return [dict(s) for s in _TOOL_SPECS]
+    return copy.deepcopy(_TOOL_SPECS)
 
 
 def openai_tools() -> list[dict[str, Any]]:
@@ -198,7 +200,7 @@ def openai_tools() -> list[dict[str, Any]]:
             "function": {
                 "name": s["name"],
                 "description": s["description"],
-                "parameters": s["inputSchema"],
+                "parameters": copy.deepcopy(s["inputSchema"]),
             },
         }
         for s in _TOOL_SPECS
@@ -211,7 +213,7 @@ def anthropic_tools() -> list[dict[str, Any]]:
         {
             "name": s["name"],
             "description": s["description"],
-            "input_schema": s["inputSchema"],
+            "input_schema": copy.deepcopy(s["inputSchema"]),
         }
         for s in _TOOL_SPECS
     ]
@@ -364,6 +366,7 @@ def dispatch_tool(
             pair_strategy=str(args.get("pair_strategy", "auto")),
             max_pairs=args.get("max_pairs"),
             both_orders=bool(args.get("both_orders", True)),
+            model=args.get("model"),
             avg_item_chars=int(args.get("avg_item_chars", 300)),
             context_chars=int(args.get("context_chars", 0)),
             input_usd_per_1m=args.get("input_usd_per_1m"),
@@ -384,6 +387,9 @@ def dispatch_tool(
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
+        top_arg = args.get("top")
+        if top_arg is not None and int(top_arg) < 1:
+            raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = args.get("judge", default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
@@ -399,7 +405,7 @@ def dispatch_tool(
             max_cost_usd=max_cost,
             **extra_kw,
         )
-        return _format_sort_output(res, args.get("top"))
+        return _format_sort_output(res, top_arg)
     raise ValueError(f"unknown pairsort tool {name!r}")
 
 
@@ -429,6 +435,9 @@ async def adispatch_tool(
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
+        top_arg = args.get("top")
+        if top_arg is not None and int(top_arg) < 1:
+            raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = args.get("judge", default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
@@ -444,5 +453,5 @@ async def adispatch_tool(
             max_cost_usd=max_cost,
             **extra_kw,
         )
-        return _format_sort_output(res, args.get("top"))
+        return _format_sort_output(res, top_arg)
     raise ValueError(f"unknown pairsort tool {name!r}")
