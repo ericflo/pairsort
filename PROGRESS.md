@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 552 passing (`pytest`, offline, ~13.1 s).
+- **Tests**: 555 passing (`pytest`, offline, ~13.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -482,6 +482,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 116 — Un-Lifted `focus_top_k` Sharpness on Disconnected Graphs, `pkpd()` Range & `Coupled` Guards**:
   - `schedule.py`: computed `std0` BEFORE applying the `+1e4` cross-component covariance lift in `active_pairs()` so `focus_top_k` preserves true within-component boundary weights on disconnected graphs (matching `_active_pairs_large()`) instead of flattening `std0` to `100.0`; rejected non-1D `strength` in `swiss_pairs()` and negative `k` in `random_pairs()`.
   - `couple.py`: validated off-diagonal probabilities lie in `[0, 1]` on raw arrays in `pkpd()`, rejected `bool`/`float` scalar indices in `Coupled.implied()`, and validated 1D matching shapes in `Coupled.__post_init__()` (`552` tests passing).
+- **Cycle 117 — `AnthropicJudge` Partial-Probability Recovery, `GeminiJudge` `/models` URL Fix & Order-Insensitive `insert()` Dimensions**:
+  - `backends/providers.py`: recovered complementary probability mass `1 - sum(specified)` when Claude's `submit_judgment` tool input omits options with valid sub-unit probabilities (`{"A": 0.75}` → `0.75 / 0.25` instead of `0.9999`); stripped trailing `/models` from `GeminiJudge` `base_url`/`GEMINI_BASE_URL` to prevent doubled `/models/models/` 404s; classified Gemini HTTP 400 billing/quota errors as `BackendUnavailable` before `_LogprobsRejected`.
+  - `sorter.py` & `api.py`: allowed `insert()` / `ainsert()` to accept identical dimension sets in any keyword order and aligned reordered `dimension_specs` to `result.dims` order (`555` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -489,4 +492,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 116).
+Last commit: see `git log -1` (Audit cycle 117).

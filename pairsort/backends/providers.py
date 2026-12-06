@@ -1114,12 +1114,21 @@ class AnthropicJudge(_HTTPJudgeBase):
                         nk = _normalize_letter_key(k, valid_set)
                         if nk is not None:
                             norm_probs[nk] = v
-                    parsed = {}
+                    specified: dict[str, float] = {}
                     for L in letters:
-                        fv = _parse_prob_scalar(norm_probs.get(L))
-                        parsed[L] = fv if (fv is not None and fv > 0.0) else 0.0
-                    if sum(parsed.values()) > 0.0:
-                        vals = {L: max(parsed[L], 1e-4) for L in letters}
+                        if L in norm_probs:
+                            fv = _parse_prob_scalar(norm_probs[L])
+                            if fv is not None:
+                                specified[L] = fv
+                    if specified and any(v > 0.0 for v in specified.values()):
+                        if 0 < len(specified) < len(letters):
+                            spec_sum = sum(specified.values())
+                            if 0.0 < spec_sum < 1.0:
+                                missing = [L for L in letters if L not in specified]
+                                rem = (1.0 - spec_sum) / len(missing)
+                                for L in missing:
+                                    specified[L] = rem
+                        vals = {L: max(specified.get(L, 0.0), 1e-4) for L in letters}
                         tot = sum(vals.values())
                         dist = {L: v / tot for L, v in vals.items()}
                         break
@@ -1288,6 +1297,8 @@ class GeminiJudge(_HTTPJudgeBase):
             os.environ.get("GOOGLE_GEMINI_BASE_URL") or ""
         ).strip()
         self._base_url = ((base_url or "").strip() or env_base or self.BASE_URL).rstrip("/")
+        if self._base_url.endswith("/models"):
+            self._base_url = self._base_url[: -len("/models")]
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
@@ -1340,7 +1351,12 @@ class GeminiJudge(_HTTPJudgeBase):
             raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
         if r.status_code == 400:
             low = r.text.lower()
-            if any(p in low for p in _INVALID_KEY_PATTERNS) or "permission_denied" in low or "unauthenticated" in low:
+            if (
+                _is_quota_exhausted(r.text)
+                or any(p in low for p in _INVALID_KEY_PATTERNS)
+                or "permission_denied" in low
+                or "unauthenticated" in low
+            ):
                 raise BackendUnavailable(f"gemini HTTP 400: {r.text[:300]}")
             if body.get("generationConfig", {}).get("responseLogprobs"):
                 raise _LogprobsRejected(r.text[:200])

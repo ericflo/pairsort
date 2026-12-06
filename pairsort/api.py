@@ -837,8 +837,9 @@ def _reconstruct_dims_for_insert(result: SortResult, by, named: dict) -> list[Di
             for s in specs
             if isinstance(s, dict) and "name" in s and "question" in s
         ]
-        if [d.name for d in rebuilt] == list(result.dims):
-            return rebuilt
+        if len(rebuilt) == len(result.dims) and {d.name for d in rebuilt} == set(result.dims):
+            by_name = {d.name: d for d in rebuilt}
+            return [by_name[name] for name in result.dims]
     raise ValueError("pass the same question(s) used to create `result` when calling pairsort.insert()")
 
 

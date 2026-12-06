@@ -1134,7 +1134,11 @@ class PairSorter:
 
         if not isinstance(result, SortResult):
             raise TypeError(f"expected SortResult, got {type(result).__name__}")
-        if result.dims != self.dims:
+        if (
+            len(result.dims) != len(self.dims)
+            or set(result.dims) != set(self.dims)
+            or any(d not in result.matrices for d in self.dims)
+        ):
             raise ValueError(f"dimension mismatch: existing result has {result.dims}, sorter has {self.dims}")
         new_its, new_origs, _ = as_items(new_items)
         if not new_its:
