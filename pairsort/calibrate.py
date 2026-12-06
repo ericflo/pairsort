@@ -118,10 +118,12 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
     if isinstance(iters, (bool, float)) or int(iters) < 1:
         raise ValueError(f"iters must be an integer >= 1, got {iters!r}")
     lo, hi, iters = lo_f, hi_f, int(iters)
-    p = np.asarray(p, dtype=float).ravel()
-    y = np.asarray(y, dtype=float).ravel()
-    if p.shape != y.shape:
-        raise ValueError(f"length mismatch: len(p)={len(p)} vs len(y)={len(y)}")
+    p_arr = np.asarray(p, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    if p_arr.shape != y_arr.shape:
+        raise ValueError(f"shape mismatch: p {p_arr.shape} vs y {y_arr.shape}")
+    p = p_arr.ravel()
+    y = y_arr.ravel()
     valid = np.isfinite(p) & np.isfinite(y)
     p, y = p[valid], y[valid]
     if len(p) == 0:
@@ -223,10 +225,12 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
     ``strategy="quantile"`` uses equal-mass adaptive bins with tie-averaged
     outcomes across identical probabilities so results are permutation-invariant.
     """
-    p = np.asarray(p, dtype=float).ravel()
-    y = np.asarray(y, dtype=float).ravel()
-    if p.shape != y.shape:
-        raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
+    p_arr = np.asarray(p, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    if p_arr.shape != y_arr.shape:
+        raise ValueError(f"shape mismatch: p {p_arr.shape} vs y {y_arr.shape}")
+    p = p_arr.ravel()
+    y = y_arr.ravel()
     valid = np.isfinite(p) & np.isfinite(y)
     p, y = p[valid], y[valid]
     if isinstance(n_bins, (bool, float)) or int(n_bins) < 1:
@@ -378,11 +382,16 @@ def calibrate_profile(
     from .blend import LinearBlend
     from .couple import couple
     from .pairwise import PairwiseMatrix
+    from .result import SortResult
 
     if isinstance(cv_folds, (bool, float)) or int(cv_folds) < 1:
         raise ValueError(f"cv_folds must be an integer >= 1, got {cv_folds!r}")
     if isinstance(seed, (bool, float)) or int(seed) < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    if not isinstance(result, SortResult):
+        raise TypeError(f"expected SortResult, got {type(result).__name__}")
+    if not isinstance(labels_by_dim, dict):
+        raise TypeError(f"labels_by_dim must be a dict, got {type(labels_by_dim).__name__}")
     K = len(result.items)
     idx_map = {it.id: n for n, it in enumerate(result.items)}
     rng = np.random.default_rng(int(seed))
@@ -427,7 +436,15 @@ def calibrate_profile(
         # Prefer raw symmetrized probabilities from audit log, falling back to matrix P.
         recs: list[tuple[int, int, float]] = []
         for a in result.audit:
-            if a.get("stage") == "pair" and a.get("dim") == d and a["a"] in idx_map and a["b"] in idx_map:
+            if (
+                isinstance(a, dict)
+                and a.get("stage") == "pair"
+                and a.get("dim") == d
+                and a.get("a") in idx_map
+                and a.get("b") in idx_map
+                and a.get("p_sym") is not None
+                and not isinstance(a.get("p_sym"), bool)
+            ):
                 recs.append((idx_map[a["a"]], idx_map[a["b"]], float(a["p_sym"])))
         if not recs:
             m_orig = result.matrices[d]

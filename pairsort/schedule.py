@@ -372,7 +372,34 @@ def active_pairs(
         ci_all, cj_all = np.nonzero(avail)
         s_all = init_score[ci_all, cj_all]
         m_keep = min(len(s_all), max(3072, 24 * limit))
-        top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
+        if comp_ids is not None and len(comp_ids) == k:
+            same_comp = comp_ids[ci_all] == comp_ids[cj_all]
+            idx_cross = np.flatnonzero(~same_comp)
+            idx_same = np.flatnonzero(same_comp)
+            if idx_cross.size > 0 and idx_same.size > 0:
+                m_cross = min(idx_cross.size, max(256, m_keep // 4))
+                m_same = min(idx_same.size, m_keep - m_cross)
+                if m_cross + m_same < m_keep and idx_cross.size > m_cross:
+                    m_cross = min(idx_cross.size, m_keep - m_same)
+                sub_c = (
+                    idx_cross[np.argpartition(s_all[idx_cross], -m_cross)[-m_cross:]]
+                    if idx_cross.size > m_cross
+                    else idx_cross
+                )
+                sub_s = (
+                    idx_same[np.argpartition(s_all[idx_same], -m_same)[-m_same:]]
+                    if idx_same.size > m_same
+                    else idx_same
+                )
+                top_idx = np.concatenate([sub_c, sub_s])
+            elif len(s_all) > m_keep:
+                top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
+            else:
+                top_idx = np.arange(len(s_all), dtype=int)
+        elif len(s_all) > m_keep:
+            top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
+        else:
+            top_idx = np.arange(len(s_all), dtype=int)
         top_idx.sort()
         ci = ci_all[top_idx]
         cj = cj_all[top_idx]
@@ -436,11 +463,16 @@ def default_budget(k: int, strategy: str) -> int:
     """Unique-pair budget used when the caller does not pass one."""
     if isinstance(k, (bool, float)) or int(k) < 0:
         raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    if not isinstance(strategy, str):
+        raise ValueError(f"unknown pair strategy {strategy!r}")
+    strat = strategy.strip().replace("-", "_")
+    if strat not in ("auto",) + STRATEGIES:
+        raise ValueError(f"unknown pair strategy {strategy!r}")
     k = int(k)
     if k < 2:
         return 0
     total = k * (k - 1) // 2
-    if strategy == "round_robin":
+    if strat == "round_robin":
         return total
     # ~ K log2 K comparisons, like a merge sort, but at least 2 per item.
     return int(min(total, max(2 * k, round(k * np.log2(max(k, 2))))))

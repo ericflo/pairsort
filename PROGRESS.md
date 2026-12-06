@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 509 passing (`pytest`, offline, ~12.4 s).
+- **Tests**: 513 passing (`pytest`, offline, ~12.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -446,6 +446,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 104 — Honest Unobserved-Item `stderr` Propagation, Log-Exact `meta_judge` Pooling, `PairSorter` & `io.py` Hardening**:
   - `blend.py`: preserved `np.inf` in `fused.stderr` across `LinearBlend.fuse()` and `_pairwise_meta_post()` for unobserved items whose Moore–Penrose covariance diagonal is `0.0` (preventing false zero-uncertainty reports in `referee()` and `to_records()`); switched `_meta_judge_post()` to pure log-strength-space pooling so `alpha=0` is machine-exact identity (`< 1e-12`) even across extreme spreads; rejected float/bool `top_m`, `top_n`, and `n_pick`.
   - `sorter.py` & `io.py`: normalized `PairSorter(objective=None)` to `""`, accepted `Profile` file paths in `PairSorter(profile=...)` (rejecting invalid types), and ignored boolean `mean_label_mass` in `_build_result()`; ignored bool/container `id`/`key` and whitespace-only title/body/name cells in `io._item_from()` (`509` tests passing).
+- **Cycle 105 — `active_pairs()` Large Disconnected Shortlist Anti-Starvation, `default_budget()` Normalization, Vectorized `sampled_outcomes()` & `calibrate.py` Hardening**:
+  - `schedule.py`: partitioned the `K > 128` full-covariance shortlist in `active_pairs()` between cross-component bridges and top within-component pairs so disconnected components cannot flood the 3,072-pair shortlist and starve within-component picks after the first bridge merge; normalized hyphenated strategies (`"round-robin"`) and validated `strategy` in `default_budget()`.
+  - `calibrate.py` & `eval.py`: checked `p.shape != y.shape` before `.ravel()` in `fit_temperature()` and `reliability()` and guarded `result`, `labels_by_dim`, and malformed audit rows in `calibrate_profile()`; vectorized `sampled_outcomes()` (~100× faster at `K=200`) with `lat`/`seed` validation; stripped/validated `question` in `audit_judge()` and boolean `quick`/`meta`/`referee` flags (`513` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -453,4 +456,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 104).
+Last commit: see `git log -1` (Audit cycle 105).

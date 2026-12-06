@@ -162,14 +162,20 @@ def sampled_outcomes(lat, seed: int = 0) -> np.ndarray:
     """Stochastic 'human preference' labels per dimension: for each pair,
     y_ij ~ Bernoulli(sigmoid(x_i - x_j)). Calibration is measured against these
     (a perfectly calibrated judge reports exactly sigmoid(x_i - x_j))."""
-    rng = np.random.default_rng(seed)
-    k, D = lat.shape
+    if isinstance(seed, (bool, float)) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    lat_arr = np.asarray(lat, dtype=float)
+    if lat_arr.ndim != 2:
+        raise ValueError(f"lat must be a 2D array of shape (K, D), got shape {lat_arr.shape}")
+    k, D = lat_arr.shape
+    rng = np.random.default_rng(int(seed))
     Y = np.zeros((D, k, k), dtype=bool)
-    for c in range(D):
-        for i in range(k):
-            for j in range(i + 1, k):
-                y = rng.random() < float(sigmoid(lat[i, c] - lat[j, c]))
-                Y[c, i, j], Y[c, j, i] = y, not y
+    if k >= 2 and D >= 1:
+        iu, ju = np.triu_indices(k, k=1)
+        probs = np.asarray(sigmoid(lat_arr[iu, :].T - lat_arr[ju, :].T), dtype=float)
+        draws = rng.random(probs.shape) < probs
+        Y[:, iu, ju] = draws
+        Y[:, ju, iu] = ~draws
     return Y
 
 
@@ -237,6 +243,8 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
         raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}")
     if isinstance(seed, (bool, float)) or int(seed) < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    if not isinstance(quick, bool):
+        raise ValueError(f"quick must be a bool, got {quick!r}")
     k, n_seeds, seed = int(k), int(n_seeds), int(seed)
     t0 = time.time()
     # a realistically noisy judge: 3x overconfident, position-biased, with
@@ -373,6 +381,10 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
     from .io import labels_of
 
     t0 = time.time()
+    if not isinstance(meta, bool):
+        raise ValueError(f"meta must be a bool, got {meta!r}")
+    if not isinstance(referee, bool):
+        raise ValueError(f"referee must be a bool, got {referee!r}")
     K = len(items)
     if K < 2:
         raise ValueError(f"real_suite requires at least 2 items, got {K}")
@@ -569,15 +581,18 @@ def audit_judge(
     from .io import _try_float
     from .sorter import Dimension, _sanitize_json
 
+    if question is not None and not isinstance(question, str):
+        raise ValueError(f"question must be a string or None, got {question!r}")
+    q_clean = question.strip() if isinstance(question, str) else ""
     if items is None:
         audit_items = list(_AUDIT_ITEMS)
-        q = question or _AUDIT_QUESTION
+        q = q_clean or _AUDIT_QUESTION
         truth_arr: np.ndarray | None = np.array([_AUDIT_TRUTH[it.id] for it in audit_items], dtype=float)
     else:
         audit_items, _, _ = as_items(items)
         if len(audit_items) < 2:
             raise ValueError("audit_judge requires at least 2 items")
-        q = question or "Which is better?"
+        q = q_clean or "Which is better?"
         if truth is None:
             truth_arr = None
         elif isinstance(truth, dict):
