@@ -16,7 +16,7 @@ pairsort eval --synthetic                                # ROC/AUC, ECE, τ-vs-p
 python examples/make_plots.py                           # regenerate every figure in this README
 ```
 
-Items can be `.txt` (one per line), `.csv`, `.jsonl` or `.json` (`[{id, text}]` or
+Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, text}]` or
 `{"objective": ..., "items": [{id, title, abstract}]}`).
 
 ## CLI at a glance
@@ -30,13 +30,14 @@ Items can be `.txt` (one per line), `.csv`, `.jsonl` or `.json` (`[{id, text}]` 
 | `pairsort diff BOARD_A.json BOARD_B.json` | compare two saved rankings (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, biggest rank shifts) |
 | `pairsort merge A.json B.json --out C.json` | pool pairwise observations from multiple saved shards or judges into one re-coupled ranking |
 | `pairsort compare A B ["QUESTION"]` | one pairwise probability, asked both ways |
+| `pairsort audit [--judge SPEC]` | fast 12-judgment judge diagnostic (accuracy, position bias, order-flip rate, calibration spread, latency) |
 | `pairsort calibrate LABELED.json` | fit per-question temperatures + blend weights with out-of-fold CV ECE reporting → `profile.json` |
 | `pairsort estimate N_ITEMS [--dims D]` | offline pre-flight estimate of pairs, judgments, and approximate token usage |
 | `pairsort mcp [--judge SPEC]` | zero-dependency stdio MCP server exposing `pairsort_sort`, `pairsort_compare`, `pairsort_estimate`, `pairsort_backends` |
 | `pairsort cache stats\|clear` | inspect or clear the content-addressed disk judgment cache |
 | `pairsort eval --synthetic` / `--data FILE` | AUC-ROC, calibration, τ-vs-pairs ([Evaluation](evaluation.md)) |
 | `pairsort backends [--leaderboard]` | which judges are ready locally, or live Jev Decision Index rankings ([Judges](judges.md)) |
-| `pairsort serve [--cors]` | expose any judge over HTTP (`/v1/systemone`, `/v1/sort`, `/v1/compare`, `/v1/estimate`) |
+| `pairsort serve [--cors]` | expose any judge over HTTP (`/v1/systemone`, `/v1/sort`, `/v1/insert`, `/v1/compare`, `/v1/estimate`) |
 | `pairsort agreement` | human-vs-judge agreement from ballots ([Humans vs judges](humans-vs-judges.md)) |
 | `pairsort demo` | the 16-paper example, offline if no key |
 
@@ -74,11 +75,12 @@ Also available:
 - **Signed weights**: `cost=("Which costs more?", -1)` (or CLI `cost:-1="..."`) to minimize a negative criterion
 - **Native async**: `await pairsort.asort(...)`, `await pairsort.acompare(...)`, `await pairsort.ainsert(...)`
 - **Incremental insertion**: `pairsort.insert(result, new_items, by)` ($O(M \log K)$ pairs, preserving prior observations)
-- **DataFrames (zero extra deps)**: `pairsort.sort_dataframe(df, "Which is better?", text_col="body")` (Pandas, Polars, or `list[dict]`)
+- **DataFrames & tidy export (zero extra deps)**: `pairsort.sort_dataframe(df, "Which is better?", text_col="body")`, `result.to_records(include_ci=True)`, `result.to_dataframe(include_ci=True)`
+- **Pre-flight judge audit**: `pairsort.audit_judge("openai")` (or CLI `pairsort audit --judge ollama:qwen3`)
 - **Multi-judge juries**: `judge=["openai", "anthropic", "gemini"]` or `judge="jury:openai+anthropic"`
 - **Agent tool schemas**: `from pairsort.tools import openai_tools, anthropic_tools, gemini_tools, dispatch_tool`
 - **Spend circuit breaker**: `max_cost_usd=1.00` (if exceeded mid-run, `BudgetExceededError.partial_result` holds the coupled ranking of completed pairs)
-- **Lower level**: `pkpd(P)`, `bradley_terry(m)`, `wlw(m)`, `couple(m, "auto")`, `symmetrize(q_ij, q_ji)`,
+- **Lower level**: `PairwiseMatrix.add_choice(indices, probs)` (exact Luce $k$-way projection), `add_ranking(order)`, `pkpd(P)`, `bradley_terry(m)`, `wlw(m)`, `couple(m, "auto")`, `symmetrize(q_ij, q_ji)`,
   `fit_temperature(p, y)`, `calibrate_profile(result, labels)`, `LinearBlend().fit_pairwise(...)`, `backend.judge(...)`.
 
 ## Example: sorting research papers on three questions
@@ -131,7 +133,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 109+ tests, ~4 s, offline
+pytest                                                   # 150+ tests, ~5 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png
@@ -151,7 +153,7 @@ pairsort/tools.py       OpenAI / Anthropic / Gemini agent tool schemas & sync/as
 pairsort/mcp.py         zero-dependency stdio MCP server (JSON-RPC 2.0)
 pairsort/eval.py        synthetic + real-judge harness (AUC-ROC, τ, NDCG, RBO, ECE, cost)
 pairsort/backends/      Jev (OpenRouter/TypeSafe/Fastino), direct providers, JuryJudge, open models, mock
-pairsort/serve.py       zero-dependency HTTP server (/v1/systemone, /v1/sort, /v1/compare, /v1/estimate)
+pairsort/serve.py       zero-dependency HTTP server (/v1/systemone, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)
 ```
 
 

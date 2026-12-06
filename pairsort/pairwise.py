@@ -142,6 +142,69 @@ class PairwiseMatrix:
         self.add(i, j, p, weight)
         return p
 
+    def add_choice(self, indices, probs, weight: float = 1.0) -> None:
+        """Record an m-way choice distribution (Luce / Plackett–Luce exact pairwise projection).
+
+        Given candidate indices ``[i_0, ..., i_{m-1}]`` and non-negative choice
+        probabilities ``probs`` (auto-normalized to sum to 1), adds soft win counts
+        ``wins[a, b] += weight * q_a`` and ``n[a, b] += weight * (q_a + q_b)`` for
+        every unordered pair in the subset.
+
+        * For ``m = 2``, reduces identically to ``add(i_0, i_1, q_0, weight)``.
+        * For one-hot top-1 picks (``q_w = 1``), records exact Luce rank-breaking
+          (winner beats each loser with weight ``weight``, zero phantom weight between losers).
+        * For exact Luce probabilities ``q_a ∝ exp(theta_a)``, ``wins[a, b] / n[a, b]``
+          recovers ``sigmoid(theta_a - theta_b)`` identically.
+        """
+        idxs = [int(i) for i in indices]
+        q = np.asarray(probs, dtype=float).ravel()
+        if len(idxs) != len(q):
+            raise ValueError(f"indices length {len(idxs)} != probs length {len(q)}")
+        if len(idxs) < 2:
+            raise ValueError("add_choice requires at least 2 candidates")
+        if len(set(idxs)) != len(idxs):
+            raise ValueError("add_choice indices must be distinct")
+        for idx in idxs:
+            if not (0 <= idx < self.k):
+                raise IndexError(f"item index {idx} out of range for k={self.k}")
+        if not np.all(np.isfinite(q)) or np.any(q < 0.0):
+            raise ValueError("probs must be finite and non-negative")
+        total = float(q.sum())
+        if total <= 0.0:
+            raise ValueError("probs must have positive sum")
+        w = float(weight)
+        if not np.isfinite(w) or w <= 0.0:
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
+        q = q / total
+        m = len(idxs)
+        for a_pos in range(m):
+            ia = idxs[a_pos]
+            qa = float(q[a_pos])
+            for b_pos in range(a_pos + 1, m):
+                ib = idxs[b_pos]
+                qb = float(q[b_pos])
+                mass = qa + qb
+                if mass <= 0.0:
+                    continue
+                self.wins[ia, ib] += w * qa
+                self.wins[ib, ia] += w * qb
+                self.n[ia, ib] += w * mass
+                self.n[ib, ia] += w * mass
+
+    def add_ranking(self, order, weight: float = 1.0) -> None:
+        """Record a (full or partial) strict ranking ``order`` (best-first) via pairwise rank-breaking."""
+        idxs = [int(i) for i in order]
+        if len(idxs) < 2:
+            raise ValueError("add_ranking requires at least 2 items")
+        if len(set(idxs)) != len(idxs):
+            raise ValueError("add_ranking indices must be distinct")
+        w = float(weight)
+        if not np.isfinite(w) or w <= 0.0:
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
+        for pos, ia in enumerate(idxs):
+            for ib in idxs[pos + 1 :]:
+                self.add(ia, ib, 1.0, weight=w)
+
     @property
     def P(self) -> np.ndarray:
         """Mean pairwise probabilities; NaN where unobserved and on the diagonal."""

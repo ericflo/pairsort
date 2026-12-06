@@ -132,8 +132,11 @@ pairsort.sort(ideas, "Which is clearer?", judge=["openai", "anthropic", "gemini"
 await pairsort.asort(ideas, "Which is clearer?", judge="fastino", max_cost_usd=0.25)         # native async + spend cap
 updated = pairsort.insert(result, new_ideas, "Which is clearer?")                            # O(M log K) incremental insert
 df_sorted = pairsort.sort_dataframe(df, "Which ticket is most urgent?", text_col="summary")  # Pandas / Polars / list[dict]
+pairsort.sort(prs, "Which PR is most urgent?", key=lambda pr: pr.title)                      # Pythonic key= on any objects
+pairsort.audit_judge("openai")                                                               # 12-call bias & accuracy audit
 result.win_prob("a", "b", ci=True)                                                           # coupled P(a > b) + 95% CI
-result.rank_intervals()                                                                      # correlated Bayesian rank CIs
+result.tiers(level=0.95)                                                                     # statistically-separated tiers
+result.to_dataframe(include_ci=True)                                                         # Pandas / Polars (or .to_records())
 print(result.explain_text("a"))                                                              # wins, losses, neighbors, upsets
 ```
 
@@ -142,10 +145,11 @@ cat ideas.txt | pairsort sort - "Which is funnier?" --top 3     # from stdin
 pairsort compare "draft A" "draft B" "Which is clearer?"
 pairsort insert board.json new.txt "Which is clearer?" --out board.json
 pairsort explain board.json                                     # #1 vs #2, diagnostics, biggest upsets
+pairsort audit --judge ollama:qwen3                             # pre-flight judge bias & accuracy check
 pairsort estimate 50 --dims 3                                   # pre-flight pairs & token estimate
 pairsort backends --leaderboard                                 # live Jev Decision Index rankings
 pairsort mcp                                                    # stdio MCP server for coding & research agents
-pairsort serve --judge openrouter --cors                        # HTTP API (/v1/sort, /v1/compare, /v1/systemone)
+pairsort serve --judge openrouter --cors                        # HTTP API (/v1/sort, /v1/insert, /v1/compare, /v1/systemone)
 ```
 
 Budgets, active D-optimal and referee schedules, Bayesian `stop_confidence` & `focus_top_k`, meta-judges, cross-validated

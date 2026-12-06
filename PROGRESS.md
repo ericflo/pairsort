@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 153 passing (`pytest`, offline, ~5.2 s).
+- **Tests**: 157 passing (`pytest`, offline, ~5.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -148,6 +148,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `eval.py`, `__init__.py`, `cli.py`: added `pairsort.audit_judge()` / `format_audit()` and `pairsort audit [--judge ...] [--items ...] [--strict] [--json]` — a fast 12-judgment pre-flight diagnostic measuring Kendall τ, pairwise accuracy, position bias, order-flip rate, overconfidence (`extreme_rate`), entropy, intransitivity, latency, and actionable `pass`/`warn`/`fail` recommendations before running large paid sorts.
   - `backends/jev.py`: scoped direct `JevWireJudge.cache_id` by `base_url` (`jev-wire:{base_url}:{model}`) to prevent local multi-server cache poisoning while keeping model-scoped sharing across hosted `TypeSafeJevJudge` & `OpenRouterJevJudge`; added `"decisions"`/`"results"` envelope support and descriptive per-question `"errors"` reporting.
   - `backends/openrouter.py`, `backends/jury.py`, `agreement.py`, `backends/__init__.py`: fixed `FallbackJudge` to consistently unpack shared states even after switching to `self.fallback` (sync & async); ensured `JuryJudge` immediately propagates member `BudgetExceededError` instead of swallowing it under `min_judges` and syncs member `cache_hits`; upgraded `agreement.py` JSON export to strict RFC-8259 (`_sanitize_json` + `allow_nan=False`) and updated `backends/__init__.py` docstring (`153` tests passing).
+- **Cycle 16 — Flat-Dimension Laplace Covariance, Luce $k$-Way Projection, Calibration Balance & Docs Refresh**:
+  - `blend.py`: fixed `LinearBlend._effective_multipliers` zero-covariance collapse when a dimension's coupled `log_strength` is flat (`std <= 1e-9`, e.g. ties or symmetric cycles), preserving honest non-zero Laplace CIs and active-pair variance signal.
+  - `couple.py`: marked unobserved isolated items with `stderr = inf` under `bradley_terry(..., prior=0.0)` instead of false `1e-6`, and warm-started the `K > 2048` MM fallback with `init`.
+  - `pairwise.py`: added `PairwiseMatrix.add_choice(indices, probs, weight=1.0)` (exact Luce / Plackett–Luce pairwise projection reducing to `add()` at $m=2$ and zero-phantom rank-breaking on top-1 picks) and `PairwiseMatrix.add_ranking(order, weight=1.0)`.
+  - `calibrate.py`, `docs/usage.md`, `README.md`: balanced pair orientation and matched `result.config["norm"]` in `calibrate_profile()`, hardened `Profile.save()` (`mkdir`, strict RFC-8259 JSON), and refreshed `README.md` & `docs/usage.md` (`157` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -156,4 +161,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 15).
+Last commit: see `git log -1` (Audit cycle 16).

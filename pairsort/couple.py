@@ -332,6 +332,7 @@ def bradley_terry(
 
         # Laplace uncertainty at the MAP optimum.
         _, H = _bt_grad_hess(theta, W_sum, N, prior)
+        h_diag = np.diag(H)
         if want_cov:
             if prior > 0.0:
                 try:
@@ -339,16 +340,17 @@ def bradley_terry(
                 except np.linalg.LinAlgError:
                     cov_raw = np.linalg.pinv(H, rcond=1e-10)
                 cov = _center_cov(cov_raw)
+                stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
             else:
                 cov = np.linalg.pinv(H, rcond=1e-10)
                 cov = 0.5 * (cov + cov.T)
-            stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+                stderr = np.where(h_diag > 1e-15, np.sqrt(np.maximum(np.diag(cov), 1e-12)), np.inf)
         else:
             cov = None
-            stderr = 1.0 / np.sqrt(np.maximum(np.diag(H), 1e-12))
+            stderr = np.where(h_diag > 1e-15, 1.0 / np.sqrt(np.maximum(h_diag, 1e-15)), np.inf)
     else:
         # Large-K fallback: exact MM iterations (O(K^2) per iteration, O(K) memory).
-        s = np.ones(K, dtype=float)
+        s = np.exp(np.clip(theta - theta.mean(), -30.0, 30.0)) if init is not None else np.ones(K, dtype=float)
         wins = W_sum + prior
         for it in range(1, max_iter + 1):
             denom = (N / (s[:, None] + s[None, :])).sum(axis=1)

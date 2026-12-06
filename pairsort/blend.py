@@ -169,7 +169,10 @@ class LinearBlend:
                 mult[idx] = w[idx]
             else:
                 sd = float(np.std(coupled[d].log_strength))
-                mult[idx] = w[idx] / sd if sd > 1e-12 else 0.0
+                # When log_strength is flat (e.g. all 0.5 ties or symmetric cycle), resolve_weights
+                # falls back to scale=1.0 on the raw log-strength scale — preserve Laplace covariance
+                # instead of collapsing uncertainty to zero.
+                mult[idx] = (w[idx] / sd) if sd > 1e-9 else w[idx]
         return mult
 
     def fuse(self, coupled: dict[str, Coupled], dims: list[str]) -> tuple[Coupled, np.ndarray, np.ndarray]:

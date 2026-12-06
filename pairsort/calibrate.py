@@ -274,10 +274,14 @@ class Profile:
         return float(self.temperatures.get(dim, 1.0))
 
     def to_json(self) -> str:
-        return json.dumps(self.__dict__, indent=2)
+        from .sorter import _sanitize_json
+
+        return json.dumps(_sanitize_json(self.__dict__), indent=2, allow_nan=False)
 
     def save(self, path) -> None:
-        Path(path).write_text(self.to_json() + "\n", encoding="utf-8")
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(self.to_json() + "\n", encoding="utf-8")
 
     @classmethod
     def load(cls, path) -> "Profile":
@@ -349,7 +353,12 @@ def calibrate_profile(
                 recs.append((i, j, float(m_orig.P[i, j])))
 
         t = _to_label_array(labels_by_dim.get(d))
-        valid_recs = [(i, j, p) for i, j, p in recs if np.isfinite(t[i]) and np.isfinite(t[j]) and t[i] != t[j]]
+        raw_valid = [(i, j, p) for i, j, p in recs if np.isfinite(t[i]) and np.isfinite(t[j]) and t[i] != t[j]]
+        # Alternate pair orientation so class balance is ~50/50 even when input items are pre-sorted.
+        valid_recs = [
+            (j, i, 1.0 - p) if (idx % 2) else (i, j, p)
+            for idx, (i, j, p) in enumerate(raw_valid)
+        ]
         p_all = np.array([p for _, _, p in valid_recs], dtype=float)
         y_all = np.array([float(t[i] > t[j]) for i, j, _ in valid_recs], dtype=float)
         T_all = fit_temperature(p_all, y_all)
@@ -403,7 +412,13 @@ def calibrate_profile(
     if overall is not None:
         ov = _to_label_array(overall)
         if int(np.isfinite(ov).sum()) >= 2:
-            blend = LinearBlend().fit_pairwise(coupled, list(result.dims), ov)
+            norm = str(result.config.get("norm", "z"))
+            from .blend import NORMALIZERS
+
+            if norm not in NORMALIZERS:
+                norm = "z"
+            blend = LinearBlend(norm=norm).fit_pairwise(coupled, list(result.dims), ov)
             prof.blend_weights = blend.weights or {}
+            prof.meta["norm"] = norm
             report["blend_weights"] = dict(prof.blend_weights)
     return prof, report
