@@ -18,6 +18,17 @@ _LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0", "::1", "::"})
 _MAX_RETRY_AFTER_S = 60.0
 
 
+def _validate_http_url(url: str, label: str = "base_url") -> str:
+    """Validate that ``url`` is an http(s) URL with a non-empty hostname; returns stripped URL without trailing '/'."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(f"{label} must be a valid http(s) host/root URL, got {url!r}")
+    cleaned = url.strip().rstrip("/")
+    parts = urlsplit(cleaned)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"{label} must be a valid http(s) host/root URL, got {url!r}")
+    return cleaned
+
+
 def _is_local_http_url(url: str) -> bool:
     """Return True only when ``url`` points to an http(s) loopback host (IPv4, localhost, or IPv6)."""
     if not isinstance(url, str) or not url.strip():
@@ -62,22 +73,40 @@ class _HTTPJudgeBase(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        if isinstance(max_concurrency, (bool, float)) or int(max_concurrency) < 1:
+        if isinstance(max_concurrency, (bool, float)):
             raise ValueError(f"max_concurrency must be an integer >= 1, got {max_concurrency!r}")
-        if isinstance(max_retries, (bool, float)) or int(max_retries) < 1:
+        try:
+            mc_int = int(max_concurrency)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_concurrency must be an integer >= 1, got {max_concurrency!r}") from exc
+        if mc_int < 1:
+            raise ValueError(f"max_concurrency must be an integer >= 1, got {max_concurrency!r}")
+        if isinstance(max_retries, (bool, float)):
+            raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}")
+        try:
+            mr_int = int(max_retries)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}") from exc
+        if mr_int < 1:
             raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}")
         if isinstance(timeout, bool):
             raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
-        tf = float(timeout)
+        try:
+            tf = float(timeout)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"timeout must be finite and positive, got {timeout!r}") from exc
         if not math.isfinite(tf) or tf <= 0.0:
             raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
-        self.max_concurrency = int(max_concurrency)
+        self.max_concurrency = mc_int
         self.timeout = tf
-        self.max_retries = int(max_retries)
+        self.max_retries = mr_int
         if pricing is not None:
             if not isinstance(pricing, (tuple, list)) or len(pricing) != 2 or any(isinstance(x, bool) for x in pricing):
                 raise ValueError(f"pricing must be a (input_usd_per_1m, output_usd_per_1m) pair, got {pricing!r}")
-            p_in, p_out = float(pricing[0]), float(pricing[1])
+            try:
+                p_in, p_out = float(pricing[0]), float(pricing[1])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"pricing rates must be finite and >= 0, got {pricing!r}") from exc
             if not (math.isfinite(p_in) and p_in >= 0.0 and math.isfinite(p_out) and p_out >= 0.0):
                 raise ValueError(f"pricing rates must be finite and >= 0, got {pricing!r}")
             self.pricing: tuple[float, float] | None = (p_in, p_out)
@@ -222,4 +251,4 @@ class _HTTPJudgeBase(JudgeBackend):
         raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
 
 
-__all__ = ["_HTTPJudgeBase", "_is_local_http_url", "_is_quota_exhausted", "parse_retry_after"]
+__all__ = ["_HTTPJudgeBase", "_is_local_http_url", "_is_quota_exhausted", "_validate_http_url", "parse_retry_after"]

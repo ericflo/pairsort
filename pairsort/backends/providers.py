@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from ._http import _HTTPJudgeBase, _is_quota_exhausted
-from .base import LETTERS, BackendUnavailable, Choice, parse_retry_after
+from ._http import _HTTPJudgeBase, _is_quota_exhausted, _validate_http_url
+from .base import _SKIP_CACHE_CUR, LETTERS, BackendUnavailable, Choice, parse_retry_after
 
 PROMPT_VERSION = "pairsort-choice-v2"
 
@@ -79,11 +79,21 @@ def estimate_token_cost(
         ("output_tokens", output_tokens),
         ("cached_input_tokens", cached_input_tokens),
     ):
-        if not math.isfinite(float(pval)):
+        try:
+            pf = float(pval)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{pname} must be finite, got {pval!r}") from exc
+        if not math.isfinite(pf):
             raise ValueError(f"{pname} must be finite, got {pval!r}")
-    r_in = float(input_usd_per_1m)
-    r_out = float(output_usd_per_1m)
-    disc = float(cached_discount)
+    try:
+        r_in = float(input_usd_per_1m)
+        r_out = float(output_usd_per_1m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"token pricing rates must be finite and >= 0, got ({input_usd_per_1m!r}, {output_usd_per_1m!r})") from exc
+    try:
+        disc = float(cached_discount)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"cached_discount must be finite and in [0, 1], got {cached_discount!r}") from exc
     if not (math.isfinite(r_in) and r_in >= 0.0 and math.isfinite(r_out) and r_out >= 0.0):
         raise ValueError(f"token pricing rates must be finite and >= 0, got ({input_usd_per_1m!r}, {output_usd_per_1m!r})")
     if not (math.isfinite(disc) and 0.0 <= disc <= 1.0):
@@ -304,12 +314,12 @@ def _complete_partial_probs(
     return {L: 1.0 / len(letters) for L in letters}
 
 
-def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
+def _parse_verbal_response_checked(text: str, letters: str) -> tuple[dict[str, float], bool]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
-    Strips closed, prompt-injected orphan-close (``...</think>``), and truncated/unclosed
-    reasoning trace blocks (``<think>``, ``<thought>``, ``<reasoning>``) before extraction
-    so scratchpad discussion cannot override or hallucinate a verdict.
+    Returns ``(dist, parsed_ok)`` where ``parsed_ok`` is ``False`` when the response was
+    empty, truncated inside a reasoning trace, or contained no extractable JSON/option letter
+    (signaling callers to avoid permanently caching the uniform 1/K fallback).
     """
     had_think = bool(
         _THINK_BLOCK_RE.search(text)
@@ -320,11 +330,14 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     visible = _ORPHAN_CLOSE_THINK_RE.sub("", visible)
     visible = _UNCLOSED_THINK_RE.sub("", visible).strip()
     if had_think and not visible:
-        return {L: 1.0 / len(letters) for L in letters}
+        return {L: 1.0 / len(letters) for L in letters}, False
     search_text = visible if visible else text
+    if not search_text.strip():
+        return {L: 1.0 / len(letters) for L in letters}, False
     decoder = json.JSONDecoder()
     valid_set = set(letters)
     best_dist: dict[str, float] = {}
+    parsed_ok = False
     pos = 0
     while pos < len(search_text):
         brace = search_text.find("{", pos)
@@ -357,6 +370,7 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
             completed = _complete_partial_probs(parsed, present_keys, letters)
             if completed is not None:
                 best_dist = completed
+                parsed_ok = True
             else:
                 raw_ch = next((obj.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(obj.get(ck), str)), None)
                 if raw_ch is not None:
@@ -372,6 +386,7 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                             cf = min(max(cf_parsed, 0.0), 1.0)
                         rest = (1.0 - cf) / max(1, len(letters) - 1)
                         best_dist = {L: (cf if L == ch else rest) for L in letters}
+                        parsed_ok = True
 
     if not best_dist:
         L_pat = re.escape(letters)
@@ -412,12 +427,19 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
         if chosen in valid_set:
             rest = 0.1 / max(1, len(letters) - 1)
             best_dist = {L: (0.9 if L == chosen else rest) for L in letters}
+            parsed_ok = True
         else:
             best_dist = {L: 1.0 / len(letters) for L in letters}
 
     vals = {L: max(best_dist.get(L, 0.0), 1e-4) for L in letters}
     total = sum(vals.values())
-    return {L: v / total for L, v in vals.items()}
+    return {L: v / total for L, v in vals.items()}, parsed_ok
+
+
+def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
+    """Robustly parse verbalized probability JSON or letter choice from free text."""
+    dist, _ = _parse_verbal_response_checked(text, letters)
+    return dist
 
 
 # ----------------------------------------------------------------------------
@@ -564,10 +586,12 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         )
         if not isinstance(model, str) or not model.strip():
             raise ValueError(f"model must be a non-empty string, got {model!r}")
-        if not isinstance(base_url, str) or not base_url.strip():
-            raise ValueError(f"base_url must be a non-empty string, got {base_url!r}")
+        if not isinstance(require_api_key, bool):
+            raise ValueError(f"require_api_key must be a boolean, got {require_api_key!r}")
+        if not isinstance(is_local, bool):
+            raise ValueError(f"is_local must be a boolean, got {is_local!r}")
         self.model = model.strip()
-        self.base_url = base_url.strip().rstrip("/")
+        self.base_url = _validate_http_url(base_url, "base_url")
         self._endpoint = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
         self._key = (api_key.strip() or None) if isinstance(api_key, str) else api_key
         self.provider_name = provider_name
@@ -757,18 +781,21 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             body.setdefault("max_tokens", max(160, 24 * n_options + 64))
         return body
 
-    def _via_logprobs_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool]:
+    def _via_logprobs_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool | None]:
         for max_toks in (1, 4):
             try:
                 data = self._post(self._logprobs_body(prompt, letters, max_toks))
             except _LogprobsRejected:
                 return None, False
+            choices = data.get("choices")
+            first_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+            finish_reason = str(first_choice.get("finish_reason") or "").lower() if first_choice else ""
             try:
-                content = data["choices"][0]["logprobs"]["content"]
+                content = first_choice["logprobs"]["content"] if first_choice is not None else None
             except (KeyError, IndexError, TypeError):
-                return None, False
+                return None, (None if finish_reason == "content_filter" else False)
             if not isinstance(content, list) or not content:
-                return None, False
+                return None, (None if finish_reason == "content_filter" else False)
             dist, leading_ws, raw_mass = _extract_logprob_mass_with_total(content, letters)
             if dist is not None:
                 if raw_mass is not None:
@@ -786,18 +813,21 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         dist, _ = self._via_logprobs_checked(prompt, letters)
         return dist
 
-    async def _avia_logprobs_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool]:
+    async def _avia_logprobs_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool | None]:
         for max_toks in (1, 4):
             try:
                 data = await self._apost(self._logprobs_body(prompt, letters, max_toks))
             except _LogprobsRejected:
                 return None, False
+            choices = data.get("choices")
+            first_choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+            finish_reason = str(first_choice.get("finish_reason") or "").lower() if first_choice else ""
             try:
-                content = data["choices"][0]["logprobs"]["content"]
+                content = first_choice["logprobs"]["content"] if first_choice is not None else None
             except (KeyError, IndexError, TypeError):
-                return None, False
+                return None, (None if finish_reason == "content_filter" else False)
             if not isinstance(content, list) or not content:
-                return None, False
+                return None, (None if finish_reason == "content_filter" else False)
             dist, leading_ws, raw_mass = _extract_logprob_mass_with_total(content, letters)
             if dist is not None:
                 if raw_mass is not None:
@@ -846,11 +876,17 @@ class OpenAICompatJudge(_HTTPJudgeBase):
 
     def _via_verbal(self, prompt: str, letters: str) -> dict[str, float]:
         data = self._post(self._verbal_body(prompt, len(letters)))
-        return _parse_verbal_response(self._extract_chat_text(data), letters)
+        dist, parsed_ok = _parse_verbal_response_checked(self._extract_chat_text(data), letters)
+        if not parsed_ok:
+            _SKIP_CACHE_CUR.set(True)
+        return dist
 
     async def _avia_verbal(self, prompt: str, letters: str) -> dict[str, float]:
         data = await self._apost(self._verbal_body(prompt, len(letters)))
-        return _parse_verbal_response(self._extract_chat_text(data), letters)
+        dist, parsed_ok = _parse_verbal_response_checked(self._extract_chat_text(data), letters)
+        if not parsed_ok:
+            _SKIP_CACHE_CUR.set(True)
+        return dist
 
     def _answer(self, state, questions):
         return {k: self._answer_one(state, q) for k, q in questions.items()}
@@ -873,14 +909,15 @@ class OpenAICompatJudge(_HTTPJudgeBase):
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = supported
+                    if supported is not None:
+                        self._logprobs_ok = supported
         if self._logprobs_ok and not probed:
             dist, supported = self._via_logprobs_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
             if self.mode == "logprobs":
                 raise RuntimeError(f"{self.model} returned no usable logprobs")
-            if not supported:
+            if supported is False:
                 with self._probe_lock:
                     self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
@@ -899,14 +936,15 @@ class OpenAICompatJudge(_HTTPJudgeBase):
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = supported
+                    if supported is not None:
+                        self._logprobs_ok = supported
         if self._logprobs_ok and not probed:
             dist, supported = await self._avia_logprobs_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
             if self.mode == "logprobs":
                 raise RuntimeError(f"{self.model} returned no usable logprobs")
-            if not supported:
+            if supported is False:
                 self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
         dist = await self._avia_verbal(v_prompt, letters)
@@ -1033,12 +1071,13 @@ class AnthropicJudge(_HTTPJudgeBase):
         self._key = (api_key or "").strip() or (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
         raw_base = ((base_url or "").strip() or (os.environ.get("ANTHROPIC_BASE_URL") or "").strip()).rstrip("/")
         if raw_base:
-            if raw_base.endswith("/messages"):
-                self._endpoint = raw_base
-            elif raw_base.endswith("/v1"):
-                self._endpoint = f"{raw_base}/messages"
+            clean_base = _validate_http_url(raw_base, "base_url")
+            if clean_base.endswith("/messages"):
+                self._endpoint = clean_base
+            elif clean_base.endswith("/v1"):
+                self._endpoint = f"{clean_base}/messages"
             else:
-                self._endpoint = f"{raw_base}/v1/messages"
+                self._endpoint = f"{clean_base}/v1/messages"
         else:
             self._endpoint = self.API_URL
         if not isinstance(prompt_cache, bool):
@@ -1167,7 +1206,9 @@ class AnthropicJudge(_HTTPJudgeBase):
             elif block.get("type") == "text":
                 text_parts.append(str(block.get("text") or ""))
         if dist is None:
-            dist = _parse_verbal_response("\n".join(text_parts), letters)
+            dist, parsed_ok = _parse_verbal_response_checked("\n".join(text_parts), letters)
+            if not parsed_ok:
+                _SKIP_CACHE_CUR.set(True)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
@@ -1357,11 +1398,10 @@ class GeminiJudge(_HTTPJudgeBase):
         env_base = (os.environ.get("GEMINI_BASE_URL") or "").strip() or (
             os.environ.get("GOOGLE_GEMINI_BASE_URL") or ""
         ).strip()
-        self._base_url = ((base_url or "").strip() or env_base or self.BASE_URL).rstrip("/")
-        if self._base_url.endswith("/models"):
-            self._base_url = self._base_url[: -len("/models")]
-        if not self._base_url:
-            raise ValueError(f"base_url must include a host/root URL, got {base_url!r}")
+        raw_base = ((base_url or "").strip() or env_base or self.BASE_URL).rstrip("/")
+        if raw_base.endswith("/models"):
+            raw_base = raw_base[: -len("/models")]
+        self._base_url = _validate_http_url(raw_base, "base_url")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
         if not isinstance(mode, str):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
@@ -1516,19 +1556,34 @@ class GeminiJudge(_HTTPJudgeBase):
         # Never fall back to hidden "thought" scratchpad parts if visible output was truncated/empty.
         return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
-    def _try_lp_sync_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool]:
+    _GEMINI_BLOCK_REASONS = frozenset({"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY"})
+
+    @classmethod
+    def _is_content_blocked(cls, data: dict) -> bool:
+        pf = data.get("promptFeedback")
+        if isinstance(pf, dict) and pf.get("blockReason"):
+            return True
+        cands = data.get("candidates")
+        if isinstance(cands, list) and cands and isinstance(cands[0], dict):
+            fr = str(cands[0].get("finishReason") or "").upper()
+            if fr in cls._GEMINI_BLOCK_REASONS:
+                return True
+        return False
+
+    def _try_lp_sync_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool | None]:
         for max_toks in (1, 4):
             try:
                 data = self._post(self._lp_body(prompt, letters, max_tokens=max_toks))
             except _LogprobsRejected:
                 return None, False
+            blocked = self._is_content_blocked(data)
             cands = data.get("candidates")
             if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
-                return None, False
+                return None, (None if blocked else False)
             lp_res = cands[0].get("logprobsResult")
             top_cands = lp_res.get("topCandidates") if isinstance(lp_res, dict) else None
             if not isinstance(top_cands, list) or not top_cands:
-                return None, False
+                return None, (None if blocked else False)
             dist, leading_ws, raw_mass = _extract_gemini_logprob_details(cands[0], letters)
             if dist is not None:
                 if raw_mass is not None:
@@ -1546,19 +1601,20 @@ class GeminiJudge(_HTTPJudgeBase):
         dist, _ = self._try_lp_sync_checked(prompt, letters)
         return dist
 
-    async def _try_lp_async_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool]:
+    async def _try_lp_async_checked(self, prompt: str, letters: str) -> tuple[dict[str, float] | None, bool | None]:
         for max_toks in (1, 4):
             try:
                 data = await self._apost(self._lp_body(prompt, letters, max_tokens=max_toks))
             except _LogprobsRejected:
                 return None, False
+            blocked = self._is_content_blocked(data)
             cands = data.get("candidates")
             if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
-                return None, False
+                return None, (None if blocked else False)
             lp_res = cands[0].get("logprobsResult")
             top_cands = lp_res.get("topCandidates") if isinstance(lp_res, dict) else None
             if not isinstance(top_cands, list) or not top_cands:
-                return None, False
+                return None, (None if blocked else False)
             dist, leading_ws, raw_mass = _extract_gemini_logprob_details(cands[0], letters)
             if dist is not None:
                 if raw_mass is not None:
@@ -1588,19 +1644,22 @@ class GeminiJudge(_HTTPJudgeBase):
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = supported
+                    if supported is not None:
+                        self._logprobs_ok = supported
         if self._logprobs_ok and not probed:
             dist, supported = self._try_lp_sync_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
             if self.mode == "logprobs":
                 raise RuntimeError(f"Gemini {self.model} returned no usable logprobs")
-            if not supported:
+            if supported is False:
                 with self._probe_lock:
                     self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
         data = self._post(self._verbal_body(v_prompt, len(letters), letters=letters))
-        dist = _parse_verbal_response(self._extract_text(data), letters)
+        dist, parsed_ok = _parse_verbal_response_checked(self._extract_text(data), letters)
+        if not parsed_ok:
+            _SKIP_CACHE_CUR.set(True)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     async def _aanswer_one(self, state, q: Choice) -> dict[str, float]:
@@ -1615,18 +1674,21 @@ class GeminiJudge(_HTTPJudgeBase):
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = supported
+                    if supported is not None:
+                        self._logprobs_ok = supported
         if self._logprobs_ok and not probed:
             dist, supported = await self._try_lp_async_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
             if self.mode == "logprobs":
                 raise RuntimeError(f"Gemini {self.model} returned no usable logprobs")
-            if not supported:
+            if supported is False:
                 self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
         data = await self._apost(self._verbal_body(v_prompt, len(letters), letters=letters))
-        dist = _parse_verbal_response(self._extract_text(data), letters)
+        dist, parsed_ok = _parse_verbal_response_checked(self._extract_text(data), letters)
+        if not parsed_ok:
+            _SKIP_CACHE_CUR.set(True)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _answer(self, state, questions):

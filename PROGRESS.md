@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 642 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.1 s).
+- **Tests**: 645 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -568,6 +568,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 144 — `OPENROUTER_BASE_URL` Normalization, Partial-Jury Cleanup, Member-Cache Zero-Spend Replay & `ValueError` Parity**:
   - `backends/{openrouter,jury,base,__init__}.py` & `api.py`: normalized `OPENROUTER_BASE_URL` across both `OpenRouterJudge` and `OpenRouterJevJudge` (stripping `/v1/chat/completions`, `/chat/completions`, and `/v1`, and rejecting suffix-only/scheme-less URLs); closed already-constructed jury members on partial construction failure in `make_backend("jury:...")` and `as_judge([...])`; added member-level cache pooling fallback to `JuryJudge._lookup_cache_item()` so `BudgetedJudge(JuryJudge(..., cache_dir=None), max_requests=0)` replays cached member answers with zero network calls.
   - `backends/{jury,base,__init__}.py`, `serve.py`, `pairwise.py` & `metrics.py`: rejected `str`/`bytes` and `None` cleanly with `ValueError` (instead of `TypeError`) in `JuryJudge` `weights`/`temperatures`, `JudgeBackend`/`make_backend` budget caps, `pairwise.clip`/`PairwiseMatrix` weights & probabilities, and `metrics.rbo(..., p=...)`; guarded non-numeric `mean_label_mass` across `JuryJudge` and `serve.py` (`642` tests passing).
+- **Cycle 145 — Zero Cache Poisoning on Unparseable/Blocked Verbal Fallbacks, Content-Filter Logprobs Preservation & Provider URL/Input Hardening**:
+  - `backends/providers.py`: added `_parse_verbal_response_checked()` so empty, safety-blocked, truncated-thinking, or unparseable verbal fallbacks set `_SKIP_CACHE_CUR` instead of permanently poisoning the disk cache with 50/50 coin flips across `OpenAICompatJudge`, `AnthropicJudge`, and `GeminiJudge` (while still caching genuine parsed replies and explicit ties); detected content-filter responses (`content_filter`, `promptFeedback.blockReason`, Gemini `SAFETY`/`RECITATION`/`PROHIBITED_CONTENT`/`BLOCKLIST`/`SPII`) in logprobs probes so a single filtered prompt never permanently disables native `logprobs`.
+  - `backends/{_http,providers}.py`: added shared `_validate_http_url()` enforcing valid `http(s)` host/root URLs at construction across `OpenAICompatJudge`, `AnthropicJudge`, and `GeminiJudge`; validated `require_api_key`/`is_local` booleans and guarded `None`/non-numeric inputs with `ValueError` in `_HTTPJudgeBase` and `estimate_token_cost()` (`645` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -575,4 +578,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 144).
+Last commit: see `git log -1` (Audit cycle 145).
