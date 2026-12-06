@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 648 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.3 s).
+- **Tests**: 651 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -574,6 +574,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 146 — `PairSorter` Init Cleanup, Multi-Round Refine Meta Preservation, `mean_label_mass` Guard & Capped `calls_estimate()`**:
   - `sorter.py`: closed newly created owned `self.backend` if `PairSorter.__init__()` raises during config validation; coerced `None`/non-numeric constructor parameters to clean `ValueError` (instead of `TypeError`); normalized `profile.meta["norm"]` casing/whitespace; guarded non-numeric `mean_label_mass` in `_build_result()`.
   - `sorter.py`: advanced `pairs_before_refine` right after `_fuse()` in both `sort()` and `asort()` refine loops so a `BudgetExceededError` in a subsequent refine round never overwrites and discards round 1's already-paid meta-judge update; validated `pair_count()`/`calls_estimate()` and capped `calls_estimate()` pairs at `pair_count(k)` (`648` tests passing).
+- **Cycle 147 — `JevWireJudge`/`VLLMJudge` Strict URL Validation, Corrupt-Answer Skip-Cache & Cloudflare `success=false` Failover**:
+  - `backends/jev.py`: enforced `_validate_http_url()` in `JevWireJudge` and `VLLMJudge` (closing any created delegates if `VLLMJudge.__init__()` raises) and accepted `np.integer` for `max_questions_per_request`; added `parse_answer_checked()` so corrupt/empty/unknown-choice answer entries set `_SKIP_CACHE_CUR` instead of permanently poisoning disk caches with 50/50 fallbacks; mapped Cloudflare Workers AI `{"success": false, ...}` auth/quota envelopes (e.g. code `10000`, `"authentication"`, quota errors) to `BackendUnavailable` for clean `FallbackJudge` failover; verified clean-room `uv build` wheel/sdist metadata (`651` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -581,4 +583,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 146).
+Last commit: see `git log -1` (Audit cycle 147).

@@ -28,8 +28,8 @@ import threading
 
 import httpx
 
-from ._http import _HTTPJudgeBase, _is_local_http_url, _is_quota_exhausted
-from .base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
+from ._http import _HTTPJudgeBase, _is_local_http_url, _is_quota_exhausted, _validate_http_url
+from .base import _SKIP_CACHE_CUR, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
 
@@ -133,7 +133,7 @@ class JevWireJudge(_HTTPJudgeBase):
             max_requests=max_requests,
         )
         if not isinstance(base_url, str) or not base_url.strip():
-            raise ValueError(f"base_url must be a non-empty string, got {base_url!r}")
+            raise ValueError(f"base_url must be a valid http(s) host/root URL, got {base_url!r}")
         if not isinstance(model, str) or not model.strip():
             raise ValueError(f"model must be a non-empty string, got {model!r}")
         raw_base = base_url.strip().rstrip("/")
@@ -141,15 +141,22 @@ class JevWireJudge(_HTTPJudgeBase):
             raw_base = raw_base[: -len(path)]
         elif path.startswith("/v1/") and raw_base.endswith("/v1"):
             raw_base = raw_base[:-3]
-        if not raw_base:
-            raise ValueError(f"base_url must include a host/root URL, got {base_url!r}")
-        if isinstance(max_questions_per_request, bool) or not isinstance(max_questions_per_request, int) or max_questions_per_request < 1:
+        raw_base = _validate_http_url(raw_base, "base_url")
+        if isinstance(max_questions_per_request, (bool, float)):
+            raise ValueError(f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}")
+        try:
+            mq_int = int(max_questions_per_request)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}"
+            ) from exc
+        if mq_int < 1:
             raise ValueError(f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}")
         self.base_url = raw_base
         self.path = path
         self.model = model.strip()
         self._key = (api_key.strip() or None) if isinstance(api_key, str) else api_key
-        self.max_questions_per_request = max_questions_per_request
+        self.max_questions_per_request = mq_int
 
     @property
     def cache_id(self) -> str:
@@ -220,6 +227,25 @@ class JevWireJudge(_HTTPJudgeBase):
     def _record_and_parse(self, data: dict, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         if data.get("success") is False:
             errs = data.get("errors") or data.get("messages") or "request failed"
+            err_items = errs if isinstance(errs, list) else [errs]
+            err_txt = str(errs)
+            low = err_txt.lower()
+            is_unavail = _is_quota_exhausted(err_txt) or any(
+                tok in low for tok in ("authentication", "unauthorized", "permission", "invalid token", "invalid api")
+            )
+            if not is_unavail:
+                for item in err_items:
+                    if isinstance(item, dict):
+                        rc = item.get("code")
+                        if not isinstance(rc, bool) and rc is not None:
+                            try:
+                                if int(rc) in (401, 402, 403, 10000, 10001):
+                                    is_unavail = True
+                                    break
+                            except (TypeError, ValueError):
+                                pass
+            if is_unavail:
+                raise BackendUnavailable(f"{self.name}: {errs}")
             raise RuntimeError(f"{self.name}: {errs}")
         payload = data
         if isinstance(data.get("result"), dict) and not any(k in data for k in ("answers", "results", "decisions")):
@@ -301,7 +327,10 @@ class JevWireJudge(_HTTPJudgeBase):
                     q_lm = _safe_float(raw_q_lm, default=float("nan"))
                     if math.isfinite(q_lm):
                         self._record_label_mass(q_lm)
-            out[k] = parse_answer(ans_entry, q.options)
+            dist_k, parsed_ok = parse_answer_checked(ans_entry, q.options)
+            if not parsed_ok:
+                _SKIP_CACHE_CUR.set(True)
+            out[k] = dist_k
         return out
 
     def _answer(self, state, questions):
@@ -376,19 +405,24 @@ def _extract_dict_probs(mapping: dict, options) -> dict[str, float]:
     return {k: 0.0 for k in opt_list}
 
 
-def parse_answer(ans: dict, options) -> dict[str, float]:
-    """Extract ``{option: prob}`` from a Choice answer (tolerates variants)."""
+def parse_answer_checked(ans: dict, options) -> tuple[dict[str, float], bool]:
+    """Extract ``(dist, parsed_ok)`` from a Choice answer (tolerates variants).
+
+    ``parsed_ok`` is ``False`` when the answer object was malformed/empty or named an
+    unknown option and fell back to uniform ``1/K`` (signaling callers to skip disk caching).
+    """
+    uniform = {k: 1.0 / max(1, len(options)) for k in options}
     if not isinstance(ans, dict):
-        return {k: 1.0 / max(1, len(options)) for k in options}
+        return uniform, False
     probs = ans.get("probabilities") or ans.get("probs") or ans.get("distribution") or ans.get("scores")
     if isinstance(probs, dict):
         extracted = _extract_dict_probs(probs, options)
         if any(v > 0.0 for v in extracted.values()):
-            return extracted
+            return extracted, True
     if isinstance(probs, list) and probs:  # list aligned with option order (preserve all option keys)
         extracted_l = {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
         if any(v > 0.0 for v in extracted_l.values()):
-            return extracted_l
+            return extracted_l, True
     if ans.get("choice") is not None or ans.get("selected") is not None:
         choice = ans.get("choice") if ans.get("choice") is not None else ans.get("selected")
         if choice not in options and isinstance(choice, str):
@@ -398,16 +432,22 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
                     choice = opt_k
                     break
         if choice not in options:
-            return {k: 1.0 / max(1, len(options)) for k in options}
+            return uniform, False
         raw_conf = ans.get("confidence") if ans.get("confidence") is not None else ans.get("probability", 1.0)
         conf = min(max(_safe_float(raw_conf, 1.0), 0.0), 1.0)
         rest = (1.0 - conf) / max(1, len(options) - 1)
-        return {k: (conf if k == choice else rest) for k in options}
+        return {k: (conf if k == choice else rest) for k in options}, True
     # Direct {option: probability} mapping returned by several open SystemOne engines.
     direct = _extract_dict_probs(ans, options)
     if any(v > 0.0 for v in direct.values()):
-        return direct
-    return {k: 1.0 / max(1, len(options)) for k in options}
+        return direct, True
+    return uniform, False
+
+
+def parse_answer(ans: dict, options) -> dict[str, float]:
+    """Extract ``{option: prob}`` from a Choice answer (tolerates variants)."""
+    dist, _ = parse_answer_checked(ans, options)
+    return dist
 
 
 class TypeSafeJevJudge(JevWireJudge):
@@ -749,10 +789,12 @@ class VLLMJudge(JudgeBackend):
             raise ValueError(f"vllm protocol must be 'auto', 'systemone', 'decisions', or 'chat', got {protocol!r}")
         super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
         raw_url = ((base_url or "").strip() or (os.environ.get("VLLM_BASE_URL") or "").strip() or "http://127.0.0.1:8000/v1").rstrip("/")
+        if raw_url.startswith("/"):
+            raise ValueError(f"base_url must be a valid http(s) host/root URL, got {base_url!r}")
         if "://" not in raw_url:
             raw_url = f"http://{raw_url}"
+        self._root_url = _validate_http_url(_strip_v1_suffix(raw_url), "base_url")
         self.base_url = raw_url
-        self._root_url = _strip_v1_suffix(raw_url)
         self._chat_url = f"{self._root_url}/v1"
         resolved_model = (model or "").strip() or (os.environ.get("VLLM_MODEL") or "").strip()
         self._model_resolved = bool(resolved_model)
@@ -777,31 +819,43 @@ class VLLMJudge(JudgeBackend):
             "max_cost_usd": max_cost_usd,
             "max_requests": max_requests,
         }
-        self._sys1 = JevWireJudge(
-            base_url=self._root_url,
-            model=self.model,
-            api_key=self._key,
-            path="/v1/systemone",
-            max_questions_per_request=max_questions_per_request,
-            **common_kw,
-        )
-        self._dec = DecisionsJudge(
-            base_url=self._root_url,
-            model=self.model,
-            api_key=self._key,
-            question_format="dict",
-            max_questions_per_request=max_questions_per_request,
-            **common_kw,
-        )
-        self._chat = OpenAICompatJudge(
-            model=self.model,
-            base_url=self._chat_url,
-            api_key=self._key,
-            provider_name="vllm",
-            require_api_key=False,
-            is_local=_is_local_http_url(self._root_url),
-            **common_kw,
-        )
+        created: list[JudgeBackend] = []
+        try:
+            self._sys1 = JevWireJudge(
+                base_url=self._root_url,
+                model=self.model,
+                api_key=self._key,
+                path="/v1/systemone",
+                max_questions_per_request=max_questions_per_request,
+                **common_kw,
+            )
+            created.append(self._sys1)
+            self._dec = DecisionsJudge(
+                base_url=self._root_url,
+                model=self.model,
+                api_key=self._key,
+                question_format="dict",
+                max_questions_per_request=max_questions_per_request,
+                **common_kw,
+            )
+            created.append(self._dec)
+            self._chat = OpenAICompatJudge(
+                model=self.model,
+                base_url=self._chat_url,
+                api_key=self._key,
+                provider_name="vllm",
+                require_api_key=False,
+                is_local=_is_local_http_url(self._root_url),
+                **common_kw,
+            )
+            created.append(self._chat)
+        except BaseException:
+            for d_b in created:
+                try:
+                    d_b.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         self._delegates: dict[str, JudgeBackend] = {
             "systemone": self._sys1,
             "decisions": self._dec,
