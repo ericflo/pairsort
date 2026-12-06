@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 249 passing (`pytest`, offline, ~5.5 s).
+- **Tests**: 253 passing (`pytest`, offline, ~5.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -211,6 +211,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py`: fixed hidden $O(|E|\cdot K^2)$ and $O(K^3 D)$ re-allocations in `SortResult.explain()`, `top2`, and `diagnostics()` caused by indexing `PairwiseMatrix.P` and `.observed` properties inside loops, and deferred `rank_intervals()` (2,000 Monte Carlo draws) so `explain(item=None)` and MCP `pairsort_sort` no longer compute unused rank intervals — cutting `explain()` at $K=300$ by **16.5×** (`431.7 ms → 26.2 ms`).
   - `calibrate.py` & `eval.py`: eliminated repeated `m.P[i, j]` property allocations inside loops in `calibrate_profile()` fallback and `synthetic_suite()`.
   - `serve.py`: validated finite `min < max` numeric bounds on continuous `score` questions in `handle_decisions()`, reporting per-question errors cleanly (`249` tests passing).
+- **Cycle 32 — PKPD-Safe `merge()`/`from_dict()`, 6.3× Faster Vectorized `from_dict()`, Cost-Poisoning Circuit-Breaker Defense & Subsampled-First `intransitivity_rate()`**:
+  - `result.py`: fixed `SortResult.merge()` and `SortResult.from_dict()` crashing on sparse matrices labeled `"pkpd"` (now gracefully falls back to `"bt"` when `not m.complete`); vectorized `SortResult.from_dict()` pairwise matrix loading with explicit shape and `[0, 1]` bounds checks, speeding up dense $K=500$ deserialization by **6.3×** (`338.6 ms → 53.9 ms`).
+  - `backends/base.py`, `backends/jev.py`, `backends/providers.py`: hardened `Usage.add()` and upstream `usage.cost` parsing against `NaN`, `Inf`, and negative values so malformed provider responses can never poison `cost_usd` or bypass `max_cost_usd` circuit breakers.
+  - `pairwise.py`: subsampled `wins`/`n` *before* allocating `P`/`A`/`U` in `intransitivity_rate()` when `k > 400`, reducing transient memory on large graphs ($K=2000$) by ~80× (`253` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -219,4 +223,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 31).
+Last commit: see `git log -1` (Audit cycle 32).

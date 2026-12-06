@@ -133,7 +133,7 @@ class JevWireJudge(_HTTPJudgeBase):
         self.usage.add(
             input_tokens=in_tok,
             output_tokens=out_tok,
-            cost_usd=float(u.get("cost") or 0.0),
+            cost_usd=max(0.0, _safe_float(u.get("cost"), default=0.0)),
         )
         diag = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else data.get("diagnostics")
         if isinstance(diag, dict) and diag.get("label_mass") is not None:

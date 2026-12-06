@@ -832,7 +832,8 @@ class SortResult:
             m.n[np.ix_(idx_b, idx_b)] += w * m_b.n
 
             matrices[d] = m
-            per_dim[d] = couple(m, coupling_method)
+            eff_coupling = "bt" if (coupling_method == "pkpd" and not m.complete) else coupling_method
+            per_dim[d] = couple(m, eff_coupling)
 
         norm = str(self.config.get("norm", "z"))
         if norm not in B.NORMALIZERS:
@@ -1018,17 +1019,36 @@ class SortResult:
             P_raw = pw_map.get(d)
             N_raw = cnt_map.get(d)
             if P_raw is not None:
-                for i in range(K):
-                    for j in range(i + 1, K):
-                        val = P_raw[i][j]
-                        if val is None:
-                            continue
-                        w_ij = float(N_raw[i][j]) if (N_raw is not None and N_raw[i][j] is not None) else 1.0
-                        if w_ij > 0.0:
-                            m.add(i, j, float(val), weight=w_ij)
+                P_arr = np.array(P_raw, dtype=float)
+                if P_arr.shape != (K, K):
+                    raise ValueError(f"pairwise matrix for {d!r} has shape {P_arr.shape}, expected ({K}, {K})")
+                if N_raw is not None:
+                    N_arr = np.array(N_raw, dtype=float)
+                    if N_arr.shape != (K, K):
+                        raise ValueError(f"pairwise_counts for {d!r} has shape {N_arr.shape}, expected ({K}, {K})")
+                    N_arr = np.where(np.isfinite(N_arr) & (N_arr > 0.0), N_arr, 0.0)
+                else:
+                    N_arr = np.ones((K, K), dtype=float)
+                iu, ju = np.triu_indices(K, k=1)
+                p_u = P_arr[iu, ju]
+                w_u = N_arr[iu, ju]
+                obs = np.isfinite(p_u) & (w_u > 0.0)
+                if np.any(obs):
+                    oi, oj = iu[obs], ju[obs]
+                    pv = p_u[obs]
+                    wv = w_u[obs]
+                    if np.any((pv < 0.0) | (pv > 1.0)):
+                        raise ValueError(f"pairwise probabilities for {d!r} must lie in [0, 1]")
+                    m.wins[oi, oj] = wv * pv
+                    m.wins[oj, oi] = wv * (1.0 - pv)
+                    m.n[oi, oj] = wv
+                    m.n[oj, oi] = wv
             matrices[d] = m
             method = coupling_map.get(d, "bt")
-            per_dim[d] = couple(m, method if method in VALID_COUPLINGS else "bt")
+            eff_method = method if method in VALID_COUPLINGS else "bt"
+            if eff_method == "pkpd" and not m.complete:
+                eff_method = "bt"
+            per_dim[d] = couple(m, eff_method)
 
         weights = {d: float(v) for d, v in (data.get("blend_weights") or {}).items()}
         norm = (data.get("config") or {}).get("norm", "z")

@@ -263,15 +263,21 @@ class PairwiseMatrix:
         """
         if self.k < 3:
             return float("nan")
-        P = self.P
-        decisive = self.observed & (P != 0.5)
+        if self.k > 400:
+            # Subsample before allocating P/A/U so diagnostics stay O(1) memory on very large K.
+            idx = np.linspace(0, self.k - 1, 400, dtype=int)
+            W = self.wins[np.ix_(idx, idx)]
+            N = self.n[np.ix_(idx, idx)]
+        else:
+            W = self.wins
+            N = self.n
+        obs = N > 0
+        np.fill_diagonal(obs, False)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            P = np.where(obs, W / np.where(obs, N, 1.0), np.nan)
+        decisive = obs & (P != 0.5)
         A = (decisive & (P > 0.5)).astype(float)
         U = decisive.astype(float)
-        if self.k > 400:
-            # Sample nodes to keep diagnostics cheap on very large matrices.
-            idx = np.linspace(0, self.k - 1, 400, dtype=int)
-            A = A[np.ix_(idx, idx)]
-            U = U[np.ix_(idx, idx)]
         # tr(M^3) = sum((M @ M) * M.T) — O(K^3) without forming M^3 explicitly.
         triangles = float(np.sum((U @ U) * U)) / 6.0
         if triangles < 0.5:

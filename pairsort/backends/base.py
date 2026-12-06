@@ -106,6 +106,14 @@ class Usage:
     def add(self, **kw) -> None:
         with self.lock:
             for k, v in kw.items():
+                if k == "cost_usd":
+                    try:
+                        fv = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(fv) or fv < 0.0:
+                        continue
+                    v = fv
                 setattr(self, k, getattr(self, k) + v)
 
     def as_dict(self) -> dict[str, Any]:

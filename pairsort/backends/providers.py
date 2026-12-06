@@ -420,7 +420,11 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         cached_tok = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
         raw_cost = u.get("cost")
         if raw_cost is not None:
-            cost = float(raw_cost)
+            try:
+                fc = float(raw_cost)
+                cost = fc if (math.isfinite(fc) and fc >= 0.0) else 0.0
+            except (TypeError, ValueError):
+                cost = 0.0
         elif self.pricing is not None:
             cost = estimate_token_cost(
                 in_tok, out_tok, input_usd_per_1m=self.pricing[0], output_usd_per_1m=self.pricing[1],
