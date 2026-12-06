@@ -194,6 +194,10 @@ class FallbackJudge(JudgeBackend):
         with self._lock:
             if self.active is self.fallback:
                 return
+            # Preserve prior primary usage counts monotonically so caller delta usage never goes negative.
+            pu = self.primary.usage.as_dict()
+            if any(pu.values()):
+                self.fallback.usage.add(**pu)
             self.active = self.fallback
             self.fallback_reason = reason
             self._sync_attrs()
@@ -238,9 +242,17 @@ class FallbackJudge(JudgeBackend):
         if self.active is self.primary:
             first = self.system_one(*requests[0])
             rest_reqs = requests[1:]
-            if self.active is self.fallback and not self.fallback.prefers_shared_state:
-                rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
-            return [first] + self.active.system_one_many(rest_reqs)
+            if self.active is self.fallback:
+                if not self.fallback.prefers_shared_state:
+                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                return [first] + self.fallback.system_one_many(rest_reqs)
+            try:
+                return [first] + self.primary.system_one_many(rest_reqs)
+            except BackendUnavailable as e:
+                self._trigger_fallback(str(e))
+                if not self.fallback.prefers_shared_state:
+                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                return [first] + self.fallback.system_one_many(rest_reqs)
         return self.active.system_one_many(requests)
 
     async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
@@ -263,9 +275,17 @@ class FallbackJudge(JudgeBackend):
         if self.active is self.primary:
             first = await self.asystem_one(*requests[0])
             rest_reqs = requests[1:]
-            if self.active is self.fallback and not self.fallback.prefers_shared_state:
-                rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
-            return [first] + await self.active.asystem_one_many(rest_reqs)
+            if self.active is self.fallback:
+                if not self.fallback.prefers_shared_state:
+                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                return [first] + await self.fallback.asystem_one_many(rest_reqs)
+            try:
+                return [first] + await self.primary.asystem_one_many(rest_reqs)
+            except BackendUnavailable as e:
+                self._trigger_fallback(str(e))
+                if not self.fallback.prefers_shared_state:
+                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                return [first] + await self.fallback.asystem_one_many(rest_reqs)
         return await self.active.asystem_one_many(requests)
 
     def _answer(self, state, questions):  # pragma: no cover - delegated

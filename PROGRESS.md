@@ -21,7 +21,7 @@ _Last updated: 2026-12-05_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 132 passing (`pytest`, offline, ~5.0 s).
+- **Tests**: 135 passing (`pytest`, offline, ~5.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -128,6 +128,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `sorter.py`: added Chatbot-Arena-style statistical equivalence clustering via `SortResult.tiers(level=0.95)` (sequential Laplace CI separation from each tier leader) and integrated `tiers_95` into `SortResult.explain()` and `explain_text()`.
   - `backends/providers.py`: hardened OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5`) by skipping wasted failing `logprobs` probes in `auto` mode, setting `reasoning_effort="low"`, and allocating `max_completion_tokens >= 512` so hidden reasoning tokens don't starve verbal JSON probabilities.
   - Hygiene & packaging: removed all 5 leftover unused imports (`0` unused imports, `0` missing public return annotations, `0` deprecation warnings), verified clean 143 KB wheel / 163 KB sdist build with `uv build`, and added adversarial fuzz regressions (`132` tests passing).
+- **Cycle 11 — FallbackJudge Mid-Batch Hardening, Open-Model Polish, Coupling Agreement & Agent Output Enrichment**:
+  - `backends/openrouter.py`: fixed `FallbackJudge.system_one_many`/`asystem_one_many` mid-batch fallback crash when request 0 hits primary's cache and a later request raises `BackendUnavailable`, and rolled `primary.usage` into `fallback.usage` once on fallback so caller delta usage can never go negative.
+  - `backends/open_models.py`: added `model.eval()` in `hf_systemone_judge` (disabling dropout during inference), wrapped offline/HTTP errors in `fetch_decision_index` as clean `BackendUnavailable` (CLI exit code 2), and forwarded `**kw` (`max_cost_usd`, `max_requests`) in `InProcessSystemOne`.
+  - `sorter.py`, `tools.py`, `docs/usage.md`: added concordance-style `coupling_agreement` to `SortResult.diagnostics()` and `explain_text()` (giving 0.5 credit to coupled ties on decisive observed pairs); exposed `top2` and `tiers_95` directly in `pairsort_sort` agent/MCP tool responses; empirically tested and rejected `both_orders="auto"` after benchmarking showed lower Kendall τ under moderate bias (`135` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -136,4 +140,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 10).
+Last commit: see `git log -1` (Audit cycle 11).

@@ -26,7 +26,9 @@ Items can be `.txt` (one per line), `.csv`, `.jsonl` or `.json` (`[{id, text}]` 
 | `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
 | `pairsort sort ITEMS name="QUESTION" name2:2="QUESTION" …` | several questions blended into one ranking; `:2` makes one count double |
 | `pairsort insert BOARD.json NEW.txt "QUESTION"` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs without re-judging old pairs |
-| `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
+| `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, 95% tiers, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
+| `pairsort diff BOARD_A.json BOARD_B.json` | compare two saved rankings (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, biggest rank shifts) |
+| `pairsort merge A.json B.json --out C.json` | pool pairwise observations from multiple saved shards or judges into one re-coupled ranking |
 | `pairsort compare A B ["QUESTION"]` | one pairwise probability, asked both ways |
 | `pairsort calibrate LABELED.json` | fit per-question temperatures + blend weights with out-of-fold CV ECE reporting → `profile.json` |
 | `pairsort estimate N_ITEMS [--dims D]` | offline pre-flight estimate of pairs, judgments, and approximate token usage |
@@ -67,6 +69,9 @@ result.save("board.json")       # lossless persistence -> SortResult.load("board
 ```
 
 Also available:
+- **Custom Python objects**: `pairsort.sort(prs, "Which PR is most urgent?", key=lambda pr: pr.title)` (like built-in `sorted(key=...)`, returning your original objects)
+- **Statistical tiers & ranking diff/merge**: `result.tiers(level=0.95)`, `result.compare_with(other)`, `result.merge(other)`
+- **Signed weights**: `cost=("Which costs more?", -1)` (or CLI `cost:-1="..."`) to minimize a negative criterion
 - **Native async**: `await pairsort.asort(...)`, `await pairsort.acompare(...)`, `await pairsort.ainsert(...)`
 - **Incremental insertion**: `pairsort.insert(result, new_items, by)` ($O(M \log K)$ pairs, preserving prior observations)
 - **DataFrames (zero extra deps)**: `pairsort.sort_dataframe(df, "Which is better?", text_col="body")` (Pandas, Polars, or `list[dict]`)

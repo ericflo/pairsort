@@ -224,16 +224,29 @@ class SortResult:
         intrans = {}
         comps = {}
         rmse = {}
+        agreement = {}
         for d in self.dims:
             m = self.matrices[d]
             intrans[d] = _finite_or_none(m.intransitivity_rate())
             comps[d] = m.connected_components()
             obs = np.triu(m.observed, 1)
             if np.any(obs):
-                diff = m.P[obs] - self.per_dim[d].implied()[obs]
+                imp = self.per_dim[d].implied()
+                p_obs = m.P[obs]
+                p_imp = imp[obs]
+                diff = p_obs - p_imp
                 rmse[d] = round(float(np.sqrt(np.mean(diff * diff))), 5)
+                obs_dec = np.abs(p_obs - 0.5) > 1e-9
+                if np.any(obs_dec):
+                    po_d, pi_d = p_obs[obs_dec], p_imp[obs_dec]
+                    imp_tie = np.abs(pi_d - 0.5) <= 1e-9
+                    credit = np.where(imp_tie, 0.5, ((po_d > 0.5) == (pi_d > 0.5)).astype(float))
+                    agreement[d] = round(float(np.mean(credit)), 5)
+                else:
+                    agreement[d] = None
             else:
                 rmse[d] = None
+                agreement[d] = None
 
         out = {
             "position_bias": {
@@ -243,6 +256,7 @@ class SortResult:
             "intransitivity_rate": intrans,
             "connected_components": comps,
             "coupling_rmse": rmse,
+            "coupling_agreement": agreement,
         }
         if self.config.get("jury_disagreement"):
             out["jury_disagreement"] = self.config["jury_disagreement"]
@@ -597,6 +611,11 @@ class SortResult:
                 f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["intransitivity_rate"].items()
             )
             lines.append(f"  intransitivity: {intr}")
+            if diag.get("coupling_agreement"):
+                ag = ", ".join(
+                    f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["coupling_agreement"].items()
+                )
+                lines.append(f"  coupling agreement: {ag}")
             if info.get("tiers_95"):
                 tier_str = " | ".join(f"T{t['tier']}: {', '.join(t['ids'][:5])}" + ("…" if len(t["ids"]) > 5 else "") for t in info["tiers_95"][:5])
                 lines.append(f"  95% confidence tiers ({len(info['tiers_95'])}): {tier_str}")

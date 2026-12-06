@@ -81,9 +81,12 @@ def fetch_decision_index(
             f"https://datasets-server.huggingface.co/rows?"
             f"dataset={DECISION_INDEX_DATASET}&config=leaderboard&split=test&offset={offset}&length={page}"
         )
-        r = httpx.get(url, timeout=timeout, follow_redirects=True)
-        r.raise_for_status()
-        rows = [item["row"] for item in r.json().get("rows", [])]
+        try:
+            r = httpx.get(url, timeout=timeout, follow_redirects=True)
+            r.raise_for_status()
+            rows = [item["row"] for item in r.json().get("rows", [])]
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            raise BackendUnavailable(f"failed to fetch Jev Decision Index from Hugging Face: {exc}") from exc
         if not rows:
             break
         for row in rows:
@@ -120,8 +123,8 @@ class InProcessSystemOne(JudgeBackend):
     max_questions_per_request = 64
     max_concurrency = 1  # local GPU models: serialize
 
-    def __init__(self, fn, name: str, cache_dir=None):
-        super().__init__(cache_dir=cache_dir)
+    def __init__(self, fn, name: str, cache_dir=None, **kw):
+        super().__init__(cache_dir=cache_dir, **kw)
         self._fn = fn
         self.name = name
 
@@ -147,6 +150,8 @@ def hf_systemone_judge(repo: str, *, cache_dir=None, trust_remote_code: bool = T
     """Any Hugging Face model exposing ``model.system_one(state=..., questions=...)`` (e.g. ``vllm-sr/d3-ultra``)."""
     tf = _need("transformers", "pip install 'pairsort[hf]'")
     model = tf.AutoModel.from_pretrained(repo, trust_remote_code=trust_remote_code, **model_kw)
+    if hasattr(model, "eval"):
+        model.eval()
     if not hasattr(model, "system_one"):
         raise BackendUnavailable(f"{repo!r} does not expose .system_one(); use hf:{repo} for causal logit readout")
 

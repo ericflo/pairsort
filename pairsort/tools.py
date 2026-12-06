@@ -268,13 +268,16 @@ def _format_sort_output(res, top: int | None) -> dict[str, Any]:
     items_by_id = {it.id: it.text for it in res.items}
     for r in rows:
         r["text"] = items_by_id[r["id"]]
+    ov = res.explain()
     return {
         "best": res.best,
         "ranking": rows,
         "scores": res.scores,
+        "top2": ov.get("top2"),
+        "tiers_95": ov.get("tiers_95"),
         "abstained": res.abstained,
         "reason": res.reason,
-        "diagnostics": res.diagnostics(),
+        "diagnostics": ov["diagnostics"],
         "usage": res.usage,
     }
 
