@@ -53,6 +53,12 @@ class Dimension:
     #: How much this question counts in the blend, relative to the others (default: all equal).
     weight: float = 1.0
 
+    def __post_init__(self) -> None:
+        w = float(self.weight)
+        if not math.isfinite(w):
+            raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}")
+        self.weight = w
+
     @property
     def instructions(self) -> str:
         return self.question if not self.guidance else f"{self.question}\n{self.guidance}"
@@ -366,6 +372,9 @@ class SortResult:
         """
         if not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
+        if int(n_samples) < 1:
+            raise ValueError(f"n_samples must be >= 1, got {n_samples!r}")
+        n_samples = int(n_samples)
         K = len(self.items)
         if K == 0:
             return {}

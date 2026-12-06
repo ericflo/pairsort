@@ -808,10 +808,11 @@ class AnthropicJudge(_HTTPJudgeBase):
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
                 raw_probs = block["input"].get("probabilities") or block["input"]
                 if isinstance(raw_probs, dict):
+                    norm_probs = {str(k).strip().upper(): v for k, v in raw_probs.items()}
                     parsed = {}
                     for L in letters:
                         try:
-                            fv = float(raw_probs.get(L, 0.0))
+                            fv = float(norm_probs.get(L, 0.0))
                             parsed[L] = fv if (math.isfinite(fv) and fv > 0.0) else 0.0
                         except (TypeError, ValueError):
                             parsed[L] = 0.0
@@ -938,7 +939,11 @@ class GeminiJudge(_HTTPJudgeBase):
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode
-        self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
+        if mode == "auto" and "2.5-pro" in self.model.lower():
+            # Gemini 2.5 Pro cannot disable hidden thinking; go straight to schema-constrained JSON.
+            self._logprobs_ok: bool | None = False
+        else:
+            self._logprobs_ok = None if mode == "auto" else (mode == "logprobs")
 
     @property
     def cache_id(self) -> str:

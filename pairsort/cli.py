@@ -268,6 +268,8 @@ def _render_result(res, args, objective: str = "") -> int:
 def cmd_sort(args) -> int:
     _validate_run_args(args)
     items, extra = _read_items(args.items)
+    if not items:
+        raise SystemExit(f"error: no items found in {args.items}")
     objective = args.objective or extra.get("objective", "")
     dims = _dims(args, extra)
     profile = Profile.load(args.profile) if args.profile else None
@@ -318,6 +320,8 @@ def cmd_insert(args) -> int:
         raise SystemExit(f"error: no such result file: {base_path}")
     existing = SortResult.load(base_path)
     new_items, extra = _read_items(args.new_items)
+    if not new_items:
+        raise SystemExit(f"error: no new items found in {args.new_items}")
     objective = args.objective if args.objective is not None else (extra.get("objective") or existing.config.get("objective", ""))
     has_explicit_q = bool(
         getattr(args, "questions", None)
@@ -461,6 +465,8 @@ def cmd_calibrate(args) -> int:
 
     _validate_run_args(args)
     items, extra = load_items(args.data)
+    if not items:
+        raise SystemExit(f"error: no items found in {args.data}")
     if not getattr(args, "questions", None) and not args.dim and not args.preset and not (
         extra.get("questions") or extra.get("dimensions") or extra.get("preset")
     ):
