@@ -864,15 +864,17 @@ class OpenAICompatJudge(_HTTPJudgeBase):
     def _answer_one(self, state, q: Choice) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
+        probed = False
         if self._logprobs_ok is None:
             with self._probe_lock:
                 if self._logprobs_ok is None:
-                    dist = self._via_logprobs(prompt, letters)
+                    probed = True
+                    dist, supported = self._via_logprobs_checked(prompt, letters)
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = False
-        if self._logprobs_ok:
+                    self._logprobs_ok = supported
+        if self._logprobs_ok and not probed:
             dist, supported = self._via_logprobs_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
@@ -888,15 +890,17 @@ class OpenAICompatJudge(_HTTPJudgeBase):
     async def _aanswer_one(self, state, q: Choice) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
+        probed = False
         if self._logprobs_ok is None:
             async with self._get_aprobe_lock():
                 if self._logprobs_ok is None:
-                    dist = await self._avia_logprobs(prompt, letters)
+                    probed = True
+                    dist, supported = await self._avia_logprobs_checked(prompt, letters)
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = False
-        if self._logprobs_ok:
+                    self._logprobs_ok = supported
+        if self._logprobs_ok and not probed:
             dist, supported = await self._avia_logprobs_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
@@ -931,8 +935,9 @@ def _normalize_ollama_host(raw: str) -> str:
         host = f"http://{host}"
     host = host.replace("://0.0.0.0", "://127.0.0.1").replace("://[::]", "://127.0.0.1")
     parts = urlsplit(host)
-    if parts.port is None and parts.scheme == "http" and (not had_scheme or parts.hostname == "127.0.0.1"):
-        netloc = f"{parts.hostname}:11434"
+    if parts.port is None and parts.scheme == "http" and (not had_scheme or parts.hostname in ("127.0.0.1", "::1")):
+        h = f"[{parts.hostname}]" if (parts.hostname and ":" in parts.hostname) else (parts.hostname or "127.0.0.1")
+        netloc = f"{h}:11434"
         path = parts.path.rstrip("/")
         host = f"{parts.scheme}://{netloc}{path}"
     if host.endswith(("/v1", "/chat/completions")):
@@ -1528,15 +1533,17 @@ class GeminiJudge(_HTTPJudgeBase):
     def _answer_one(self, state, q: Choice) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
+        probed = False
         if self._logprobs_ok is None:
             with self._probe_lock:
                 if self._logprobs_ok is None:
-                    dist = self._try_lp_sync(prompt, letters)
+                    probed = True
+                    dist, supported = self._try_lp_sync_checked(prompt, letters)
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = False
-        if self._logprobs_ok:
+                    self._logprobs_ok = supported
+        if self._logprobs_ok and not probed:
             dist, supported = self._try_lp_sync_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}
@@ -1553,15 +1560,17 @@ class GeminiJudge(_HTTPJudgeBase):
     async def _aanswer_one(self, state, q: Choice) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
+        probed = False
         if self._logprobs_ok is None:
             async with self._get_aprobe_lock():
                 if self._logprobs_ok is None:
-                    dist = await self._try_lp_async(prompt, letters)
+                    probed = True
+                    dist, supported = await self._try_lp_async_checked(prompt, letters)
                     if dist is not None:
                         self._logprobs_ok = True
                         return {keys[i]: dist[L] for i, L in enumerate(letters)}
-                    self._logprobs_ok = False
-        if self._logprobs_ok:
+                    self._logprobs_ok = supported
+        if self._logprobs_ok and not probed:
             dist, supported = await self._try_lp_async_checked(prompt, letters)
             if dist is not None:
                 return {keys[i]: dist[L] for i, L in enumerate(letters)}

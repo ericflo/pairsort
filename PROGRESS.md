@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 599 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.7 s).
+- **Tests**: 602 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -530,6 +530,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 130 — `Profile.load()` Null Tolerance, `fit_temperature()` Target Bounds, Race-Safe Cache CLI & Stdin BOM Stripping**:
   - `calibrate.py`: filtered explicit JSON `null` values in `Profile.load()` so optional fields fall back cleanly to defaults, and rejected targets `y` outside `[0, 1]` in `fit_temperature()`.
   - `cli.py`: guarded `_iter_cache_entries()`, `cache stats`, and `cache clear` (`missing_ok=True`) against concurrent `OSError`/vanishing entries, stripped leading UTF-8 BOM `\ufeff` from piped stdin in `_read_items("-")`, and rejected blank `--question` before backend construction in `cmd_judge()` (`599` tests passing).
+- **Cycle 131 — First-Call Low-Mass Logprobs Preservation & IPv6 `OLLAMA_HOST` Normalization**:
+  - `backends/providers.py`: preserved the `supported` signal during the initial `_logprobs_ok is None` probe in `OpenAICompatJudge` and `GeminiJudge` (sync + async) so a single low-mass first question falls back to verbal for that question only (with zero duplicate request) instead of permanently disabling logprobs calibration across the rest of the run; bracketed IPv6 hostnames (`[::1]`, `[2001:db8::1]`) in `_normalize_ollama_host()` to prevent invalid `http://::1:11434/v1` URLs (`602` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -537,4 +539,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 130).
+Last commit: see `git log -1` (Audit cycle 131).
