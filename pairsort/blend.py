@@ -304,10 +304,21 @@ def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta
     return new, res
 
 
+def _validate_meta_params(alpha: float, meta_temperature: float) -> tuple[float, float]:
+    a = float(alpha)
+    t = float(meta_temperature)
+    if not math.isfinite(a) or not (0.0 <= a <= 1.0):
+        raise ValueError(f"meta alpha must be in [0, 1], got {alpha!r}")
+    if not math.isfinite(t) or t <= 0.0:
+        raise ValueError(f"meta_temperature must be positive and finite, got {meta_temperature!r}")
+    return a, t
+
+
 def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Option B. Returns (new fused Coupled, MetaResult)."""
-    order = list(fused.order[: min(top_m, len(items))])
+    a, t = _validate_meta_params(alpha, meta_temperature)
+    order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
     if len(order) < 2:
         return fused, MetaResult("meta")
     state = {
@@ -318,13 +329,14 @@ def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: 
     fwd = {items[i].id: f"[{items[i].id}] {items[i].text}" for i in order}
     rev = dict(reversed(list(fwd.items())))
     ans = backend.system_one(state, {"meta_fwd": Choice(META_QUESTION, fwd), "meta_rev": Choice(META_QUESTION, rev)})
-    return _meta_judge_post(order, items, fused, ans, alpha, meta_temperature)
+    return _meta_judge_post(order, items, fused, ans, a, t)
 
 
 async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                       meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Async counterpart to :func:`meta_judge`."""
-    order = list(fused.order[: min(top_m, len(items))])
+    a, t = _validate_meta_params(alpha, meta_temperature)
+    order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
     if len(order) < 2:
         return fused, MetaResult("meta")
     state = {
@@ -335,7 +347,7 @@ async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, 
     fwd = {items[i].id: f"[{items[i].id}] {items[i].text}" for i in order}
     rev = dict(reversed(list(fwd.items())))
     ans = await backend.asystem_one(state, {"meta_fwd": Choice(META_QUESTION, fwd), "meta_rev": Choice(META_QUESTION, rev)})
-    return _meta_judge_post(order, items, fused, ans, alpha, meta_temperature)
+    return _meta_judge_post(order, items, fused, ans, a, t)
 
 
 # ----------------------------------------------------------------------------

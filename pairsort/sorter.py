@@ -268,6 +268,8 @@ class SortResult:
         }
         if self.config.get("jury_disagreement"):
             out["jury_disagreement"] = self.config["jury_disagreement"]
+        if self.config.get("mean_label_mass") is not None:
+            out["label_mass"] = self.config["mean_label_mass"]
         return out
 
     def table(self, width: int | None = None, top: int | None = None) -> str:
@@ -631,6 +633,10 @@ class SortResult:
                     f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["coupling_agreement"].items()
                 )
                 lines.append(f"  coupling agreement: {ag}")
+            if diag.get("label_mass") is not None:
+                lm = float(diag["label_mass"])
+                warn_s = " (low: probability mass leaking outside valid option labels)" if lm < 0.90 else ""
+                lines.append(f"  label mass: {lm:.1%}{warn_s}")
             if info.get("tiers_95"):
                 tier_str = " | ".join(f"T{t['tier']}: {', '.join(t['ids'][:5])}" + ("…" if len(t["ids"]) > 5 else "") for t in info["tiers_95"][:5])
                 lines.append(f"  95% confidence tiers ({len(info['tiers_95'])}): {tier_str}")
@@ -1482,6 +1488,9 @@ class PairSorter:
         root_backend = getattr(self.backend, "_inner", self.backend)
         if hasattr(root_backend, "disagreement_summary"):
             cfg["jury_disagreement"] = root_backend.disagreement_summary()
+        lm = getattr(root_backend, "mean_label_mass", None)
+        if lm is not None and math.isfinite(float(lm)):
+            cfg["mean_label_mass"] = round(float(lm), 5)
 
         res = SortResult(
             originals=originals,

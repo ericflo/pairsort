@@ -50,7 +50,14 @@ def load_items(path) -> tuple[list[Item], dict]:
     extra: dict = {}
     suffix = p.suffix.lower()
     if suffix == ".jsonl":
-        rows = [json.loads(line) for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+        rows = []
+        for lineno, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{p}:{lineno}: invalid JSONL ({exc.msg})") from exc
     elif suffix in (".csv", ".tsv"):
         delim = "\t" if suffix == ".tsv" else ","
         with p.open(newline="", encoding="utf-8-sig") as f:
@@ -71,7 +78,13 @@ def load_items(path) -> tuple[list[Item], dict]:
     items = [_item_from(r, n) if isinstance(r, dict) else Item(f"item{n + 1}", str(r)) for n, r in enumerate(rows)]
     ids = [it.id for it in items]
     if len(set(ids)) != len(ids):
-        raise ValueError("item ids must be unique")
+        seen_ids: set[str] = set()
+        dups: list[str] = []
+        for iid in ids:
+            if iid in seen_ids and iid not in dups:
+                dups.append(iid)
+            seen_ids.add(iid)
+        raise ValueError(f"item ids must be unique; duplicate id(s): {dups[:5]}")
     return items, extra
 
 

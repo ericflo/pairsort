@@ -571,6 +571,9 @@ def audit_judge(
     intr = diag["intransitivity_rate"].get("quality")
     if intr is not None and intr > 0.15:
         warns.append(f"High intransitivity ({intr:.0%} cyclic triples): question may bundle conflicting criteria; split into multiple dimensions.")
+    lm = diag.get("label_mass")
+    if lm is not None and float(lm) < 0.90:
+        warns.append(f"Low label mass ({float(lm):.1%}): model probability mass leaked outside valid option labels.")
 
     verdict = "fail" if failed else ("warn" if warns else "pass")
     return _sanitize_json({
@@ -587,6 +590,7 @@ def audit_judge(
         "intransitivity_rate": intr,
         "coupling_rmse": diag["coupling_rmse"].get("quality"),
         "coupling_agreement": diag["coupling_agreement"].get("quality"),
+        "label_mass": lm,
         "confidence": {
             "mean_margin": round(mean_margin, 4) if np.isfinite(mean_margin) else None,
             "extreme_rate": round(extreme_rate, 4) if np.isfinite(extreme_rate) else None,

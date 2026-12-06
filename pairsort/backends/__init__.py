@@ -34,6 +34,7 @@
 ``openai-decisions[:MODEL]``       OpenAI Structured Decisions API (gpt-6-luna, OPENAI_API_KEY)
 ``sglang[:URL[#MODEL]]``           SGLang OpenAI server (RadixAttention)
 ``litellm[:URL[#MODEL]]``          LiteLLM proxy server
+``litellm-decisions[:URL[#MODEL]]`` LiteLLM native Structured Decisions (/v1/decisions, list format)
 ``openai-compat:URL[#MODEL]``      Any custom OpenAI-compatible server
 ``jury:SPEC1+SPEC2[+...]``         Multi-judge ensemble (logit-pooled in parallel)
 ``karpo[:REPO]``                   MachinePulse karpo-decision-31B in process
@@ -188,6 +189,17 @@ def make_backend(
         proto = "auto" if kind == "vllm" else kind.split("-", 1)[1]
         url, parsed_model = _split_url_model(arg)
         return VLLMJudge(model=model or parsed_model, base_url=url, protocol=proto, cache_dir=cache_dir, **budget_kw)
+    if kind in ("litellm-decisions", "litellm_decisions"):
+        url, parsed_model = _split_url_model(arg, default_url=os.environ.get("LITELLM_BASE_URL") or "http://127.0.0.1:4000")
+        assert url is not None
+        return DecisionsJudge(
+            base_url=url,
+            model=model or parsed_model or "gpt-6-luna",
+            api_key=os.environ.get("LITELLM_API_KEY"),
+            question_format="list",
+            cache_dir=cache_dir,
+            **budget_kw,
+        )
 
     # Direct frontier & local providers (zero extra dependencies)
     if kind in ("anthropic", "claude"):

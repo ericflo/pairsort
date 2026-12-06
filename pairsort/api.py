@@ -181,8 +181,26 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
                 out.append(Item(f"item{n + 1}", str(it)))
     ids = [it.id for it in out]
     if len(set(ids)) != len(ids):
-        raise ValueError("item ids must be unique")
+        seen_ids: set[str] = set()
+        dups: list[str] = []
+        for iid in ids:
+            if iid in seen_ids and iid not in dups:
+                dups.append(iid)
+            seen_ids.add(iid)
+        raise ValueError(f"item ids must be unique; duplicate id(s): {dups[:5]}")
     return out, originals, extra
+
+
+def _text_of(x, key: Callable[[Any], Any] | None = None) -> str:
+    if key is not None:
+        return str(key(x))
+    if isinstance(x, Item):
+        return x.text
+    if isinstance(x, dict):
+        from .io import _item_from
+
+        return _item_from(x, 0).text
+    return str(x)
 
 
 class FunctionJudge(JudgeBackend):
@@ -501,6 +519,7 @@ def compare(
     judge=None,
     objective: str = "",
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     cache=True,
     max_cost_usd: float | None = None,
 ) -> float:
@@ -509,13 +528,14 @@ def compare(
     j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
     from .pairwise import symmetrize
 
+    ta, tb = _text_of(a, key=key), _text_of(b, key=key)
     try:
         state = objective or "Compare the two options."
         ans = j.system_one(
             state,
             {
-                "ab": Choice(question, {"A": str(a), "B": str(b)}),
-                "ba": Choice(question, {"A": str(b), "B": str(a)}),
+                "ab": Choice(question, {"A": ta, "B": tb}),
+                "ba": Choice(question, {"A": tb, "B": ta}),
             },
         )
         return float(symmetrize(ans["ab"]["A"], ans["ba"]["A"]))
@@ -532,6 +552,7 @@ async def acompare(
     judge=None,
     objective: str = "",
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     cache=True,
     max_cost_usd: float | None = None,
 ) -> float:
@@ -540,13 +561,14 @@ async def acompare(
     j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
     from .pairwise import symmetrize
 
+    ta, tb = _text_of(a, key=key), _text_of(b, key=key)
     try:
         state = objective or "Compare the two options."
         ans = await j.asystem_one(
             state,
             {
-                "ab": Choice(question, {"A": str(a), "B": str(b)}),
-                "ba": Choice(question, {"A": str(b), "B": str(a)}),
+                "ab": Choice(question, {"A": ta, "B": tb}),
+                "ba": Choice(question, {"A": tb, "B": ta}),
             },
         )
         return float(symmetrize(ans["ab"]["A"], ans["ba"]["A"]))

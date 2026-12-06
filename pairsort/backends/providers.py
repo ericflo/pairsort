@@ -73,8 +73,12 @@ def _render(value) -> str:
     return json.dumps(value, indent=2, ensure_ascii=False, default=str)
 
 
-def _escape_tag(text: str, tag: str) -> str:
-    return text.replace(f"</{tag}>", f"<\\/{tag}>")
+_PROMPT_CLOSE_TAG_RE = re.compile(r"</\s*(state|question|options|option)\b", re.IGNORECASE)
+
+
+def _escape_tag(text: str, tag: str = "") -> str:
+    """Escape closing prompt XML delimiter tags (case- and whitespace-insensitively) to prevent tag breakout."""
+    return _PROMPT_CLOSE_TAG_RE.sub(r"<\/\1", text)
 
 
 def render_prompt_parts(state, q: Choice) -> tuple[str, str, list[str]]:

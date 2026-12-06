@@ -10,7 +10,7 @@ better?"* for a fraction of a cent. pairsort turns its answers into one ranking 
 
 ```bash
 pip install pairsort
-export OPENROUTER_API_KEY=sk-or-...     # Jev is the default judge
+export OPENROUTER_API_KEY=sk-or-...     # Jev is the default judge (or any OPENAI/ANTHROPIC/GEMINI/FASTINO key works automatically)
 ```
 
 ```python
@@ -153,8 +153,9 @@ pairsort serve --judge openrouter --cors                        # HTTP API (/v1/
 ```
 
 Budgets, active D-optimal and referee schedules, Bayesian `stop_confidence` & `focus_top_k`, meta-judges, cross-validated
-calibration profiles, and every backend (Jev via OpenRouter, Fastino GLiDE, direct OpenAI/Anthropic/Gemini/Groq/DeepSeek/Ollama/vLLM,
-multi-judge juries, open Jev models, or your own function) are keywords on `pairsort.sort` or immutable steps on `pairsort.sorter()`.
+calibration profiles, and every backend (Jev via OpenRouter, Fastino GLiDE, vLLM & OpenAI Structured Decisions `/v1/decisions`,
+direct OpenAI/Anthropic/Gemini/Groq/DeepSeek/Ollama/SGLang, multi-judge juries, open Jev models, or your own function)
+are keywords on `pairsort.sort` or immutable steps on `pairsort.sorter()`.
 [Quickstart](https://ericflo.github.io/pairsort/quickstart.html) · [Usage & CLI](https://ericflo.github.io/pairsort/usage.html) ·
 [Judges](https://ericflo.github.io/pairsort/judges.html)
 

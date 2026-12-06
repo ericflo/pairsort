@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 166 passing (`pytest`, offline, ~5.2 s).
+- **Tests**: 172 passing (`pytest`, offline, ~5.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -161,6 +161,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py` & `cli.py`: added `resolve_default_judge()` & `PAIRSORT_JUDGE` env var so zero-config `pairsort.sort(items, "...")` and `pairsort sort` default to success (`PAIRSORT_JUDGE` → `OPENROUTER_API_KEY` → native decision keys `TYPESAFE_API_KEY`/`FASTINO_API_KEY` → direct frontier keys `GEMINI`/`OPENAI`/`ANTHROPIC`/...) with one clear notice, while never overriding explicit `judge="openrouter"`.
   - `sorter.py`: scaled default abstention `delta` as `min(0.02, 0.2 / K)` (exact `0.02` for $K \le 10$, eliminating false abstentions on large slates $K \ge 50$ while honoring explicit `delta`); upgraded default Round-1 warm-start to a connected Hamiltonian cycle (`min(budget, K)` when `batch_size is None`, strictly improving Kendall τ across $K=16..100$ and guaranteeing `connected_components == 1` on Round 1); committed sub-batches incrementally in `run()`/`arun()` so mid-Round-1 and mid-round-robin `BudgetExceededError` hits always preserve `partial_result` with zero extra Jev requests.
   - `api.py`, `docs/quickstart.md`, `docs/how-it-works.md`: updated `estimate()` for Decision Index / OpenAI Decisions models and the 80k-char `max_shared_chars` pair-mode switch; updated docs and verified clean wheel/sdist build (`166` tests passing).
+- **Cycle 19 — Anti-Injection Prompt Escaping, vLLM Label-Mass Diagnostics, LiteLLM Decisions & DX Polish**:
+  - `backends/providers.py`: hardened `_escape_tag()` with a case-insensitive, whitespace-tolerant regex escaping closing delimiters for all 4 prompt tags (`state`, `question`, `options`, `option`) to prevent cross-tag XML breakout prompt injections.
+  - `sorter.py` & `eval.py`: surfaced vLLM / Decisions `diagnostics.label_mass` (`mean_label_mass`) into `SortResult.diagnostics()["label_mass"]`, `explain_text()` (with leakage warning below 90%), and `audit_judge()`.
+  - `backends/__init__.py`, `api.py`, `io.py`, `blend.py`: added `litellm-decisions[:URL[#MODEL]]` (native list-format `/v1/decisions`); upgraded `compare()`/`acompare()` to extract clean text from `Item`, `dict`, and custom objects via `key=`; added filename/line-number JSONL error reporting and offending duplicate-ID diagnostics; capped Option B `meta_judge` at 26 candidates and validated `alpha` & `meta_temperature`; refreshed `README.md` & `docs/judges.md` (`172` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -169,4 +173,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 18).
+Last commit: see `git log -1` (Audit cycle 19).
