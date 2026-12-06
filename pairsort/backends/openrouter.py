@@ -60,6 +60,8 @@ class OpenRouterJudge(OpenAICompatJudge):
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
+        if provider is not None and not isinstance(provider, dict):
+            raise TypeError(f"provider must be a dict or None, got {type(provider).__name__}")
         self.provider = provider
         raw_or_base = (os.environ.get("OPENROUTER_BASE_URL") or "").strip().rstrip("/")
         if raw_or_base:
@@ -150,6 +152,16 @@ class OpenRouterJevJudge(JevWireJudge):
             return None
         except Exception as e:  # noqa: BLE001
             return str(e)
+
+    def _answer(self, state, questions):
+        if not self._key:
+            raise BackendUnavailable("OPENROUTER_API_KEY is not set")
+        return super()._answer(state, questions)
+
+    async def _aanswer(self, state, questions):
+        if not self._key:
+            raise BackendUnavailable("OPENROUTER_API_KEY is not set")
+        return await super()._aanswer(state, questions)
 
 
 def _unpack_shared_for_pair_backend(state, questions: dict[str, Choice]) -> tuple[object, dict[str, Choice]] | None:

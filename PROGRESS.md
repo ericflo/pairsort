@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 528 passing (`pytest`, offline, ~12.7 s).
+- **Tests**: 532 passing (`pytest`, offline, ~13.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -461,6 +461,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 109 — MCP Framing & JSON-RPC 2.0 Compliance, Deduplicated Tool Validation & Retry/Budget Guards**:
   - `mcp.py`: rejected invalid JSON-RPC `id` types (`bool`/`dict`/`list`), rejected duplicate `Content-Length` framing headers, drained oversized framing header lines before raising, added `_read_exact()` for short-read-safe pipe/socket framing, and replied with `Content-Length`-framed `-32700` parse errors when a framed message body fails UTF-8/JSON decoding so strict MCP clients stay synchronized.
   - `tools.py`, `backends/base.py` & `backends/_http.py`: blocked `\r`/`\n`/`\x00` control chars in untrusted tool `judge` specs before stripping, rejected boolean `a`/`b` and non-string `question`/`objective` identically across sync/async via shared `_prepare_compare_args()` / `_prepare_sort_args()`, validated `isinstance(inner, JudgeBackend)` in `BudgetedJudge`, guarded non-str `parse_retry_after()`, and clamped non-finite/negative `retry_after` delays in `_HTTPJudgeBase` (`528` tests passing).
+- **Cycle 110 — Permanent 429/400 Quota-Exhaustion Fast-Fail, Offline `OpenRouterJevJudge` Key Guard & `JevWireJudge` `id: 0` Parity**:
+  - `backends/{_http,providers,jev}.py`: added shared `_is_quota_exhausted()` detector so permanent billing/credit exhaustion on HTTP 429 (`insufficient_quota`, `no credits remaining`, `credit balance is too low`, etc.), OpenAI-compat HTTP 200 error envelopes, and Anthropic HTTP 400 low-credit errors immediately raise `BackendUnavailable` on attempt #1 (instead of stalling ~2 minutes across 6 retries), enabling instant `FallbackJudge` failover and `JuryJudge` degradation while preserving normal retries on transient rate limits.
+  - `backends/{openrouter,jev}.py`: added offline `OPENROUTER_API_KEY` guards to `OpenRouterJevJudge._answer()`/`_aanswer()` (matching all other cloud backends), validated dict type on `OpenRouterJudge(provider=...)`, and fixed falsy `id: 0` lookup on list `/v1/decisions` responses in `JevWireJudge._record_and_parse()` (`532` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -468,4 +471,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 109).
+Last commit: see `git log -1` (Audit cycle 110).

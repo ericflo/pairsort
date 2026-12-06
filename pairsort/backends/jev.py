@@ -28,7 +28,7 @@ import threading
 
 import httpx
 
-from ._http import _HTTPJudgeBase
+from ._http import _HTTPJudgeBase, _is_quota_exhausted
 from .base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
@@ -119,6 +119,8 @@ class JevWireJudge(_HTTPJudgeBase):
         return headers
 
     def _handle_jev_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code == 429 and _is_quota_exhausted(r.text):
+            raise BackendUnavailable(f"{self.name} HTTP 429 (quota exhausted): {r.text[:300]}")
         if r.status_code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):  # 503 = cold start on scale-to-zero servers
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code >= 400:
@@ -217,13 +219,13 @@ class JevWireJudge(_HTTPJudgeBase):
             for idx, entry in enumerate(raw_answers):
                 if not isinstance(entry, dict):
                     continue
-                ename = (
-                    entry.get("name")
-                    or entry.get("id")
-                    or entry.get("question_id")
-                    or entry.get("key")
-                    or (q_keys[idx] if idx < len(q_keys) else None)
-                )
+                ename = None
+                for field in ("name", "id", "question_id", "key"):
+                    if field in entry and entry[field] is not None:
+                        ename = entry[field]
+                        break
+                if ename is None and idx < len(q_keys):
+                    ename = q_keys[idx]
                 if ename is not None:
                     answers[str(ename)] = entry
         elif isinstance(raw_answers, dict):

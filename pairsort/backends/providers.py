@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from ._http import _HTTPJudgeBase
+from ._http import _HTTPJudgeBase, _is_quota_exhausted
 from .base import LETTERS, BackendUnavailable, Choice, parse_retry_after
 
 PROMPT_VERSION = "pairsort-choice-v2"
@@ -636,6 +636,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
     def _handle_response(self, r: httpx.Response, body: dict, attempt: int) -> tuple[dict | None, str | None, float | None]:
+        if r.status_code == 429 and _is_quota_exhausted(r.text):
+            raise BackendUnavailable(f"{self.provider_name} HTTP 429 (quota exhausted): {r.text[:300]}")
         if r.status_code in (408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):
@@ -671,6 +673,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             except (TypeError, ValueError):
                 code = None
             err_str = str(err)[:300]
+            if _is_quota_exhausted(err_str):
+                raise BackendUnavailable(f"{self.provider_name} HTTP {code or r.status_code} (quota exhausted): {err_str}")
             if code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529) and attempt < self.max_retries - 1:
                 return None, err_str[:200], parse_retry_after(r.headers.get("Retry-After"))
             if code in (401, 402, 403, 404) or any(p in err_str.lower() for p in _INVALID_KEY_PATTERNS):
@@ -1116,10 +1120,16 @@ class AnthropicJudge(_HTTPJudgeBase):
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code == 429 and _is_quota_exhausted(r.text):
+            raise BackendUnavailable(f"anthropic HTTP 429 (quota exhausted): {r.text[:300]}")
         if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):
             raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
+        if r.status_code == 400 and (
+            _is_quota_exhausted(r.text) or any(p in r.text.lower() for p in _INVALID_KEY_PATTERNS)
+        ):
+            raise BackendUnavailable(f"anthropic HTTP 400: {r.text[:300]}")
         if r.status_code >= 400:
             raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
@@ -1312,6 +1322,8 @@ class GeminiJudge(_HTTPJudgeBase):
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
     def _handle_gemini_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code == 429 and _is_quota_exhausted(r.text):
+            raise BackendUnavailable(f"gemini HTTP 429 (quota exhausted): {r.text[:300]}")
         if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):

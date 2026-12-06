@@ -13,6 +13,26 @@ import httpx
 from .base import JudgeBackend, parse_retry_after
 
 
+_QUOTA_EXHAUSTED_PATTERNS = (
+    "insufficient_quota",
+    "no credits remaining",
+    "credit balance is too low",
+    "insufficient credits",
+    "out of credits",
+    "exceeded your current quota",
+    "billing hard limit",
+    "account is not active",
+)
+
+
+def _is_quota_exhausted(text: str) -> bool:
+    """Return True for permanent billing/credit exhaustion errors that should fail fast instead of retrying."""
+    if not text:
+        return False
+    low = text.lower()
+    return any(p in low for p in _QUOTA_EXHAUSTED_PATTERNS)
+
+
 class _HTTPJudgeBase(JudgeBackend):
     """Shared sync/async ``httpx`` lifecycle, loop-safe async locks, and retry loop."""
 
@@ -174,4 +194,4 @@ class _HTTPJudgeBase(JudgeBackend):
         raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
 
 
-__all__ = ["_HTTPJudgeBase", "parse_retry_after"]
+__all__ = ["_HTTPJudgeBase", "_is_quota_exhausted", "parse_retry_after"]
