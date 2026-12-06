@@ -24,7 +24,7 @@ from .backends.mock import SyntheticJudge
 from .blend import LinearBlend
 from .calibrate import apply_temperature, fit_temperature, reliability
 from .couple import couple
-from .metrics import kendall_tau, pair_scores_labels, roc_auc, roc_curve, spearman, top_k_recall
+from .metrics import kendall_tau, pair_scores_labels, pairwise_accuracy, roc_auc, roc_curve, spearman, top_k_recall
 from .pairwise import PairwiseMatrix
 from .sorter import PAPER_DIMENSIONS, Item, PairSorter
 
@@ -444,4 +444,195 @@ def summarize(res: dict) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["synthetic_suite", "real_suite", "summarize", "synthetic_world", "synthetic_judge"]
+_AUDIT_ITEMS = [
+    Item(
+        "A_best",
+        "Binary search finds a target in a sorted array in O(log n) time by comparing the target to the middle element "
+        "and discarding the half that cannot contain it until the element is found or the search range is empty.",
+    ),
+    Item(
+        "B_good",
+        "Binary search repeatedly splits the list in half and checks the middle value to narrow down where the target is.",
+    ),
+    Item(
+        "C_weak",
+        "Binary search is a searching method that uses the number two to check elements faster than usual.",
+    ),
+    Item(
+        "D_wrong",
+        "Binary search scans every element of an unsorted list one by one from left to right in O(n^2) time.",
+    ),
+]
+_AUDIT_TRUTH = {"A_best": 3.0, "B_good": 2.0, "C_weak": 1.0, "D_wrong": 0.0}
+_AUDIT_QUESTION = "Which explanation of binary search is more accurate and helpful?"
+
+
+def audit_judge(
+    judge=None,
+    *,
+    model: str | None = None,
+    items=None,
+    question: str | None = None,
+    truth=None,
+    objective: str = "",
+    cache: bool = False,
+    max_cost_usd: float | None = None,
+) -> dict:
+    """Run a fast pre-flight diagnostic on any judge backend (accuracy, position bias, order-flip rate, calibration spread, speed).
+
+    Defaults to a 4-item unambiguous quality ladder (6 pairs x 2 orders = 12 judgments).
+    Supply custom ``items``, ``question``, and optional ``truth`` to audit a judge on your own rubric.
+    """
+    from .api import as_items, as_judge
+    from .backends.base import JudgeBackend
+    from .sorter import Dimension, _sanitize_json
+
+    if items is None:
+        audit_items = list(_AUDIT_ITEMS)
+        q = question or _AUDIT_QUESTION
+        truth_arr: np.ndarray | None = np.array([_AUDIT_TRUTH[it.id] for it in audit_items], dtype=float)
+    else:
+        audit_items, _, _ = as_items(items)
+        if len(audit_items) < 2:
+            raise ValueError("audit_judge requires at least 2 items")
+        q = question or "Which is better?"
+        if truth is None:
+            truth_arr = None
+        elif isinstance(truth, dict):
+            truth_arr = np.array([float(truth[it.id]) for it in audit_items], dtype=float)
+        else:
+            truth_arr = np.asarray(truth, dtype=float)
+            if len(truth_arr) != len(audit_items):
+                raise ValueError(f"truth length {len(truth_arr)} != len(items) {len(audit_items)}")
+
+    owns_backend = not isinstance(judge, JudgeBackend)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
+    try:
+        t0 = time.perf_counter()
+        res = PairSorter(
+            backend,
+            [Dimension("quality", q)],
+            objective=objective,
+            pair_strategy="round_robin",
+            both_orders=True,
+            refine_rounds=0,
+        ).sort(audit_items)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    finally:
+        if owns_backend:
+            backend.close()
+
+    diag = res.diagnostics()
+    pb = diag["position_bias"]
+    raw_probs: list[float] = []
+    for row in res.audit:
+        if row.get("stage") == "pair":
+            for key in ("q_ab", "q_ba"):
+                v = row.get(key)
+                if v is not None and np.isfinite(float(v)):
+                    raw_probs.append(float(v))
+
+    if raw_probs:
+        rp = np.clip(np.asarray(raw_probs, dtype=float), 1e-12, 1.0 - 1e-12)
+        mean_margin = float(np.mean(np.abs(rp - 0.5)))
+        extreme_rate = float(np.mean((rp >= 0.99) | (rp <= 0.01)))
+        mean_entropy = float(np.mean(-(rp * np.log2(rp) + (1.0 - rp) * np.log2(1.0 - rp))))
+    else:
+        mean_margin = extreme_rate = mean_entropy = float("nan")
+
+    tau = kendall_tau(res.fused.log_strength, truth_arr) if truth_arr is not None else float("nan")
+    pw_acc = pairwise_accuracy(res.matrices["quality"].P, truth_arr) if truth_arr is not None else float("nan")
+
+    n_q = max(1, int(res.usage.get("judgments") or len(raw_probs) or 1))
+    warns: list[str] = []
+    failed = False
+    if np.isfinite(tau) and tau < 0.5:
+        failed = True
+        warns.append(f"Low ranking accuracy (Kendall tau={tau:.2f}): try a stronger judge or sharper question.")
+    elif np.isfinite(tau) and tau < 0.85:
+        warns.append(f"Moderate ranking accuracy (Kendall tau={tau:.2f}): consider a multi-judge jury or clearer guidance.")
+    flip_rate = pb.get("order_flip_rate")
+    if flip_rate is not None and flip_rate >= 0.5:
+        failed = True
+        warns.append(f"Severe order-flip rate ({flip_rate:.0%}): judge frequently reverses verdicts when A/B swap.")
+    elif flip_rate is not None and flip_rate >= 0.2:
+        warns.append(f"Noticeable order-flip rate ({flip_rate:.0%}): keep both_orders=True enabled.")
+    bias_mean = pb.get("mean")
+    if bias_mean is not None and abs(bias_mean) >= 0.12:
+        side = "first (A)" if bias_mean > 0 else "second (B)"
+        warns.append(f"Position bias toward {side} option (mean={bias_mean:+.3f}): keep both_orders=True enabled.")
+    if np.isfinite(extreme_rate) and extreme_rate >= 0.85:
+        warns.append(
+            f"Overconfident outputs ({extreme_rate:.0%} of calls >=0.99/<=0.01): consider temperature calibration (`pairsort calibrate`)."
+        )
+    if np.isfinite(mean_margin) and mean_margin < 0.05:
+        failed = True
+        warns.append(f"Near-uniform probabilities (mean |p-0.5|={mean_margin:.3f}): judge may not be differentiating candidates.")
+    intr = diag["intransitivity_rate"].get("quality")
+    if intr is not None and intr > 0.15:
+        warns.append(f"High intransitivity ({intr:.0%} cyclic triples): question may bundle conflicting criteria; split into multiple dimensions.")
+
+    verdict = "fail" if failed else ("warn" if warns else "pass")
+    return _sanitize_json({
+        "backend": backend.describe(),
+        "verdict": verdict,
+        "warnings": warns,
+        "n_items": len(audit_items),
+        "n_pairs": int(res.usage.get("pairs", 0)),
+        "elapsed_ms": round(elapsed_ms, 1),
+        "ms_per_question": round(elapsed_ms / n_q, 1),
+        "kendall_tau": round(float(tau), 4) if np.isfinite(tau) else None,
+        "pairwise_accuracy": round(float(pw_acc), 4) if np.isfinite(pw_acc) else None,
+        "position_bias": pb,
+        "intransitivity_rate": intr,
+        "coupling_rmse": diag["coupling_rmse"].get("quality"),
+        "coupling_agreement": diag["coupling_agreement"].get("quality"),
+        "confidence": {
+            "mean_margin": round(mean_margin, 4) if np.isfinite(mean_margin) else None,
+            "extreme_rate": round(extreme_rate, 4) if np.isfinite(extreme_rate) else None,
+            "mean_entropy_bits": round(mean_entropy, 4) if np.isfinite(mean_entropy) else None,
+        },
+        "ranking_ids": res.ids,
+        "usage": res.usage,
+    })
+
+
+def format_audit(report: dict) -> str:
+    """Plain-English diagnostic summary rendered from :func:`audit_judge`."""
+    lines = [
+        f"Judge audit: {report['backend']}  [{report['verdict'].upper()}]",
+        f"  latency: {report['elapsed_ms']:.1f} ms total ({report['ms_per_question']:.1f} ms/judgment, {report['n_pairs']} pairs)",
+    ]
+    if report.get("kendall_tau") is not None:
+        lines.append(
+            f"  accuracy: Kendall tau={report['kendall_tau']:.3f}  pairwise={report['pairwise_accuracy']:.1%}"
+        )
+    pb = report.get("position_bias") or {}
+    if pb.get("mean") is not None:
+        lines.append(
+            f"  position bias: mean={pb['mean']:+.3f} (std={pb['std']:.3f}, order-flip={pb['order_flip_rate']:.1%})"
+        )
+    conf = report.get("confidence") or {}
+    if conf.get("mean_margin") is not None:
+        lines.append(
+            f"  calibration spread: mean |p-0.5|={conf['mean_margin']:.3f}, "
+            f"extreme(>=0.99)={conf['extreme_rate']:.0%}, entropy={conf['mean_entropy_bits']:.2f} bits"
+        )
+    intr = report.get("intransitivity_rate")
+    ag = report.get("coupling_agreement")
+    if intr is not None or ag is not None:
+        intr_s = f"{intr:.1%}" if intr is not None else "n/a"
+        ag_s = f"{ag:.1%}" if ag is not None else "n/a"
+        lines.append(f"  consistency: intransitivity={intr_s}, coupling agreement={ag_s}")
+    u = report.get("usage") or {}
+    cost = float(u.get("cost_usd") or 0.0)
+    if cost > 0:
+        lines.append(f"  usage: {u.get('requests', 0)} requests, ${cost:.5f}")
+    if report.get("warnings"):
+        lines.append("  notes:")
+        for w in report["warnings"]:
+            lines.append(f"    - {w}")
+    return "\n".join(lines)
+
+
+__all__ = ["synthetic_suite", "real_suite", "summarize", "synthetic_world", "synthetic_judge", "audit_judge", "format_audit"]

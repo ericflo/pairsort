@@ -69,7 +69,7 @@ class JevWireJudge(_HTTPJudgeBase):
 
     @property
     def cache_id(self) -> str:
-        return f"jev-wire:{self.model}"  # same model -> same answers, whichever surface served it
+        return f"jev-wire:{self.base_url}:{self.model}"
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -98,8 +98,17 @@ class JevWireJudge(_HTTPJudgeBase):
             output_tokens=int(u.get("output_tokens") or 0),
             cost_usd=float(u.get("cost") or 0.0),
         )
-        answers = data.get("answers") or {}
-        return {k: parse_answer(answers[k], q.options) for k, q in questions.items()}
+        answers = data.get("answers") or data.get("decisions") or data.get("results") or {}
+        if not isinstance(answers, dict):
+            raise RuntimeError(f"{self.name}: unexpected response answers type {type(answers).__name__}")
+        errors = data.get("errors") if isinstance(data.get("errors"), dict) else {}
+        out: dict[str, dict[str, float]] = {}
+        for k, q in questions.items():
+            if k not in answers:
+                detail = f" (server error: {errors[k]})" if k in errors else ""
+                raise RuntimeError(f"{self.name}: missing answer for question {k!r}{detail}")
+            out[k] = parse_answer(answers[k], q.options)
+        return out
 
     def _answer(self, state, questions):
         body = {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
@@ -158,6 +167,10 @@ class TypeSafeJevJudge(JevWireJudge):
             **kw,
         )
 
+    @property
+    def cache_id(self) -> str:
+        return f"jev-wire:{self.model}"  # same Jev model -> share cache across TypeSafe & OpenRouter
+
     def available(self) -> bool:
         return bool(self._key)
 
@@ -200,6 +213,10 @@ class FastinoJudge(JevWireJudge):
 
     def describe(self) -> str:
         return f"Fastino GLiDE ({self.model})"
+
+    @property
+    def cache_id(self) -> str:
+        return f"jev-wire:{self.model}"  # same Jev model -> share cache across TypeSafe & OpenRouter
 
     def available(self) -> bool:
         return bool(self._key)

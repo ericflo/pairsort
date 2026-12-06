@@ -281,14 +281,10 @@ def plot_agreement(report: dict, path) -> None:
 
 
 def _finite(obj):
-    """Replace NaN/inf with None so browsers can JSON.parse the report."""
-    if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
-    if isinstance(obj, dict):
-        return {k: _finite(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_finite(v) for v in obj]
-    return obj
+    """Replace NaN/inf and NumPy scalars for strict RFC-8259 JSON."""
+    from .sorter import _sanitize_json
+
+    return _sanitize_json(obj)
 
 
 def main(argv=None) -> int:
@@ -310,7 +306,7 @@ def main(argv=None) -> int:
     votes = votes_from_ballots(ballots, valid_ids=ids, dims={d["name"] for d in site["dimensions"]})
     rep = agreement_report(judges, votes)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(_finite(rep), indent=1) + "\n", encoding="utf-8")
+    Path(args.out).write_text(json.dumps(_finite(rep), indent=1, allow_nan=False) + "\n", encoding="utf-8")
     if rep["n_votes"]:
         Path(args.figure).parent.mkdir(parents=True, exist_ok=True)
         plot_agreement(rep, args.figure)

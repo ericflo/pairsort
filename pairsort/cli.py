@@ -619,6 +619,41 @@ def cmd_merge(args) -> int:
     return _render_result(merged, args, objective=merged.config.get("objective", ""))
 
 
+def cmd_audit(args) -> int:
+    from .eval import audit_judge, format_audit
+    from .io import load_items
+
+    items = None
+    truth = None
+    objective = args.objective or ""
+    if args.items:
+        loaded, extra = load_items(args.items)
+        items = loaded
+        if not objective and extra.get("objective"):
+            objective = str(extra["objective"])
+        if all(isinstance(it.meta.get("labels"), dict) and "overall" in it.meta["labels"] for it in loaded):
+            truth = {it.id: float(it.meta["labels"]["overall"]) for it in loaded}
+    backend = _backend(args)
+    try:
+        report = audit_judge(
+            backend,
+            items=items,
+            question=args.question,
+            truth=truth,
+            objective=objective,
+            cache=not bool(args.no_cache),
+        )
+    finally:
+        backend.close()
+    if args.json:
+        print(json.dumps(report, indent=2, allow_nan=False))
+    else:
+        print(format_audit(report))
+    if args.strict and report["verdict"] == "fail":
+        return 1
+    return 0
+
+
 def cmd_serve(args) -> int:
     from .serve import serve
 
@@ -865,6 +900,20 @@ def build_parser() -> argparse.ArgumentParser:
     mrg_p.add_argument("--format", default="table", choices=["table", "text", "ids", "json", "jsonl", "csv", "markdown"])
     mrg_p.add_argument("-q", "--quiet", action="store_true")
     mrg_p.set_defaults(fn=cmd_merge)
+
+    aud_p = sub.add_parser(
+        "audit",
+        help="run a fast 12-judgment diagnostic on any judge (accuracy, position bias, order-flip rate, latency)",
+        formatter_class=_Fmt,
+        description="  pairsort audit --judge openai\n  pairsort audit --judge ollama:qwen3 --json",
+    )
+    aud_p.add_argument("--items", default=None, help="optional custom items file to audit on your own domain")
+    aud_p.add_argument("--question", default=None, help="optional custom pairwise question")
+    aud_p.add_argument("--objective", default="", help="optional shared context")
+    aud_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    aud_p.add_argument("--strict", action="store_true", help="exit with code 1 if verdict is 'fail'")
+    _common(aud_p)
+    aud_p.set_defaults(fn=cmd_audit)
 
     v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/sort, /v1/compare)", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")

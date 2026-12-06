@@ -119,6 +119,10 @@ class OpenRouterJevJudge(JevWireJudge):
         )
         self.surface = surface
 
+    @property
+    def cache_id(self) -> str:
+        return f"jev-wire:{self.model}"  # share cache for identical Jev model across surfaces
+
     def available(self) -> bool:
         return bool(self._key)
 
@@ -222,19 +226,24 @@ class FallbackJudge(JudgeBackend):
         await self.primary.aclose()
         await self.fallback.aclose()
 
+    def _maybe_unpack(self, target: JudgeBackend, state, questions: dict[str, Choice]):
+        if target is self.fallback and not self.fallback.prefers_shared_state:
+            unpacked = _unpack_shared_for_pair_backend(state, questions)
+            if unpacked is not None:
+                return unpacked
+        return state, questions
+
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
         cur = self.active
+        s, qs = self._maybe_unpack(cur, state, questions)
         try:
-            return cur.system_one(state, questions, _allow_pool=_allow_pool)
+            return cur.system_one(s, qs, _allow_pool=_allow_pool)
         except BackendUnavailable as e:
             if cur is not self.primary:
                 raise
             self._trigger_fallback(str(e))
-            unpacked = None if self.fallback.prefers_shared_state else _unpack_shared_for_pair_backend(state, questions)
-            if unpacked is not None:
-                p_state, p_qs = unpacked
-                return self.fallback.system_one(p_state, p_qs, _allow_pool=_allow_pool)
-            return self.fallback.system_one(state, questions, _allow_pool=_allow_pool)
+            p_state, p_qs = self._maybe_unpack(self.fallback, state, questions)
+            return self.fallback.system_one(p_state, p_qs, _allow_pool=_allow_pool)
 
     def system_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
@@ -243,31 +252,28 @@ class FallbackJudge(JudgeBackend):
             first = self.system_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:
-                if not self.fallback.prefers_shared_state:
-                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + self.fallback.system_one_many(rest_reqs)
             try:
                 return [first] + self.primary.system_one_many(rest_reqs)
             except BackendUnavailable as e:
                 self._trigger_fallback(str(e))
-                if not self.fallback.prefers_shared_state:
-                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + self.fallback.system_one_many(rest_reqs)
-        return self.active.system_one_many(requests)
+        unpacked_reqs = [self._maybe_unpack(self.active, s, q) for s, q in requests]
+        return self.active.system_one_many(unpacked_reqs)
 
     async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
         cur = self.active
+        s, qs = self._maybe_unpack(cur, state, questions)
         try:
-            return await cur.asystem_one(state, questions, _sem=_sem)
+            return await cur.asystem_one(s, qs, _sem=_sem)
         except BackendUnavailable as e:
             if cur is not self.primary:
                 raise
             self._trigger_fallback(str(e))
-            unpacked = None if self.fallback.prefers_shared_state else _unpack_shared_for_pair_backend(state, questions)
-            if unpacked is not None:
-                p_state, p_qs = unpacked
-                return await self.fallback.asystem_one(p_state, p_qs, _sem=_sem)
-            return await self.fallback.asystem_one(state, questions, _sem=_sem)
+            p_state, p_qs = self._maybe_unpack(self.fallback, state, questions)
+            return await self.fallback.asystem_one(p_state, p_qs, _sem=_sem)
 
     async def asystem_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
@@ -276,17 +282,16 @@ class FallbackJudge(JudgeBackend):
             first = await self.asystem_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:
-                if not self.fallback.prefers_shared_state:
-                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + await self.fallback.asystem_one_many(rest_reqs)
             try:
                 return [first] + await self.primary.asystem_one_many(rest_reqs)
             except BackendUnavailable as e:
                 self._trigger_fallback(str(e))
-                if not self.fallback.prefers_shared_state:
-                    rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+                rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + await self.fallback.asystem_one_many(rest_reqs)
-        return await self.active.asystem_one_many(requests)
+        unpacked_reqs = [self._maybe_unpack(self.active, s, q) for s, q in requests]
+        return await self.active.asystem_one_many(unpacked_reqs)
 
     def _answer(self, state, questions):  # pragma: no cover - delegated
         return self.active._answer(state, questions)

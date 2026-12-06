@@ -49,6 +49,7 @@ from .backends import (
 from .blend import LinearBlend
 from .calibrate import Profile, adaptive_ece, apply_temperature, calibrate_profile, ece, fit_temperature
 from .couple import Coupled, bradley_terry, couple, pkpd, wlw
+from .eval import audit_judge
 from .pairwise import PairwiseMatrix, clip, position_bias, symmetrize
 from .sorter import PAPER_DIMENSIONS, Dimension, Item, PairSorter, SortResult
 
@@ -62,6 +63,7 @@ __all__ = [
     "sort_dataframe",
     "compare",
     "acompare",
+    "audit_judge",
     "estimate",
     "sorter",
     "reserved_names",

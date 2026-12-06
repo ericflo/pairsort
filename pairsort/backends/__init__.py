@@ -7,11 +7,12 @@
 ``jev-openrouter[:MODEL]``         Jev via OpenRouter, no fallback
 ``llm[:MODEL]``                    FALLBACK generic LLM-as-judge on OpenRouter
 ``typesafe[:MODEL]``               TypeSafe hosted Jev (needs TYPESAFE_API_KEY)
-``jev-wire:URL[#MODEL]``           any ``/v1/systemone`` server (openjev-sglang,
-                                   decider.serve, Decision-1.0, ``pairsort serve``)
-``openai[:MODEL]``                 OpenAI direct (OPENAI_API_KEY, logprobs)
+``fastino[:MODEL]``                Fastino hosted GLiDE System One API (FASTINO_API_KEY)
+``jev-wire:URL[#MODEL]``           any ``/v1/systemone`` server (REAX Engine, openjev-sglang,
+                                   decider.serve, karpo, strands, ``pairsort serve``)
+``openai[:MODEL]``                 OpenAI direct (OPENAI_API_KEY, logprobs / reasoning-aware)
 ``anthropic[:MODEL]``              Anthropic Claude direct (ANTHROPIC_API_KEY, prompt cache)
-``gemini[:MODEL]``                 Google Gemini direct (GEMINI_API_KEY, logprobs/JSON)
+``gemini[:MODEL]``                 Google Gemini direct (GEMINI_API_KEY, logprobs / schema)
 ``deepseek[:MODEL]``               DeepSeek direct (DEEPSEEK_API_KEY, logprobs)
 ``groq[:MODEL]``                   Groq LPU inference (GROQ_API_KEY)
 ``cerebras[:MODEL]``               Cerebras inference (CEREBRAS_API_KEY)
@@ -19,6 +20,10 @@
 ``fireworks[:MODEL]``              Fireworks AI (FIREWORKS_API_KEY)
 ``xai[:MODEL]`` / ``grok[:MODEL]`` xAI Grok API (XAI_API_KEY)
 ``mistral[:MODEL]``                Mistral AI (MISTRAL_API_KEY)
+``hf-router[:MODEL]``              Hugging Face Inference Providers (HF_TOKEN)
+``deepinfra[:MODEL]``              DeepInfra serverless (DEEPINFRA_API_KEY)
+``nebius[:MODEL]``                 Nebius Token Factory (NEBIUS_API_KEY)
+``perplexity[:MODEL]``             Perplexity API (PERPLEXITY_API_KEY)
 ``ollama[:MODEL]``                 Local Ollama server (free, no key)
 ``lmstudio[:MODEL]``               Local LM Studio server (free, no key)
 ``vllm[:URL[#MODEL]]``             vLLM OpenAI server (logprobs + APC)
@@ -26,6 +31,11 @@
 ``litellm[:URL[#MODEL]]``          LiteLLM proxy server
 ``openai-compat:URL[#MODEL]``      Any custom OpenAI-compatible server
 ``jury:SPEC1+SPEC2[+...]``         Multi-judge ensemble (logit-pooled in parallel)
+``karpo[:REPO]``                   MachinePulse karpo-decision-31B in process
+``strands[:REPO]``                 Strands Agents Decider 31B in process
+``d3[:VARIANT]``                   vLLM Semantic Router Decision 3.0 (ultra/turbo/base/nano)
+``meteor[:PATH]``                  PKU-KCL-Meteor in process
+``hf-systemone:REPO``              Any HF AutoModel exposing ``.system_one()``
 ``laya[:CHECKPOINT]``              convaiinnovations/laya in process
 ``decider[:REPO]``                 Mapika/decider-* in process
 ``nanojev``                        C-Tianyu/NanoJev in process

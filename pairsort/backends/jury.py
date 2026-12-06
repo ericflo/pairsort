@@ -18,7 +18,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .base import Choice, JudgeBackend
+from .base import BudgetExceededError, Choice, JudgeBackend
 
 
 def _entropy(p: np.ndarray) -> float:
@@ -204,12 +204,13 @@ class JuryJudge(JudgeBackend):
             cur = self.judges[idx].usage.as_dict()
             prev = self._synced_member_usage[idx]
             d_req = int(cur["requests"] - prev["requests"])
+            d_hits = int(cur["cache_hits"] - prev["cache_hits"])
             d_in = int(cur["input_tokens"] - prev["input_tokens"])
             d_out = int(cur["output_tokens"] - prev["output_tokens"])
             d_cost = float(cur["cost_usd"] - prev["cost_usd"])
             self._synced_member_usage[idx] = cur
-        if d_req or d_in or d_out or d_cost:
-            self.usage.add(requests=d_req, input_tokens=d_in, output_tokens=d_out, cost_usd=d_cost)
+        if d_req or d_hits or d_in or d_out or d_cost:
+            self.usage.add(requests=d_req, cache_hits=d_hits, input_tokens=d_in, output_tokens=d_out, cost_usd=d_cost)
 
     def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         def _call(idx_and_judge):
@@ -225,6 +226,8 @@ class JuryJudge(JudgeBackend):
         if len(self.judges) == 1:
             try:
                 successes.append(_call((0, self.judges[0])))
+            except BudgetExceededError:
+                raise
             except Exception as e:  # noqa: BLE001
                 errors.append(e)
         else:
@@ -233,6 +236,8 @@ class JuryJudge(JudgeBackend):
                 for fut in futs:
                     try:
                         successes.append(fut.result())
+                    except BudgetExceededError:
+                        raise
                     except Exception as e:  # noqa: BLE001
                         errors.append(e)
 
@@ -253,6 +258,8 @@ class JuryJudge(JudgeBackend):
         successes: list[tuple[int, dict[str, dict[str, float]]]] = []
         errors: list[BaseException] = []
         for item in results:
+            if isinstance(item, BudgetExceededError):
+                raise item
             if isinstance(item, BaseException):
                 errors.append(item)
             else:

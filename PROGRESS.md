@@ -20,8 +20,8 @@ _Last updated: 2026-12-06_
 - **Eval + figures** (Addendum 1): `pairsort/eval.py` (synthetic offline + real-judge, AUC-ROC per dimension
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
-- **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 148 passing (`pytest`, offline, ~5.1 s).
+- **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
+- **Tests**: 153 passing (`pytest`, offline, ~5.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -144,6 +144,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py` & `api.py`: added non-mutating `BudgetedJudge` proxy so `as_judge(existing_backend, max_cost_usd=..., max_requests=...)` enforces per-call spend/request circuit breakers on pre-instantiated backends without mutating shared instances; preserved caller `originals` on `BudgetExceededError.partial_result` across `sort`/`asort`/`insert`/`ainsert`.
   - `tools.py`, `mcp.py`, `serve.py`: fixed cost-cap bypass in `dispatch_tool`/`adispatch_tool` via monotonic `_effective_max_cost()` (tool arguments can tighten `default_max_cost_usd`, never raise/clear it); preserved `BudgetExceededError.partial_result` in MCP `structuredContent` and HTTP `402 Payment Required` responses; added `redirect_stdout(sys.stderr)` stdio JSON-RPC framing guard in `mcp.py:serve_stdio`; added OpenAPI 3.0 sanitization in `gemini_tools()` and `top` score slicing in `pairsort_sort`.
   - `sorter.py`, `api.py`, `providers.py`, `cli.py`: cached fallback BT covariance in `SortResult._bt_fallback_fused()` (eliminating $(K-1)\times D$ redundant BT fits during `tiers()`/`explain()` on PKPD/WLW results and honoring `norm`); emitted symmetric `start`/`round`/`stop` `on_event` hooks & progress in `insert()`/`ainsert()`; added `SortResult.to_records()`, zero-dep `SortResult.to_dataframe()`, and fluent `Sorter.insert()`/`ainsert()`; added Gemini 2.5 `thinkingConfig` / `maxOutputTokens` safeguards in `GeminiJudge` (`148` tests passing).
+- **Cycle 15 — Judge Pre-Flight Audit, Jev Cache Scoping, Fallback Unpacking & Jury Budget Safety**:
+  - `eval.py`, `__init__.py`, `cli.py`: added `pairsort.audit_judge()` / `format_audit()` and `pairsort audit [--judge ...] [--items ...] [--strict] [--json]` — a fast 12-judgment pre-flight diagnostic measuring Kendall τ, pairwise accuracy, position bias, order-flip rate, overconfidence (`extreme_rate`), entropy, intransitivity, latency, and actionable `pass`/`warn`/`fail` recommendations before running large paid sorts.
+  - `backends/jev.py`: scoped direct `JevWireJudge.cache_id` by `base_url` (`jev-wire:{base_url}:{model}`) to prevent local multi-server cache poisoning while keeping model-scoped sharing across hosted `TypeSafeJevJudge` & `OpenRouterJevJudge`; added `"decisions"`/`"results"` envelope support and descriptive per-question `"errors"` reporting.
+  - `backends/openrouter.py`, `backends/jury.py`, `agreement.py`, `backends/__init__.py`: fixed `FallbackJudge` to consistently unpack shared states even after switching to `self.fallback` (sync & async); ensured `JuryJudge` immediately propagates member `BudgetExceededError` instead of swallowing it under `min_judges` and syncs member `cache_hits`; upgraded `agreement.py` JSON export to strict RFC-8259 (`_sanitize_json` + `allow_nan=False`) and updated `backends/__init__.py` docstring (`153` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -152,4 +156,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 14).
+Last commit: see `git log -1` (Audit cycle 15).
