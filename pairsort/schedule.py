@@ -200,7 +200,12 @@ def active_pairs(
     if k < 2 or n_pairs <= 0:
         return []
     asked_set = _valid_pair_set(asked, k)
-    pool = list(range(k)) if top_m is None else [int(x) for x in np.argsort(-ls, kind="stable")[: min(int(top_m), k)]]
+    if top_m is not None:
+        if int(top_m) < 2:
+            return []
+        pool = [int(x) for x in np.argsort(-ls, kind="stable")[: min(int(top_m), k)]]
+    else:
+        pool = list(range(k))
     if len(pool) < 2:
         return []
 

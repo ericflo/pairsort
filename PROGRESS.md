@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 347 passing (`pytest`, offline, ~6.9 s).
+- **Tests**: 350 passing (`pytest`, offline, ~7.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -306,6 +306,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/_http.py`: stopped retrying permanent `(httpx.UnsupportedProtocol, httpx.InvalidURL)` config errors (eliminating ~31 s futile retry stalls); checked `.is_closed` in `_http()`/`_ahttp()` and guarded closed-loop `aclose()`; rejected `bool` numeric init arguments.
   - `backends/open_models.py`: verified curated `REGISTRY` against the live Jev Decision Index leaderboard and added upfront validation for `limit`, `max_params_b`, and `timeout` in `fetch_decision_index()`.
   - `calibrate.py`: blocked `NaN`/`Inf` brackets and `iters < 1` in `fit_temperature()`, rejected `bool` in `_check_temperature()`/`reliability()`, and handled empty arrays cleanly in `apply_temperature_multi()` (`347` tests passing).
+- **Cycle 56 — `metrics.py` Shape/Triangular Guards, `active_pairs` Negative `top_m` & `SortResult` Markdown/Index Hardening**:
+  - `metrics.py`: validated `P.shape == (n, n)` in `pairwise_accuracy()` and `pair_scores_labels()` (preventing silent truncation), fixed upper-triangular `NaN` injection on orientation swaps in `pair_scores_labels()`, and rejected boolean `k` in `top_k_recall()` and `ndcg()`.
+  - `schedule.py`: returned `[]` cleanly when `top_m < 2` in `active_pairs()` (preventing negative-slice inversion).
+  - `result.py`: rejected negative/boolean `top` in `table()` and `markdown()`, escaped `|`/`\n`/`\r` in `markdown()` IDs and dimension headers, and rejected `bool` in `_index_of()` (`350` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -313,4 +317,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 55).
+Last commit: see `git log -1` (Audit cycle 56).

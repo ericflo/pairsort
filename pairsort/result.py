@@ -308,7 +308,9 @@ class SortResult:
 
         rows = self.rows()
         if top is not None:
-            rows = rows[:top]
+            if isinstance(top, bool) or int(top) < 0:
+                raise ValueError(f"top must be >= 0, got {top!r}")
+            rows = rows[: int(top)]
         show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
         multi = len(self.dims) > 1
         idw = min(max((len(r["id"]) for r in rows), default=2), 14)
@@ -342,9 +344,14 @@ class SortResult:
         """Render the ranking as a GitHub-Flavored Markdown table."""
         import re as _re
 
+        def _md_esc(s: str) -> str:
+            return s.replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip()
+
         rows = self.rows()
         if top is not None:
-            rows = rows[:top]
+            if isinstance(top, bool) or int(top) < 0:
+                raise ValueError(f"top must be >= 0, got {top!r}")
+            rows = rows[: int(top)]
         show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
         multi = len(self.dims) > 1
         headers = ["#"] + (["id"] if show_id else []) + ["P(best)"]
@@ -354,13 +361,14 @@ class SortResult:
             for d in self.dims:
                 neg = self.weights.get(d, 0.0) < 0
                 sign = "-" if neg else ""
-                headers.append(f"{sign}{d}" if even else f"{d} ({sign}{round(100 * shares[d])}%)")
+                lbl = f"{sign}{d}" if even else f"{d} ({sign}{round(100 * shares[d])}%)"
+                headers.append(_md_esc(lbl))
         headers.append("item")
         aligns = ["---:"] + ([":---"] if show_id else []) + ["---:"] + (["---:"] * len(self.dims) if multi else []) + [":---"]
         lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(aligns) + " |"]
         for r in rows:
-            text = self.items[self.order[r["rank"] - 1]].text.replace("\n", " ").replace("|", "\\|").strip()
-            cells = [str(r["rank"])] + ([r["id"]] if show_id else []) + [f"{r['fused']:.1%}"]
+            text = _md_esc(self.items[self.order[r["rank"] - 1]].text)
+            cells = [str(r["rank"])] + ([_md_esc(r["id"])] if show_id else []) + [f"{r['fused']:.1%}"]
             if multi:
                 cells += [f"#{r['ranks'][d]}" for d in self.dims]
             cells.append(text)
@@ -368,6 +376,8 @@ class SortResult:
         return "\n".join(lines)
 
     def _index_of(self, item_ref: str | int) -> int:
+        if isinstance(item_ref, bool):
+            raise TypeError(f"item reference must be an item id string or integer index, got {item_ref!r}")
         if isinstance(item_ref, (int, np.integer)):
             idx = int(item_ref)
             if 0 <= idx < len(self.items):

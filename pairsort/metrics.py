@@ -146,6 +146,8 @@ def pairwise_accuracy(P, truth) -> float:
     P = np.asarray(P, dtype=float)
     truth = np.asarray(truth, dtype=float).ravel()
     n = len(truth)
+    if P.ndim != 2 or P.shape != (n, n):
+        raise ValueError(f"shape mismatch: P {P.shape} does not match truth length {n}")
     if n < 2:
         return float("nan")
     iu, ju = np.triu_indices(n, k=1)
@@ -169,20 +171,41 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
     we alternate orientation to balance classes.
     """
     P = np.asarray(P, dtype=float)
-    truth = np.asarray(truth, dtype=float)
-    it = pairs if pairs is not None else itertools.combinations(range(len(truth)), 2)
+    truth = np.asarray(truth, dtype=float).ravel()
+    n_items = len(truth)
+    if P.ndim != 2 or P.shape != (n_items, n_items):
+        raise ValueError(f"shape mismatch: P {P.shape} does not match truth length {n_items}")
+    it = pairs if pairs is not None else itertools.combinations(range(n_items), 2)
     s, y = [], []
     for n, (i, j) in enumerate(it):
-        if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j] or np.isnan(P[i, j]):
+        if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j]:
             continue
+        p_ij = P[i, j]
+        p_ji = P[j, i]
         if n % 2:  # alternate orientation so both classes are populated
-            i, j = j, i
-        s.append(P[i, j])
-        y.append(truth[i] > truth[j])
+            if np.isfinite(p_ji):
+                score = float(p_ji)
+            elif np.isfinite(p_ij):
+                score = 1.0 - float(p_ij)
+            else:
+                continue
+            label = truth[j] > truth[i]
+        else:
+            if np.isfinite(p_ij):
+                score = float(p_ij)
+            elif np.isfinite(p_ji):
+                score = 1.0 - float(p_ji)
+            else:
+                continue
+            label = truth[i] > truth[j]
+        s.append(score)
+        y.append(label)
     return np.array(s, dtype=float), np.array(y, dtype=bool)
 
 
 def top_k_recall(pred_scores, truth, k: int) -> float:
+    if isinstance(k, bool):
+        raise ValueError(f"k must be an integer, got {k!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
     truth = np.asarray(truth, dtype=float).ravel()
     if len(pred_scores) != len(truth):
@@ -204,6 +227,8 @@ def top_k_recall(pred_scores, truth, k: int) -> float:
 
 def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) -> float:
     """Normalized Discounted Cumulative Gain (at top ``k``, or full list)."""
+    if isinstance(k, bool):
+        raise ValueError(f"k must be an integer or None, got {k!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
     truth = np.asarray(truth, dtype=float).ravel()
     if len(pred_scores) != len(truth):
