@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 503 passing (`pytest`, offline, ~13.4 s).
+- **Tests**: 506 passing (`pytest`, offline, ~12.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -440,6 +440,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 102 — RFC 9112 HTTP Framing Guards, Untrusted Agent Jury DoS Limits & `make_backend()` Normalization**:
   - `serve.py`: hardened `_read_request_body()` to reject duplicate `Content-Length` headers, non-ASCII/underscored `Content-Length` values, and non-hex chunk sizes; preserved `id: 0` and recognized `"question_id"` in `handle_decisions()`; forwarded `focus_top_k` in `handle_insert()`; validated `backend` type and boolean `cors` in `serve()`.
   - `tools.py` & `backends/__init__.py`: blocked nested juries, `"auto"` inside jury/list members, and >16-member jury amplification in `_validate_tool_judge_spec()` / `_resolve_judge_arg()`; stripped whitespace-only `model` and validated `model`/`fallback` types in `make_backend()` so `"openrouter"` never silently bypasses Jev (`503` tests passing).
+- **Cycle 103 — CLI Pool Cleanup & `insert`/`merge` Parity, `api.py` Blank-ID Round-Trip Safety & Type Guards**:
+  - `cli.py`: closed `OpenRouterJevJudge` after `probe()` in `cmd_backends()` (`try`/`finally`); added `--focus-top-k` to `pairsort insert` (inheriting `existing.config["focus_top_k"]` by default); rejected `< 2` files in `cmd_merge()` after path checks; normalized hyphenated `pair_strategy` in `cmd_sort()`.
+  - `api.py`: rejected blank/boolean dict keys in `as_items()` and treated blank/boolean `.id` / `id_col` values as missing in `as_items(key=...)` and `sort_dataframe()` so all results round-trip cleanly through `SortResult.save()`/`load()`; added fail-fast type guards on `insert()`/`ainsert()` (`SortResult`), `sort()`/`asort()`/`insert()`/`ainsert()` (`verbose`), `estimate()` (`both_orders`, `pair_strategy`, `model`), and `Sorter.objective()` (`506` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -447,4 +450,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 102).
+Last commit: see `git log -1` (Audit cycle 103).

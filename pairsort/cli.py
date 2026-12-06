@@ -378,7 +378,7 @@ def cmd_sort(args) -> int:
     budget = args.max_pairs
     K = len(items)
     total = K * (K - 1) // 2
-    strat = args.pair_strategy
+    strat = args.pair_strategy.replace("-", "_")
     if strat == "auto":
         strat = "round_robin" if ((budget is None and K <= 12) or (budget is not None and budget >= total)) else "active"
     eff_budget = min(budget if budget is not None else default_budget(K, strat), total)
@@ -452,10 +452,12 @@ def cmd_insert(args) -> int:
     )
     backend = _backend(args)
     try:
+        focus_k = args.focus_top_k if getattr(args, "focus_top_k", None) is not None else existing.config.get("focus_top_k")
         sorter = PairSorter(
             backend, dims, objective,
             coupling=args.coupling or existing.config.get("coupling", "auto"),
             norm=args.norm or existing.config.get("norm", "z"),
+            focus_top_k=focus_k,
             both_orders=(not args.one_order) if args.one_order else bool(existing.config.get("both_orders", True)),
             profile=profile,
             seed=args.seed,
@@ -700,8 +702,12 @@ def cmd_backends(args) -> int:
     print(f"{'backend':<34}{'status':<14}notes")
     orj = OpenRouterJevJudge()
     status = "no key"
-    if orj.available():
-        status = "ready" if (err := orj.probe()) is None else "blocked"
+    err = None
+    try:
+        if orj.available():
+            status = "ready" if (err := orj.probe()) is None else "blocked"
+    finally:
+        orj.close()
     print(f"{'openrouter (default)':<34}{status:<14}Jev {DEFAULT_MODEL} via OpenRouter /api/alpha/decisions (or /api/v1/systemone)")
     if status == "blocked":
         print(f"{'':<48}-> {err[:160]}")
@@ -929,6 +935,8 @@ def cmd_merge(args) -> int:
     if not math.isfinite(args.weight) or args.weight <= 0.0:
         raise SystemExit(f"error: --weight must be finite and > 0 (got {args.weight})")
     paths = [_check_input_file(p, "result file") for p in args.results]
+    if len(paths) < 2:
+        raise SystemExit("error: merge requires at least two SortResult JSON files")
     merged = SortResult.load(paths[0])
     for p in paths[1:]:
         merged = merged.merge(SortResult.load(p), weight=args.weight)
@@ -1113,6 +1121,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--preset", default=None, choices=sorted(PRESETS), help="built-in question preset")
     ins.add_argument("--dim", action="append", metavar='[NAME=]QUESTION', help=argparse.SUPPRESS)
     ins.add_argument("--pairs-per-item", type=int, default=None, help="comparisons per new item (default ~ceil(2*log2 K), min 4)")
+    ins.add_argument("--focus-top-k", type=int, default=None, metavar="K", help="focus active insertion on the top K boundary (default: from RESULT)")
     ins.add_argument("--coupling", default=None, choices=["auto", "pkpd", "bt", "wlw"])
     ins.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"])
     ins.add_argument("--profile", help="optional calibration profile JSON")

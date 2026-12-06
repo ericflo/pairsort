@@ -181,7 +181,12 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
         raise ValueError(f"{items!r} is not a file; pass a list of items")
     if isinstance(items, dict):
         pairs = list(items.items())
-        return [Item(str(k), str(key(v) if key is not None else v)) for k, v in pairs], [v for _, v in pairs], extra
+        out_dict: list[Item] = []
+        for k, v in pairs:
+            if isinstance(k, bool) or not str(k).strip():
+                raise ValueError(f"item dict keys must be non-empty ids, got {k!r}")
+            out_dict.append(Item(str(k), str(key(v) if key is not None else v)))
+        return out_dict, [v for _, v in pairs], extra
     originals = list(items)
     out = []
     if key is not None:
@@ -189,7 +194,10 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
         raw_ids = []
         for it in originals:
             rid = it.get("id") if isinstance(it, dict) else getattr(it, "id", None)
-            raw_ids.append(str(rid) if (rid is not None and not callable(rid) and rid != "") else None)
+            if rid is not None and not callable(rid) and not isinstance(rid, bool) and str(rid).strip() != "":
+                raw_ids.append(str(rid))
+            else:
+                raw_ids.append(None)
         use_raw = all(r is not None for r in raw_ids) and len(set(raw_ids)) == len(raw_ids)
         for n, it in enumerate(originals):
             iid = raw_ids[n] if use_raw else f"item{n + 1}"
@@ -521,6 +529,8 @@ def sort(
     options       any other :class:`PairSorter` keyword (pair_strategy, focus_top_k, fusion, coupling, norm, profile, seed, ...);
                   ``pairsort.reserved_names()`` lists them all
     """
+    if not isinstance(verbose, bool):
+        raise ValueError(f"verbose must be a bool, got {verbose!r}")
     named, options = _split_kwargs(questions_and_options)
     its, originals, extra = as_items(items, key=key)
     if by is None and not named:
@@ -567,6 +577,8 @@ async def asort(
     **questions_and_options,
 ) -> SortResult:
     """Async counterpart to :func:`sort` (non-blocking I/O for FastAPI, agents, and async pipelines)."""
+    if not isinstance(verbose, bool):
+        raise ValueError(f"verbose must be a bool, got {verbose!r}")
     named, options = _split_kwargs(questions_and_options)
     its, originals, extra = as_items(items, key=key)
     if by is None and not named:
@@ -726,6 +738,12 @@ def estimate(
     context_chars = int(context_chars)
     max_round_robin = int(max_round_robin)
     max_shared_chars = int(max_shared_chars)
+    if not isinstance(both_orders, bool):
+        raise ValueError(f"both_orders must be a bool, got {both_orders!r}")
+    if not isinstance(pair_strategy, str):
+        raise ValueError(f"pair_strategy must be a string, got {pair_strategy!r}")
+    if model is not None and not isinstance(model, str):
+        raise ValueError(f"model must be a string or None, got {model!r}")
     total = k * (k - 1) // 2
     strat = pair_strategy.replace("-", "_")
     valid_strats = {"auto", "round_robin", "random", "swiss", "active", "referee"}
@@ -860,6 +878,10 @@ def insert(
     **questions_and_options,
 ) -> SortResult:
     """Incrementally insert ``new_items`` into an existing :class:`SortResult` in O(M log K) pairs."""
+    if not isinstance(result, SortResult):
+        raise TypeError(f"expected SortResult, got {type(result).__name__}")
+    if not isinstance(verbose, bool):
+        raise ValueError(f"verbose must be a bool, got {verbose!r}")
     named, options = _split_kwargs(questions_and_options)
     dims = _reconstruct_dims_for_insert(result, by, named)
     new_its, new_origs, _ = as_items(new_items, key=key)
@@ -911,6 +933,10 @@ async def ainsert(
     **questions_and_options,
 ) -> SortResult:
     """Async counterpart to :func:`insert`."""
+    if not isinstance(result, SortResult):
+        raise TypeError(f"expected SortResult, got {type(result).__name__}")
+    if not isinstance(verbose, bool):
+        raise ValueError(f"verbose must be a bool, got {verbose!r}")
     named, options = _split_kwargs(questions_and_options)
     dims = _reconstruct_dims_for_insert(result, by, named)
     new_its, new_origs, _ = as_items(new_items, key=key)
@@ -1018,7 +1044,7 @@ def sort_dataframe(
     items: list[Item] = []
     for idx, row in enumerate(records):
         raw_id = row[id_col] if (id_col is not None and id_col in row) else None
-        iid = str(raw_id) if (not _is_missing(raw_id) and str(raw_id) != "") else f"row{idx}"
+        iid = str(raw_id) if (not _is_missing(raw_id) and not isinstance(raw_id, bool) and str(raw_id).strip() != "") else f"row{idx}"
         if isinstance(text_cols, list):
             parts = []
             for c in text_cols:
@@ -1122,6 +1148,8 @@ class Sorter:
         return self.option(key=fn)
 
     def objective(self, text: str) -> "Sorter":
+        if not isinstance(text, str):
+            raise TypeError(f"objective must be a string, got {type(text).__name__}")
         return self.option(objective=text)
 
     def budget(self, max_pairs: int) -> "Sorter":
