@@ -199,16 +199,23 @@ _THINK_BLOCK_RE = re.compile(
     r"<(?:think|thought|reasoning)>.*?</(?:think|thought|reasoning)>",
     re.I | re.S,
 )
+_UNCLOSED_THINK_RE = re.compile(
+    r"<(?:think|thought|reasoning)>.*$",
+    re.I | re.S,
+)
 
 
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
-    Strips reasoning/thinking trace blocks (``<think>...</think>``, ``<thought>...</thought>``,
-    ``<reasoning>...</reasoning>``) before extraction so scratchpad discussion cannot override
-    the final verdict.
+    Strips both closed and truncated/unclosed reasoning trace blocks
+    (``<think>``, ``<thought>``, ``<reasoning>``) before extraction so scratchpad
+    discussion cannot override or hallucinate a verdict.
     """
-    visible = _THINK_BLOCK_RE.sub("", text).strip()
+    had_think = bool(_THINK_BLOCK_RE.search(text) or _UNCLOSED_THINK_RE.search(text))
+    visible = _UNCLOSED_THINK_RE.sub("", _THINK_BLOCK_RE.sub("", text)).strip()
+    if had_think and not visible:
+        return {L: 1.0 / len(letters) for L in letters}
     search_text = visible if visible else text
     decoder = json.JSONDecoder()
     valid_set = set(letters)
@@ -468,6 +475,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         bare = self.model.strip().lower().split("/")[-1]
         return (
             bare.startswith(("o1", "o3", "o4", "deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1"))
+            or (bare.startswith("gpt-5") and "chat" not in bare)
             or any(tok in bare for tok in ("-thinking", "_thinking", "-reasoning", "_reasoning", "-r1-", "-r1:"))
             or bare.endswith(("-r1", "_r1"))
         )
@@ -1142,10 +1150,10 @@ class GeminiJudge(_HTTPJudgeBase):
                 "required": list(eff_letters),
             },
         }
-        if m_low.startswith("gemini-2.5-flash"):
+        if m_low.startswith("gemini-2.5-flash") and "thinking" not in m_low:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-        elif "2.5-pro" in m_low or m_low.startswith("gemini-3"):
-            gen_cfg["maxOutputTokens"] = max(512, max_out)
+        elif "2.5-pro" in m_low or m_low.startswith("gemini-3") or "thinking" in m_low:
+            gen_cfg["maxOutputTokens"] = max(1024, max_out)
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM_VERBAL}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -1154,13 +1162,16 @@ class GeminiJudge(_HTTPJudgeBase):
 
     def _extract_text(self, data: dict) -> str:
         cands = data.get("candidates") or []
-        if not cands:
+        if not cands or not isinstance(cands[0], dict):
             return ""
-        parts = (cands[0].get("content") or {}).get("parts") or []
-        visible = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
-        if visible:
-            return visible
-        return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+        content = cands[0].get("content")
+        if not isinstance(content, dict):
+            return ""
+        parts = content.get("parts") or []
+        if not isinstance(parts, list):
+            return ""
+        # Never fall back to hidden "thought" scratchpad parts if visible output was truncated/empty.
+        return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
     def _try_lp_sync(self, prompt: str, letters: str) -> dict[str, float] | None:
         try:

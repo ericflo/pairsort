@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 353 passing (`pytest`, offline, ~6.8 s).
+- **Tests**: 356 passing (`pytest`, offline, ~7.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -313,6 +313,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 57 — Zero-Stderr `pairwise_meta` Fix, Negative-Slice Guards, `couple` Booleans & `synthetic_world` Validation**:
   - `blend.py`: eliminated eager `1.0 / 0.0` `RuntimeWarning` in `_pairwise_meta_post()` when `fused.stderr` contains `0.0`, guarded all-zero meta-judge answers in `_meta_judge_post()`, fixed negative-slice inversions in `close_pairs()` and `_referee_post()`, and validated `meta_weight` upfront in `pairwise_meta()`/`apairwise_meta()`.
   - `couple.py` & `eval.py`: rejected boolean parameters in `bradley_terry()`/`wlw()` and validated `k >= 2` and finite `rho in [-1, 1]` in `synthetic_world()`/`synthetic_suite()` (`353` tests passing).
+- **Cycle 58 — Truncated/Scratchpad-Only Thinking-Model Hardening & Proxy GPT-5 Detection**:
+  - `backends/providers.py`: stripped unclosed/truncated `<think>`/`<thought>`/`<reasoning>` blocks in `_parse_verbal_response()` and returned neutral uniform `1/K` when a response contains only scratchpad thinking with no visible answer; stopped `GeminiJudge._extract_text()` from falling back to hidden `"thought": true` parts (plus malformed candidate guards) and raised thinking-model `maxOutputTokens` to `>= 1024` for `2.5-pro`/`gemini-3*`/`*thinking*`; detected proxy-routed `gpt-5*` reasoning models (excluding `*-chat*`) in `OpenAICompatJudge._is_thinking_model()` (`356` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -320,4 +322,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 57).
+Last commit: see `git log -1` (Audit cycle 58).
