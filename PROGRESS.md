@@ -334,6 +334,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `serve.py`: enforced RFC 9112 §6.3 rejection of ambiguous `Transfer-Encoding` + `Content-Length` headers, rejected unsupported `Transfer-Encoding` values, bounded chunk header/trailer lines, detected truncated fixed-length bodies, and normalized mixed-case `qtype` in `handle_systemone()` response formatting.
   - `backends/providers.py` & `docs/usage.md`: type-guarded OpenAI and Gemini logprob/candidate extractors (and avoided false leading-whitespace retries on missing `"token"` fields) so malformed proxy payloads fall back cleanly; documented `--max-requests` / `max_requests=0` cache-only replay (`375` tests passing).
 - **Release `v1.1.0`**: bumped to `1.1.0` (`pyproject.toml`, `pairsort/__init__.py`, `docs/index.html` — also fixing `--leaderboard` flag typo), verified wheel/sdist/`twine check --strict` and clean-venv install + full pytest (`375` passing), tagged `v1.1.0`, published to PyPI via OIDC trusted publishing, refreshed GitHub Pages, and created GitHub Release `v1.1.0`.
+- **Cycle 65 — Open-Model `model=` Routing, `parse_answer()` Hardening, Zero-Network `VLLMJudge` Replay, `OPENROUTER_BASE_URL` & Gemini `models/` Normalization**:
+  - `backends/jev.py`: hardened `_safe_float()` (rejecting booleans) and `parse_answer()` (preserving all option keys on short probability arrays, clamping negative values to `>= 0.0`, case-insensitive choice fallback); skipped live `GET /v1/models` auto-discovery in `VLLMJudge` when `max_requests == 0` for true zero-network cache-only replay.
+  - `backends/__init__.py`, `backends/openrouter.py`, `backends/providers.py`, `backends/open_models.py`: honored `model=` / `--model` across all open-model specs (`d3`, `hf-systemone`, `karpo`, `strands`, `decider`, `laya`, `meteor`, `nanojev`, `hf`), honored `OPENROUTER_BASE_URL` in `OpenRouterJudge`, stripped optional leading `"models/"` prefix in `GeminiJudge`, and guarded NanoJev/Verdict/HF-tokenizer edge cases (`379` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -341,4 +344,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Release v1.1.0).
+Last commit: see `git log -1` (Audit cycle 65).

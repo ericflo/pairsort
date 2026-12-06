@@ -211,6 +211,8 @@ class JevWireJudge(_HTTPJudgeBase):
 
 
 def _safe_float(v, default: float = 0.0) -> float:
+    if isinstance(v, bool):
+        return default
     try:
         f = float(v)
         return f if math.isfinite(f) else default
@@ -224,18 +226,24 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
         return {k: 1.0 / max(1, len(options)) for k in options}
     probs = ans.get("probabilities") or ans.get("probs") or ans.get("distribution") or ans.get("scores")
     if isinstance(probs, dict):
-        return {k: _safe_float(probs.get(k, 0.0)) for k in options}
-    if isinstance(probs, list):  # list aligned with option order
-        return {k: _safe_float(p) for k, p in zip(options, probs)}
+        return {k: max(0.0, _safe_float(probs.get(k, 0.0))) for k in options}
+    if isinstance(probs, list) and probs:  # list aligned with option order (preserve all option keys)
+        return {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
     if "choice" in ans or "selected" in ans:
         choice = ans.get("choice") if "choice" in ans else ans.get("selected")
+        if choice not in options and isinstance(choice, str):
+            low = choice.strip().lower()
+            for opt_k in options:
+                if isinstance(opt_k, str) and opt_k.strip().lower() == low:
+                    choice = opt_k
+                    break
         raw_conf = ans.get("confidence") if "confidence" in ans else ans.get("probability", 1.0)
         conf = min(max(_safe_float(raw_conf, 1.0), 0.0), 1.0)
         rest = (1.0 - conf) / max(1, len(options) - 1)
         return {k: (conf if k == choice else rest) for k in options}
     # Direct {option: probability} mapping returned by several open SystemOne engines.
     if any(k in ans for k in options):
-        return {k: _safe_float(ans.get(k, 0.0)) for k in options}
+        return {k: max(0.0, _safe_float(ans.get(k, 0.0))) for k in options}
     return {k: 1.0 / max(1, len(options)) for k in options}
 
 
@@ -705,7 +713,7 @@ class VLLMJudge(JudgeBackend):
 
     def _discover_model_sync(self) -> None:
         """Auto-discover the served model ID from ``GET /v1/models`` once when ``model`` was omitted."""
-        if self._model_resolved:
+        if self._model_resolved or self.max_requests == 0:
             return
         self._model_resolved = True
         try:
@@ -723,7 +731,7 @@ class VLLMJudge(JudgeBackend):
 
     async def _discover_model_async(self) -> None:
         """Async counterpart to :meth:`_discover_model_sync`."""
-        if self._model_resolved:
+        if self._model_resolved or self.max_requests == 0:
             return
         self._model_resolved = True
         try:

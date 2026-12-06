@@ -1069,7 +1069,10 @@ class GeminiJudge(_HTTPJudgeBase):
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
-        self.model = model or os.environ.get("GEMINI_MODEL") or self.DEFAULT_MODEL
+        raw_model = (model or os.environ.get("GEMINI_MODEL") or self.DEFAULT_MODEL).strip()
+        if raw_model.startswith("models/"):
+            raw_model = raw_model[len("models/") :]
+        self.model = raw_model or self.DEFAULT_MODEL
         self._key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self._base_url = (base_url or self.BASE_URL).rstrip("/")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"

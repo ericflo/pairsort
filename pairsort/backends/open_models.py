@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import httpx
 
 from .base import LETTERS, BackendUnavailable, JudgeBackend
-from .jev import parse_answer
+from .jev import _safe_float, parse_answer
 
 DECISION_INDEX_DATASET = "multimodalart/decision-index-leaderboard"
 DECISION_INDEX_URL = "https://huggingface.co/spaces/multimodalart/jev-decision-index"
@@ -336,8 +336,13 @@ def nanojev_judge(path: str | None = None, device: str = "cuda:0", cache_dir=Non
     def fn(state, questions):
         out = model.predict({"states": [{"id": "s", "state": state, "questions": questions}]})
         if isinstance(out, dict) and "states" in out:
-            out = out["states"][0]
+            states = out["states"]
+            if not isinstance(states, list) or not states:
+                raise RuntimeError("nanojev: model.predict returned empty 'states'")
+            out = states[0]
         if isinstance(out, list):
+            if not out:
+                raise RuntimeError("nanojev: model.predict returned empty list")
             out = out[0]
         return out
 
@@ -376,7 +381,7 @@ class VerdictJudge(JudgeBackend):
         for (k, q), r in zip(questions.items(), result.results):
             probs = getattr(r, "probabilities", None) or getattr(r, "probs", None)
             if isinstance(probs, dict):
-                out[k] = {o: float(probs.get(o, 0.0)) for o in q.options}
+                out[k] = {o: max(0.0, _safe_float(probs.get(o, 0.0))) for o in q.options}
             else:
                 out[k] = parse_answer({"choice": r.selected_option_id, "confidence": r.confidence}, q.options)
         return out
@@ -418,6 +423,8 @@ class HFCausalChoiceJudge(JudgeBackend):
                     ids.append(toks[0])
             if not ids:
                 toks = self.tok.encode(L, add_special_tokens=False)
+                if not toks:
+                    raise RuntimeError(f"hf:{self.repo}: tokenizer produced no token ids for option letter {L!r}")
                 ids.append(toks[-1])
             self._letter_id_groups.append(ids)
 

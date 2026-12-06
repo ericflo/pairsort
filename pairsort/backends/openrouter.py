@@ -61,9 +61,19 @@ class OpenRouterJudge(OpenAICompatJudge):
         max_requests: int | None = None,
     ):
         self.provider = provider
+        raw_or_base = (os.environ.get("OPENROUTER_BASE_URL") or "").strip().rstrip("/")
+        if raw_or_base:
+            if raw_or_base.endswith("/chat/completions"):
+                chat_url = raw_or_base
+            elif raw_or_base.endswith("/v1"):
+                chat_url = f"{raw_or_base}/chat/completions"
+            else:
+                chat_url = f"{raw_or_base}/v1/chat/completions"
+        else:
+            chat_url = API_URL
         super().__init__(
             model=model or os.environ.get("PAIRSORT_LLM_MODEL") or FALLBACK_LLM,
-            base_url=API_URL,
+            base_url=chat_url,
             api_key=api_key or os.environ.get("OPENROUTER_API_KEY"),
             provider_name="openrouter-llm",
             require_api_key=True,

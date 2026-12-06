@@ -278,29 +278,29 @@ def make_backend(
     from . import open_models as om
 
     if kind == "laya":
-        b = om.laya_judge(cache_dir=cache_dir, model=arg)
+        b = om.laya_judge(cache_dir=cache_dir, model=m)
     elif kind == "decider":
-        b = om.decider_judge(repo=arg or "Mapika/decider-2b", cache_dir=cache_dir)
+        b = om.decider_judge(repo=m or "Mapika/decider-2b", cache_dir=cache_dir)
     elif kind in ("d3", "decision3"):
-        b = om.d3_judge(variant=arg or "ultra", cache_dir=cache_dir)
+        b = om.d3_judge(variant=m or "ultra", cache_dir=cache_dir)
     elif kind in ("hf-systemone", "hf_systemone", "systemone"):
-        if not arg:
+        if not m:
             raise ValueError("hf-systemone needs a repo id: --backend hf-systemone:vllm-sr/d3-ultra")
-        b = om.hf_systemone_judge(arg, cache_dir=cache_dir)
+        b = om.hf_systemone_judge(m, cache_dir=cache_dir)
     elif kind == "meteor":
-        b = om.meteor_judge(path=arg, cache_dir=cache_dir)
+        b = om.meteor_judge(path=m, cache_dir=cache_dir)
     elif kind in ("karpo", "karpo-decision"):
-        b = om.karpo_judge(repo=arg or "MachinePulseAI/karpo-decision-31B", cache_dir=cache_dir)
+        b = om.karpo_judge(repo=m or "MachinePulseAI/karpo-decision-31B", cache_dir=cache_dir)
     elif kind in ("strands", "strands-decider"):
-        b = om.strands_judge(repo=arg or "StrandsAgents/strands-decider-31B-gemma4-v2-2611", cache_dir=cache_dir)
+        b = om.strands_judge(repo=m or "StrandsAgents/strands-decider-31B-gemma4-v2-2611", cache_dir=cache_dir)
     elif kind == "nanojev":
-        b = om.nanojev_judge(path=arg, cache_dir=cache_dir)
+        b = om.nanojev_judge(path=m, cache_dir=cache_dir)
     elif kind == "verdict":
         b = om.VerdictJudge(cache_dir=cache_dir)
     elif kind == "hf":
-        if not arg:
+        if not m:
             raise ValueError("hf needs a repo id: --backend hf:Qwen/Qwen3-0.6B")
-        b = om.HFCausalChoiceJudge(arg, cache_dir=cache_dir)
+        b = om.HFCausalChoiceJudge(m, cache_dir=cache_dir)
     else:
         raise ValueError(f"unknown backend {spec!r}")
     b.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
