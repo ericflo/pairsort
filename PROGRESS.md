@@ -544,6 +544,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 135 — `audit_judge()` Explicit-Truth & Sequence Parsing, `format_audit()`/`_fmt_num()` Resilience, 1D Metrics Guards & Blank JSON Keys**:
   - `eval.py`: honored explicit `truth` even when `items=None` via shared `_parse_audit_truth()` (rejecting bare `str`/`bytes` and parsing blank/numeric-string sequence entries consistently with dict `truth`), hardened `_fmt_num()` and `format_audit()` against booleans/NaNs/missing fields, and guarded `pair_records()` and `audit_judge()` audit row parsing against non-dict/bool entries.
   - `metrics.py` & `io.py`: required 1D `truth` in `pairwise_accuracy()` and `pair_scores_labels()` (preventing silent 2D `.ravel()` flattening), and rejected blank/whitespace-only keys in `{id: text}` JSON files in `load_items()` consistently with `api.as_items()` (`616` tests passing).
+- **Cycle 136 — `JevWireJudge` HTTP-200 Error Envelopes (Retry & Failover), Opaque `/v1/decisions` List IDs & `base_url`/`question_format` Guards**:
+  - `backends/jev.py` & `serve.py`: inspected HTTP-200 `{"error": ...}` envelopes in `JevWireJudge._handle_jev_response()` so transient `429`/`5xx` codes retry with backoff, `401`/`402`/`403`/quota errors raise `BackendUnavailable` (triggering `FallbackJudge` failover instead of crashing with `"missing answer"`), `404`/`405`/`501` raise `_EndpointUnsupported` for `VLLMJudge` auto-negotiation, and other errors surface the real provider message; fixed list-shaped `/v1/decisions` matching so opaque server `"id"` fields never shadow `"question_id"`/`"key"` or positional order (aligned with `serve.handle_decisions()`); rejected suffix-only `base_url`s and normalized `question_format` casing/whitespace (`619` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -551,4 +553,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 135).
+Last commit: see `git log -1` (Audit cycle 136).

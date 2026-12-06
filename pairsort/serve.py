@@ -219,7 +219,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
             if not isinstance(entry, dict):
                 raise ValueError(f"questions[{idx}] must be a JSON object")
             raw_qname = None
-            for id_key in ("name", "id", "question_id"):
+            for id_key in ("name", "question_id", "key", "id"):
                 val = entry.get(id_key)
                 if val is not None and not isinstance(val, bool) and str(val).strip():
                     raw_qname = str(val)

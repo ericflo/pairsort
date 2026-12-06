@@ -100,6 +100,8 @@ class JevWireJudge(_HTTPJudgeBase):
             raw_base = raw_base[: -len(path)]
         elif path.startswith("/v1/") and raw_base.endswith("/v1"):
             raw_base = raw_base[:-3]
+        if not raw_base:
+            raise ValueError(f"base_url must include a host/root URL, got {base_url!r}")
         if isinstance(max_questions_per_request, bool) or not isinstance(max_questions_per_request, int) or max_questions_per_request < 1:
             raise ValueError(f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}")
         self.base_url = raw_base
@@ -146,6 +148,29 @@ class JevWireJudge(_HTTPJudgeBase):
         data = r.json()
         if not isinstance(data, dict):
             raise ValueError(f"{self.name}: expected JSON object, got {type(data).__name__}")
+        if data.get("error") is not None and not any(k in data for k in ("answers", "results", "decisions", "result")):
+            err = data["error"]
+            msg = str(err.get("message") if isinstance(err, dict) and err.get("message") is not None else err)[:600]
+            raw_code = err.get("code") if isinstance(err, dict) else None
+            try:
+                code = int(raw_code) if raw_code is not None and not isinstance(raw_code, bool) else None
+            except (TypeError, ValueError):
+                code = None
+            if code == 429 and _is_quota_exhausted(msg):
+                raise BackendUnavailable(f"{self.name} HTTP 429 (quota exhausted): {msg}")
+            if code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):
+                return None, f"HTTP {code}: {msg[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+            if code in (401, 402, 403, 404, 405, 501) or _is_quota_exhausted(msg):
+                if code in (404, 405, 501):
+                    low = msg.lower()
+                    is_missing_model = code == 404 and "model" in low and any(
+                        phrase in low for phrase in ("does not exist", "not found", "unknown model", "invalid model")
+                    )
+                    if not is_missing_model:
+                        raise _EndpointUnsupported(f"{self.name} HTTP {code}: {msg}", code)
+                code_s = f" {code}" if code is not None else ""
+                raise BackendUnavailable(f"{self.name} error{code_s}: {msg}")
+            raise RuntimeError(f"{self.name}: {msg}")
         return data, None, None
 
     def _build_body(self, state, questions: dict[str, Choice]) -> dict:
@@ -213,19 +238,30 @@ class JevWireJudge(_HTTPJudgeBase):
             raw_answers = {}
 
         if isinstance(raw_answers, list):
-            # OpenAI / LiteLLM /v1/decisions list-shaped response: [{"name": k, ...}, ...]
+            # OpenAI / LiteLLM / vLLM /v1/decisions list-shaped response: [{"name": k, ...}, ...]
             answers: dict = {}
             q_keys = list(questions.keys())
+            q_key_set = set(q_keys)
             for idx, entry in enumerate(raw_answers):
                 if not isinstance(entry, dict):
                     continue
                 ename = None
-                for field in ("name", "id", "question_id", "key"):
-                    if field in entry and entry[field] is not None:
-                        ename = entry[field]
-                        break
-                if ename is None and idx < len(q_keys):
-                    ename = q_keys[idx]
+                first_cand = None
+                for field in ("name", "question_id", "key", "id"):
+                    if field in entry and entry[field] is not None and not isinstance(entry[field], bool):
+                        cand = str(entry[field])
+                        if first_cand is None:
+                            first_cand = cand
+                        if cand in q_key_set:
+                            ename = cand
+                            break
+                if ename is None:
+                    if len(raw_answers) == len(q_keys) and idx < len(q_keys) and q_keys[idx] not in answers:
+                        ename = q_keys[idx]
+                    elif first_cand is not None:
+                        ename = first_cand
+                    elif idx < len(q_keys):
+                        ename = q_keys[idx]
                 if ename is not None:
                     answers[str(ename)] = entry
         elif isinstance(raw_answers, dict):
@@ -566,12 +602,18 @@ class DecisionsJudge(JevWireJudge):
         path: str = "/v1/decisions",
         **kw,
     ):
+        if not isinstance(question_format, str):
+            raise ValueError(f"question_format must be 'dict' or 'list', got {question_format!r}")
+        question_format = question_format.strip().lower()
         if question_format not in ("dict", "list"):
             raise ValueError(f"question_format must be 'dict' or 'list', got {question_format!r}")
         if not isinstance(base_url, str) or not base_url.strip():
             raise ValueError(f"base_url must be a non-empty string, got {base_url!r}")
+        stripped_base = _strip_v1_suffix(base_url.strip())
+        if not stripped_base:
+            raise ValueError(f"base_url must include a host/root URL, got {base_url!r}")
         super().__init__(
-            base_url=_strip_v1_suffix(base_url.strip()),
+            base_url=stripped_base,
             model=model,
             api_key=api_key,
             path=path,
