@@ -406,14 +406,18 @@ _MAX_TOOL_JURY_MEMBERS = 16
 
 
 def _validate_tool_judge_spec(spec: str, *, _in_jury: bool = False) -> str:
-    """Block SSRF URLs, control chars, nested/oversized juries, and local code-loading specs from untrusted tool arguments."""
-    if any(ch in spec for ch in ("\r", "\n", "\x00")):
+    """Block SSRF URLs, path/query injection, control chars, nested/oversized juries, and local code-loading specs from untrusted tool arguments."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in spec):
         raise ValueError("tool argument 'judge' must not contain control characters")
     s = spec.strip()
     if "://" in s:
         raise ValueError(
             f"tool argument judge={spec!r} is not allowed: custom URLs must be configured via "
             "default_judge / PAIRSORT_JUDGE rather than untrusted tool arguments"
+        )
+    if any(bad in s for bad in ("..", "?", "#", "\\", "%")):
+        raise ValueError(
+            f"tool argument judge={spec!r} contains disallowed path/query characters"
         )
     kind, _, arg = s.partition(":")
     kind_low = kind.strip().lower()
@@ -440,7 +444,7 @@ def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
     if arg_val is None:
         return default_judge
     if isinstance(arg_val, str):
-        if any(ch in arg_val for ch in ("\r", "\n", "\x00")):
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in arg_val):
             raise ValueError("tool argument 'judge' must not contain control characters")
         s = arg_val.strip()
         if not s or (s.lower() == "auto" and default_judge is not None):

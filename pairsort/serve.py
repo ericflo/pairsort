@@ -252,10 +252,13 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
             choices[key] = Choice(instr, {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
             q_meta[key] = (qtype, None)
         elif qtype == "score":
-            levels = q.get("criteria") or []
-            if isinstance(levels, list) and levels:
-                choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(levels)})
-                q_meta[key] = ("score", [str(lv) for lv in levels])
+            raw_criteria = q.get("criteria")
+            if "criteria" in q and raw_criteria is not None:
+                if not isinstance(raw_criteria, list) or not raw_criteria:
+                    errors[key] = "score question 'criteria' must be a non-empty list of rubric levels"
+                    continue
+                choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(raw_criteria)})
+                q_meta[key] = ("score", [str(lv) for lv in raw_criteria])
             else:
                 # Continuous min/max score rubric (OpenAI/LiteLLM format) -> 5-level ordinal grid
                 raw_lo = q.get("min", 0.0)
@@ -642,8 +645,9 @@ def serve(
             except BudgetExceededError as e:
                 payload = {"error": str(e), "budget_exceeded": True}
                 if e.partial_result is not None:
+                    req_compact = body.get("compact") if isinstance(body, dict) and isinstance(body.get("compact"), bool) else None
                     payload["partial"] = True
-                    payload["result"] = e.partial_result.to_dict()
+                    payload["result"] = e.partial_result.to_dict(compact=req_compact)
                 self._send(402, payload)
             except Exception as e:  # noqa: BLE001 — report, don't crash the server
                 self._send(500, {"error": str(e)})

@@ -492,6 +492,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`, `backends/jury.py`, `backends/jev.py` & `backends/openrouter.py`: introduced `_requests_per_call` and integer-slot `_BUDGET_SLOT_CUR` atomic reservation/handoff (plus `contextvars.copy_context().run` propagation in `JuryJudge._answer()`), eliminating $M\times$ `max_requests` circuit-breaker overshoot on `JuryJudge` and `BudgetedJudge(jury)` under concurrent fan-out.
   - `backends/jev.py` & `backends/openrouter.py`: fixed a double-checked locking race in `VLLMJudge` where `_model_resolved = True` was set before `GET /v1/models` returned, published `_refresh_caps()` before `active_protocol`, and skipped redundant serial `requests[0]` stalls on warm `VLLMJudge` and `FallbackJudge` `system_one_many()` / `asystem_one_many()` batches (preserving mid-run failover).
   - `backends/open_models.py`, `backends/__init__.py` & `docs/usage.md`: added `max_cost_usd` / `max_requests` to all 8 in-process open-model factory functions (preventing `d3_judge`/`hf_systemone_judge` from leaking budget kwargs into `AutoModel.from_pretrained`), routed `VerdictJudge._answer()` through `parse_answer()`, added fail-fast validation to `InProcessSystemOne`/`hf_systemone_judge`/`HFCausalChoiceJudge`, and updated `docs/usage.md` (`562` tests passing).
+- **Cycle 120 — Authenticated URL Path/Query Injection Guards, `serve` Score Criteria & HTTP 402 `compact` Parity, Env/Confidence Fallbacks**:
+  - `backends/providers.py`, `backends/jev.py` & `tools.py`: blocked URL path-traversal, query/fragment, percent-encoding, whitespace, and control-char injection in `GeminiJudge.model`, `CloudflareClefJudge.model`/`account_id`, and untrusted agent/MCP tool `judge` specs (`..`, `?`, `#`, `\`, `%`, ASCII control chars).
+  - `serve.py`: rejected malformed/empty explicit `"criteria"` on `score` questions in `handle_decisions()` with per-question errors instead of silently fabricating a `[0, 1]` rubric, and forwarded caller `compact` flag to HTTP 402 `BudgetExceededError` partial results.
+  - `backends/providers.py` & `backends/openrouter.py`: stripped whitespace-only `base_url` / `surface` overrides before `or` env fallback in `AnthropicJudge` and `OpenRouterJevJudge`, and used `is not None` for `"confidence"`/`"probability"` fallback in `_parse_verbal_response()` (`566` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -499,4 +503,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 119).
+Last commit: see `git log -1` (Audit cycle 120).

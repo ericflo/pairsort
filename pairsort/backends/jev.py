@@ -445,7 +445,23 @@ class CloudflareClefJudge(JevWireJudge):
             or self.DEFAULT_MODEL
         )
         resolved_model = CLOUDFLARE_CLEF_MODELS.get(raw_model.lower(), raw_model)
+        if (
+            any(ord(c) <= 32 or ord(c) == 127 for c in resolved_model)
+            or any(ch in resolved_model for ch in ("\\", "?", "#", "%"))
+            or resolved_model.startswith("/")
+            or resolved_model.endswith("/")
+            or "//" in resolved_model
+            or any(seg in ("", ".", "..") for seg in resolved_model.split("/"))
+        ):
+            raise ValueError(f"invalid Cloudflare model identifier {model!r}")
         self.account_id = (account_id or "").strip() or (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+        if self.account_id and (
+            any(ord(c) <= 32 or ord(c) == 127 for c in self.account_id)
+            or any(ch in self.account_id for ch in ("/", "\\", "?", "#", "%"))
+            or self.account_id in (".", "..")
+            or ".." in self.account_id
+        ):
+            raise ValueError(f"invalid Cloudflare account_id {account_id!r}")
         key = (
             (api_key or "").strip()
             or (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()

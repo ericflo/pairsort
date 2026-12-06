@@ -325,7 +325,7 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                 if raw_ch is not None:
                     ch = _normalize_letter_key(raw_ch, valid_set)
                     if ch is not None:
-                        raw_cf = obj.get("confidence") if "confidence" in obj else obj.get("probability", 0.9)
+                        raw_cf = obj.get("confidence") if obj.get("confidence") is not None else obj.get("probability", 0.9)
                         cf_parsed = _parse_prob_scalar(raw_cf)
                         if cf_parsed is None:
                             cf = 0.9
@@ -1001,7 +1001,7 @@ class AnthropicJudge(_HTTPJudgeBase):
         )
         self.model = (model or "").strip() or (os.environ.get("ANTHROPIC_MODEL") or "").strip() or self.DEFAULT_MODEL
         self._key = (api_key or "").strip() or (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
-        raw_base = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
+        raw_base = ((base_url or "").strip() or (os.environ.get("ANTHROPIC_BASE_URL") or "").strip()).rstrip("/")
         if raw_base:
             if raw_base.endswith("/messages"):
                 self._endpoint = raw_base
@@ -1295,6 +1295,13 @@ class GeminiJudge(_HTTPJudgeBase):
         if raw_model.startswith("models/"):
             raw_model = raw_model[len("models/") :]
         self.model = raw_model or self.DEFAULT_MODEL
+        if (
+            any(ord(c) <= 32 or ord(c) == 127 for c in self.model)
+            or any(ch in self.model for ch in ("/", "\\", "?", "#", "%"))
+            or self.model in (".", "..")
+            or ".." in self.model
+        ):
+            raise ValueError(f"invalid Gemini model identifier {model!r}")
         self._key = (
             (api_key or "").strip()
             or (os.environ.get("GEMINI_API_KEY") or "").strip()
