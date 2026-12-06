@@ -24,8 +24,9 @@ def _item_from(d: dict, n: int) -> Item:
         raw_id = d.get("key")
     iid = str(raw_id) if (raw_id is not None and raw_id != "") else f"item{n + 1}"
 
-    if "text" in d and d["text"] is not None:
-        text = str(d.pop("text"))
+    raw_text = d.pop("text", None)
+    if raw_text is not None and raw_text != "":
+        text = str(raw_text)
     else:
         raw_title = d.pop("title", None)
         title = "" if raw_title is None else str(raw_title)
@@ -118,9 +119,10 @@ def _try_float(val: Any) -> float | None:
 def labels_of(items: list[Item], key: str) -> Any:
     """Ground-truth label vector for ``key`` (e.g. a dimension or "overall").
 
-    Reads from ``item.meta["labels"][key]`` first; falls back to top-level numeric
+    Reads from ``item.meta["labels"][key]`` first, then top-level numeric
     columns in ``item.meta[key]`` (so CSV/TSV files with ``id,text,overall`` work
-    out of the box). Non-numeric or blank values become ``NaN``.
+    out of the box), and for ``key == "overall"`` falls back to the mean of numeric
+    ``item.meta["labels"]`` values. Non-numeric or blank values become ``NaN``.
     """
     import numpy as np
 
@@ -132,12 +134,12 @@ def labels_of(items: list[Item], key: str) -> Any:
             fv = _try_float(lab[key])
             out.append(float("nan") if fv is None else fv)
         elif key == "overall":
-            vals = [v for v in (_try_float(x) for x in lab.values()) if v is not None]
-            if vals:
-                out.append(float(np.mean(vals)))
+            fv = _try_float(it.meta.get("overall"))
+            if fv is not None:
+                out.append(fv)
             else:
-                fv = _try_float(it.meta.get("overall"))
-                out.append(float("nan") if fv is None else fv)
+                vals = [v for v in (_try_float(x) for x in lab.values()) if v is not None]
+                out.append(float(np.mean(vals)) if vals else float("nan"))
         else:
             fv = _try_float(it.meta.get(key))
             out.append(float("nan") if fv is None else fv)

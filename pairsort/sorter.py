@@ -1176,7 +1176,6 @@ class PairSorter:
         """O(M * K) D-optimal active pairs strictly touching at least one newly inserted item."""
         if n_pick <= 0 or k <= k0:
             return []
-        from .calibrate import sigmoid
 
         ls = np.asarray(fused.log_strength, dtype=float)
         # Collect ONLY candidate pairs touching a new item (old-vs-new + new-vs-new): O(M * K), never O(K0^2).
@@ -1195,8 +1194,8 @@ class PairSorter:
 
         ci = np.array([p[0] for p in cands], dtype=int)
         cj = np.array([p[1] for p in cands], dtype=int)
-        pr = sigmoid(ls[ci] - ls[cj])
-        w_edge = pr * (1.0 - pr)
+        e_edge = np.exp(-np.abs(ls[ci] - ls[cj]))
+        w_edge = e_edge / ((1.0 + e_edge) ** 2)
 
         cov = getattr(fused, "cov", None)
         has_cov = cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov))
@@ -1207,7 +1206,7 @@ class PairSorter:
             std0 = np.sqrt(np.maximum(diag, 1e-12))
         else:
             se = np.asarray(fused.stderr, dtype=float) if fused.stderr is not None else np.ones(k, dtype=float)
-            var_item = np.where(np.isfinite(se), se, 1.0) ** 2
+            var_item = np.where(np.isfinite(se), se, 100.0) ** 2
             var_cand = var_item[ci] + var_item[cj]
             std0 = np.sqrt(np.maximum(var_item, 1e-12))
 

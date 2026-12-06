@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 447 passing (`pytest`, offline, ~10.4 s).
+- **Tests**: 450 passing (`pytest`, offline, ~9.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -394,6 +394,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py` & `docs/usage.md`: distinguished `math.isnan(se)` (no stderr model → BT fallback) from `math.isinf(se)` (unidentifiable disconnected pair → exact `(p, 0.0, 1.0)`) in `SortResult.win_prob(..., ci=True)`; added O(n_samples·K) per-component Gaussian shift in `rank_intervals()` when `cov is None` and `component_ids` is set; preserved `component_ids` in `from_dict()`; hardened `diagnostics()` against malformed `audit` rows; rejected non-integer floats and invalid `width < 4` / `level` across `SortResult` methods; updated offline test count in `docs/usage.md` (`444` tests passing).
 - **Cycle 86 — Front-Door `api.py` Polish (`budget`/`max_pairs`, Explicit `FunctionJudge` Cache, Blank Env Keys & Builder Fail-Fast)**:
   - `api.py` & `cli.py`: added `_resolve_budget_option()` so passing `max_pairs=None` alongside `budget=N` no longer erases `budget` (and conflicting values raise `ValueError`); ignored whitespace-only API key env vars in `resolve_default_judge()`, `_missing_openrouter_hint()`, and `as_judge()`; forwarded explicit `cache=path` directories to `FunctionJudge(cache_dir=...)` while keeping default `cache=True` collision-safe for anonymous lambdas; validated non-empty questions in tuple-form `as_dimensions()`, boolean weights/bias in `_reconstruct_profile_for_insert()`, non-callable `.id` in `as_items()`, `partial_result.originals` in `sort_dataframe()`, integer/range checks in `estimate()` (with clean `SystemExit` in `cmd_estimate()`), and fail-fast checks on `Sorter.coupling()`/`.norm()`/`.strategy()`/`.adaptive()` (`447` tests passing).
+- **Cycle 87 — `io.py` Text/Label Precedence, Balanced Eval Orientation, `audit_judge` Guards & Final Tail-Safe Curvature**:
+  - `io.py`: treated blank `"text": ""` cells as missing in `_item_from()` so populated `title`/`abstract`/`body` columns aren't shadowed; checked explicit top-level `meta["overall"]` before falling back to `mean(labels.values())` in `labels_of(items, "overall")`.
+  - `eval.py` & `sorter.py`: used a dedicated `kept` counter in `_oriented()` and `real_suite()` for exact 50/50 class balance even across strided ties/NaNs; rejected 2D `truth` arrays, handled dirty dict `truth` values, and broadened `cache` annotation in `audit_judge()`; rejected float/bool params in `synthetic_world()` and `synthetic_suite()`; replaced the codebase's last `pr * (1 - pr)` with `exp(-|d|) / (1 + exp(-|d|))^2` and aligned non-finite `se` fallback (`100.0`) in `_insert_active_pairs()` (`450` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -401,4 +404,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 86).
+Last commit: see `git log -1` (Audit cycle 87).

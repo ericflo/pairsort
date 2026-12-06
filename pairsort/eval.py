@@ -16,6 +16,7 @@ figures. Run ``pairsort eval --synthetic`` or ``pairsort eval --data FILE``.
 from __future__ import annotations
 
 import itertools
+import os
 import time
 
 import numpy as np
@@ -74,7 +75,8 @@ def pair_records(result, dim: str) -> list[tuple[int, int, float, float, float]]
 def _oriented(records, truth, which: str, T: float = 1.0):
     """Scores/labels for ROC from pair records, alternating orientation."""
     s, y = [], []
-    for n, (i, j, q_ab, q_ba, p_sym) in enumerate(records):
+    kept = 0
+    for i, j, q_ab, q_ba, p_sym in records:
         if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j]:
             continue
         if which == "raw":  # single order: P(first shown wins), i shown first
@@ -88,10 +90,11 @@ def _oriented(records, truth, which: str, T: float = 1.0):
             p = p_sym
         else:  # "cal"
             p = float(apply_temperature(p_sym, T))
-        if n % 2:
+        if kept % 2:
             p, lab = 1 - p, truth[j] > truth[i]
         else:
             lab = truth[i] > truth[j]
+        kept += 1
         s.append(p)
         y.append(lab)
     return np.array(s), np.array(y, dtype=bool)
@@ -124,12 +127,17 @@ def _matrix(records, k, T=1.0):
 
 def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 0.2), prefix: str = "s") -> tuple[list[Item], dict, dict, np.ndarray, np.ndarray]:
     """K items with 3 correlated latent dimensions; overall = w_true . latent."""
-    if isinstance(k, bool) or int(k) < 2:
-        raise ValueError(f"k must be >= 2, got {k!r}")
+    if isinstance(k, (bool, float)) or int(k) < 2:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}")
+    if isinstance(seed, (bool, float)):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
     if isinstance(rho, bool) or not np.isfinite(float(rho)) or abs(float(rho)) > 1.0:
         raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
-    k, rho = int(k), float(rho)
-    w_arr = np.asarray(w_true, dtype=float).ravel()
+    k, rho, seed = int(k), float(rho), int(seed)
+    raw_w = list(w_true)
+    if any(isinstance(x, bool) for x in raw_w):
+        raise ValueError(f"w_true entries must be finite numbers, not booleans: {w_true!r}")
+    w_arr = np.asarray(raw_w, dtype=float).ravel()
     if len(w_arr) != len(DIMS) or not np.all(np.isfinite(w_arr)):
         raise ValueError(f"w_true must have {len(DIMS)} finite weights, got {w_true!r}")
     rng = np.random.default_rng(seed)
@@ -215,11 +223,11 @@ def _roc_suite(test_res, test_truth, test_overall, calib_res, calib_truth, calib
 
 def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict | None = None, quick: bool = False) -> dict:
     """Everything the figures need, offline. ~1 minute on a laptop."""
-    if isinstance(k, bool) or int(k) < 2:
-        raise ValueError(f"k must be >= 2, got {k!r}")
-    if isinstance(n_seeds, bool) or int(n_seeds) < 1:
-        raise ValueError(f"n_seeds must be >= 1, got {n_seeds!r}")
-    if isinstance(seed, bool):
+    if isinstance(k, (bool, float)) or int(k) < 2:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}")
+    if isinstance(n_seeds, (bool, float)) or int(n_seeds) < 1:
+        raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}")
+    if isinstance(seed, (bool, float)):
         raise ValueError(f"seed must be an integer, got {seed!r}")
     k, n_seeds, seed = int(k), int(n_seeds), int(seed)
     t0 = time.time()
@@ -389,12 +397,14 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
             blk[which] = _curve(s, y)
         # calibrated: every pair scored with the temperature of the *other* fold (alternating orientation for class balance)
         s, y = [], []
-        for n, (i, j, q_ab, q_ba, p_sym) in enumerate(rec):
+        kept = 0
+        for i, j, q_ab, q_ba, p_sym in rec:
             if not (np.isfinite(t[i]) and np.isfinite(t[j])) or t[i] == t[j]:
                 continue
-            if n % 2:
+            if kept % 2:
                 i, j = j, i
                 p_sym = 1.0 - p_sym
+            kept += 1
             T = Ts[1 - fold[i]] if fold[i] == fold[j] else (Ts[0] * Ts[1]) ** 0.5
             p = float(apply_temperature(p_sym, T))
             s.append(p)
@@ -537,7 +547,7 @@ def audit_judge(
     question: str | None = None,
     truth=None,
     objective: str = "",
-    cache: bool = False,
+    cache: bool | str | os.PathLike | None = False,
     max_cost_usd: float | None = None,
     max_requests: int | None = None,
 ) -> dict:
@@ -548,6 +558,7 @@ def audit_judge(
     """
     from .api import as_items, as_judge
     from .backends.base import JudgeBackend
+    from .io import _try_float
     from .sorter import Dimension, _sanitize_json
 
     if items is None:
@@ -562,14 +573,19 @@ def audit_judge(
         if truth is None:
             truth_arr = None
         elif isinstance(truth, dict):
-            truth_arr = np.array(
-                [float(truth[it.id]) if (it.id in truth and truth[it.id] is not None) else float("nan") for it in audit_items],
-                dtype=float,
-            )
+            vals = []
+            for it in audit_items:
+                raw_v = truth.get(it.id)
+                if isinstance(raw_v, bool):
+                    vals.append(1.0 if raw_v else 0.0)
+                else:
+                    fv = _try_float(raw_v)
+                    vals.append(float("nan") if fv is None else fv)
+            truth_arr = np.array(vals, dtype=float)
         else:
             truth_arr = np.asarray(truth, dtype=float)
-            if len(truth_arr) != len(audit_items):
-                raise ValueError(f"truth length {len(truth_arr)} != len(items) {len(audit_items)}")
+            if truth_arr.ndim != 1 or len(truth_arr) != len(audit_items):
+                raise ValueError(f"truth must be a 1D sequence of length {len(audit_items)}, got shape {truth_arr.shape}")
 
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
