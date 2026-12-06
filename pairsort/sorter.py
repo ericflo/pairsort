@@ -127,41 +127,49 @@ class PairSorter:
         if coupling not in VALID_COUPLINGS:
             raise ValueError(f"unknown coupling method {coupling!r}; valid: {sorted(VALID_COUPLINGS)}")
         self.coupling = coupling
-        if pair_strategy.replace("-", "_") not in ("auto",) + S.STRATEGIES:
+        if not isinstance(pair_strategy, str) or pair_strategy.replace("-", "_") not in ("auto",) + S.STRATEGIES:
             raise ValueError(f"unknown pair strategy {pair_strategy!r}")
         self.pair_strategy = pair_strategy.replace("-", "_")
-        if max_pairs is not None and int(max_pairs) < 1:
-            raise ValueError(f"max_pairs must be >= 1, got {max_pairs!r}")
-        self.max_pairs = int(max_pairs) if max_pairs is not None else None
-        if focus_top_k is not None and focus_top_k < 1:
-            raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
-        self.focus_top_k = focus_top_k
-        if stop_confidence is not None and (not math.isfinite(float(stop_confidence)) or not (0.5 < float(stop_confidence) < 1.0)):
-            raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {stop_confidence!r}")
-        self.stop_confidence = float(stop_confidence) if stop_confidence is not None else None
+
+        def _nonbool_int(val, name: str, lo: int) -> int:
+            if isinstance(val, bool) or isinstance(val, float):
+                raise ValueError(f"{name} must be an integer >= {lo}, got {val!r}")
+            iv = int(val)
+            if iv < lo:
+                raise ValueError(f"{name} must be >= {lo}, got {val!r}")
+            return iv
+
+        def _nonbool_float(val, name: str) -> float:
+            if isinstance(val, bool):
+                raise ValueError(f"{name} must be a finite number, got {val!r}")
+            fv = float(val)
+            if not math.isfinite(fv):
+                raise ValueError(f"{name} must be finite, got {val!r}")
+            return fv
+
+        self.max_pairs = _nonbool_int(max_pairs, "max_pairs", 1) if max_pairs is not None else None
+        self.focus_top_k = _nonbool_int(focus_top_k, "focus_top_k", 1) if focus_top_k is not None else None
+        if stop_confidence is not None:
+            sc = _nonbool_float(stop_confidence, "stop_confidence")
+            if not (0.5 < sc < 1.0):
+                raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {stop_confidence!r}")
+            self.stop_confidence: float | None = sc
+        else:
+            self.stop_confidence = None
         self.adaptive = adaptive
-        if not math.isfinite(float(tau_threshold)) or not (-1.0 <= float(tau_threshold) <= 1.0):
+        tt = _nonbool_float(tau_threshold, "tau_threshold")
+        if not (-1.0 <= tt <= 1.0):
             raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
-        self.tau_threshold = float(tau_threshold)
-        if int(patience) < 1:
-            raise ValueError(f"patience must be >= 1, got {patience!r}")
-        self.patience = int(patience)
-        if batch_size is not None and int(batch_size) < 1:
-            raise ValueError(f"batch_size must be >= 1, got {batch_size!r}")
-        self.batch_size = int(batch_size) if batch_size is not None else None
-        if int(referee_candidates) < 1:
-            raise ValueError(f"referee_candidates must be >= 1, got {referee_candidates!r}")
-        self.referee_candidates = int(referee_candidates)
-        if min_pairs is not None and int(min_pairs) < 0:
-            raise ValueError(f"min_pairs must be >= 0, got {min_pairs!r}")
-        self.min_pairs = int(min_pairs) if min_pairs is not None else None
+        self.tau_threshold = tt
+        self.patience = _nonbool_int(patience, "patience", 1)
+        self.batch_size = _nonbool_int(batch_size, "batch_size", 1) if batch_size is not None else None
+        self.referee_candidates = _nonbool_int(referee_candidates, "referee_candidates", 1)
+        self.min_pairs = _nonbool_int(min_pairs, "min_pairs", 0) if min_pairs is not None else None
         self.both_orders = both_orders
         if state_mode not in ("auto", "pair", "shared"):
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
         self.state_mode = state_mode
-        if max_shared_chars <= 0:
-            raise ValueError(f"max_shared_chars must be > 0, got {max_shared_chars!r}")
-        self.max_shared_chars = int(max_shared_chars)
+        self.max_shared_chars = _nonbool_int(max_shared_chars, "max_shared_chars", 1)
         self.profile = profile or Profile()
         if norm is None:
             prof_norm = (
@@ -173,36 +181,40 @@ class PairSorter:
         if norm not in B.NORMALIZERS:
             raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
         self.norm = norm
+        if not isinstance(fusion, str):
+            raise ValueError(f"fusion must be a string, got {fusion!r}")
         tokens = {t.strip().lower() for t in fusion.replace(",", "+").split("+") if t.strip()}
         unknown_fusions = tokens - VALID_FUSIONS
         if unknown_fusions:
             raise ValueError(f"unknown fusion stage(s) {sorted(unknown_fusions)!r}; valid: {sorted(VALID_FUSIONS)}")
         self.fusion = tokens | {"linear"}
-        if int(meta_top_m) < 1:
-            raise ValueError(f"meta_top_m must be >= 1, got {meta_top_m!r}")
-        self.meta_top_m = int(meta_top_m)
-        if not math.isfinite(float(meta_alpha)) or not (0.0 <= float(meta_alpha) <= 1.0):
+        self.meta_top_m = _nonbool_int(meta_top_m, "meta_top_m", 1)
+        ma = _nonbool_float(meta_alpha, "meta_alpha")
+        if not (0.0 <= ma <= 1.0):
             raise ValueError(f"meta_alpha must be in [0, 1], got {meta_alpha!r}")
-        self.meta_alpha = float(meta_alpha)
-        if not math.isfinite(float(close_margin)) or not (0.0 <= float(close_margin) <= 0.5):
+        self.meta_alpha = ma
+        cm = _nonbool_float(close_margin, "close_margin")
+        if not (0.0 <= cm <= 0.5):
             raise ValueError(f"close_margin must be in [0, 0.5], got {close_margin!r}")
-        self.close_margin = float(close_margin)
-        if not math.isfinite(float(tau)) or not (0.0 <= float(tau) <= 1.0):
+        self.close_margin = cm
+        tv = _nonbool_float(tau, "tau")
+        if not (0.0 <= tv <= 1.0):
             raise ValueError(f"tau must be in [0, 1], got {tau!r}")
-        self.tau = float(tau)
-        if delta is not None and (not math.isfinite(float(delta)) or not (0.0 <= float(delta) <= 1.0)):
-            raise ValueError(f"delta must be in [0, 1], got {delta!r}")
-        self.delta: float | None = float(delta) if delta is not None else None
-        if int(refine_rounds) < 0:
-            raise ValueError(f"refine_rounds must be >= 0, got {refine_rounds!r}")
-        self.refine_rounds = int(refine_rounds)
+        self.tau = tv
+        if delta is not None:
+            dv = _nonbool_float(delta, "delta")
+            if not (0.0 <= dv <= 1.0):
+                raise ValueError(f"delta must be in [0, 1], got {delta!r}")
+            self.delta: float | None = dv
+        else:
+            self.delta = None
+        self.refine_rounds = _nonbool_int(refine_rounds, "refine_rounds", 0)
         self.tie_break = tie_break or [d.name for d in self.dimensions]
-        if int(max_round_robin) < 0:
-            raise ValueError(f"max_round_robin must be >= 0, got {max_round_robin!r}")
-        self.max_round_robin = int(max_round_robin)
-        if not math.isfinite(float(eps)) or not (0.0 < float(eps) < 0.5):
+        self.max_round_robin = _nonbool_int(max_round_robin, "max_round_robin", 0)
+        ev = _nonbool_float(eps, "eps")
+        if not (0.0 < ev < 0.5):
             raise ValueError(f"eps must be finite and in (0, 0.5), got {eps!r}")
-        self.eps = float(eps)
+        self.eps = ev
         self.seed = seed
         self.progress = progress or (lambda msg: None)
         self.on_round = on_round  # callback(pairs_used, fused Coupled) after every batch
@@ -1099,8 +1111,8 @@ class PairSorter:
                 asked.add((a, b))
 
         # Default O(log K) budget per new item (e.g. ~8 pairs/item for K=16, ~14 for K=100).
-        if pairs_per_item is not None and int(pairs_per_item) < 1:
-            raise ValueError(f"pairs_per_item must be >= 1, got {pairs_per_item!r}")
+        if pairs_per_item is not None and (isinstance(pairs_per_item, (bool, float)) or int(pairs_per_item) < 1):
+            raise ValueError(f"pairs_per_item must be an integer >= 1, got {pairs_per_item!r}")
         ppi = int(pairs_per_item) if pairs_per_item is not None else min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
         max_new_pairs = M * K0 + M * (M - 1) // 2
         new_budget = min(max(1, int(ppi) * M), max_new_pairs)
@@ -1108,6 +1120,8 @@ class PairSorter:
 
     def _insert_initial_pairs(self, existing_order: list[int], k0: int, k: int, budget: int) -> list[tuple[int, int]]:
         """Pair each new item against quantile anchors of the existing ranking."""
+        if k0 <= 0 or k <= k0 or budget <= 0:
+            return []
         m = k - k0
         n_anchors = min(k0, max(2, min(4, budget // max(m, 1))))
         if k0 == 1:

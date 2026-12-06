@@ -769,20 +769,34 @@ def _reconstruct_dims_for_insert(result: SortResult, by, named: dict) -> list[Di
 def _reconstruct_profile_for_insert(result: SortResult, explicit_profile):
     if explicit_profile is not None:
         return explicit_profile
-    temps = result.config.get("temperatures")
-    has_temps = isinstance(temps, dict) and any(abs(float(v) - 1.0) > 1e-9 for v in temps.values() if v is not None)
-    raw_bw = result.config.get("profile_blend_weights")
-    has_bw = isinstance(raw_bw, dict) and bool(raw_bw)
-    raw_bias = result.config.get("profile_blend_bias", 0.0)
-    has_bias = raw_bias is not None and float(raw_bias) != 0.0
-    if has_temps or has_bw or has_bias:
-        from .calibrate import Profile
+    from .calibrate import Profile, _check_temperature
 
-        return Profile(
-            temperatures={str(k): float(v) for k, v in (temps or {}).items() if v is not None},
-            blend_weights={str(k): float(v) for k, v in (raw_bw or {}).items() if v is not None},
-            blend_bias=float(raw_bias) if raw_bias is not None else 0.0,
-        )
+    raw_temps = result.config.get("temperatures")
+    clean_temps: dict[str, float] = {}
+    if isinstance(raw_temps, dict):
+        for k, v in raw_temps.items():
+            if v is not None:
+                clean_temps[str(k)] = _check_temperature(v)
+    has_temps = any(abs(v - 1.0) > 1e-9 for v in clean_temps.values())
+
+    raw_bw = result.config.get("profile_blend_weights")
+    clean_bw: dict[str, float] = {}
+    if isinstance(raw_bw, dict):
+        for k, v in raw_bw.items():
+            if v is not None:
+                w = float(v)
+                if not math.isfinite(w):
+                    raise ValueError(f"saved profile_blend_weights[{k!r}] must be finite, got {v!r}")
+                clean_bw[str(k)] = w
+    has_bw = bool(clean_bw)
+
+    raw_bias = result.config.get("profile_blend_bias", 0.0)
+    bias = float(raw_bias) if raw_bias is not None else 0.0
+    if not math.isfinite(bias):
+        raise ValueError(f"saved profile_blend_bias must be finite, got {raw_bias!r}")
+    has_bias = bias != 0.0
+    if has_temps or has_bw or has_bias:
+        return Profile(temperatures=clean_temps, blend_weights=clean_bw, blend_bias=bias)
     return None
 
 

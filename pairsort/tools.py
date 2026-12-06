@@ -274,7 +274,7 @@ def _normalize_questions_arg(q):
     if isinstance(q, dict) and "question" not in q:
         out = {}
         for k, v in q.items():
-            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)):
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)) and not isinstance(v[1], bool):
                 out[k] = (v[0], float(v[1]))
             else:
                 out[k] = v
@@ -308,16 +308,26 @@ def _effective_max_cost(arg_val: Any, default_cap: float | None) -> float | None
     """Enforce monotonic cost caps: caller args can tighten ``default_cap``, never bypass or raise it."""
     cap: float | None = None
     if default_cap is not None:
+        if isinstance(default_cap, bool):
+            raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}")
         dc = float(default_cap)
         if not math.isfinite(dc) or dc < 0.0:
             raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}")
         cap = dc
     if arg_val is not None:
+        if isinstance(arg_val, bool):
+            raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}")
         ac = float(arg_val)
         if not math.isfinite(ac) or ac < 0.0:
             raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}")
         cap = ac if cap is None else min(ac, cap)
     return cap
+
+
+def _reject_bool_int(val: Any, name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer, got {val!r}")
+    return int(val)
 
 
 def _opt(args: dict[str, Any], key: str, default: Any) -> Any:
@@ -457,14 +467,14 @@ def dispatch_tool(
         if args.get("n_items") is None:
             raise ValueError("pairsort_estimate requires 'n_items'")
         return estimate(
-            int(args["n_items"]),
-            int(_opt(args, "n_dims", 1)),
+            _reject_bool_int(args["n_items"], "n_items"),
+            _reject_bool_int(_opt(args, "n_dims", 1), "n_dims"),
             pair_strategy=str(_opt(args, "pair_strategy", "auto")),
             max_pairs=args.get("max_pairs"),
             both_orders=bool(_opt(args, "both_orders", True)),
             model=args.get("model"),
-            avg_item_chars=int(_opt(args, "avg_item_chars", 300)),
-            context_chars=int(_opt(args, "context_chars", 0)),
+            avg_item_chars=_reject_bool_int(_opt(args, "avg_item_chars", 300), "avg_item_chars"),
+            context_chars=_reject_bool_int(_opt(args, "context_chars", 0), "context_chars"),
             input_usd_per_1m=args.get("input_usd_per_1m"),
             output_usd_per_1m=args.get("output_usd_per_1m"),
         )
@@ -487,10 +497,10 @@ def dispatch_tool(
     if name == "pairsort_sort":
         if args.get("items") is None or args.get("questions") is None:
             raise ValueError("pairsort_sort requires 'items' and 'questions'")
-        if not isinstance(args["items"], list):
-            raise ValueError("pairsort_sort 'items' must be a JSON array (file paths are not allowed)")
+        if not isinstance(args["items"], list) or not args["items"]:
+            raise ValueError("pairsort_sort 'items' must be a non-empty JSON array (file paths are not allowed)")
         top_arg = args.get("top")
-        if top_arg is not None and int(top_arg) < 1:
+        if top_arg is not None and _reject_bool_int(top_arg, "top") < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
@@ -541,10 +551,10 @@ async def adispatch_tool(
     if name == "pairsort_sort":
         if args.get("items") is None or args.get("questions") is None:
             raise ValueError("pairsort_sort requires 'items' and 'questions'")
-        if not isinstance(args["items"], list):
-            raise ValueError("pairsort_sort 'items' must be a JSON array (file paths are not allowed)")
+        if not isinstance(args["items"], list) or not args["items"]:
+            raise ValueError("pairsort_sort 'items' must be a non-empty JSON array (file paths are not allowed)")
         top_arg = args.get("top")
-        if top_arg is not None and int(top_arg) < 1:
+        if top_arg is not None and _reject_bool_int(top_arg, "top") < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)

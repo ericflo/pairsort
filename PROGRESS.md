@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 341 passing (`pytest`, offline, ~6.9 s).
+- **Tests**: 344 passing (`pytest`, offline, ~7.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -298,6 +298,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py`: added native `async def` callable support (including callable classes with `async def __call__`) in `FunctionJudge._aanswer()`, closing unawaited coroutines and raising a helpful `TypeError` if invoked synchronously; rejected blank questions and boolean weights in `as_dimensions()`, checked `is_file()` in `_path_exists_safe()`/`as_items()`, and rejected boolean numeric inputs in `estimate()`.
   - `pairwise.py`: validated raw observed probabilities in `[0, 1]` *before* averaging in `PairwiseMatrix.from_probabilities()` and `add_both_orders()` so out-of-range values like `(1.5, 0.8)` or `(5.0, 5.0)` can no longer cancel out silently.
   - `serve.py`: rejected boolean numeric arguments in `handle_estimate()` and validated `max_body_bytes >= 1` in `serve()` (`341` tests passing, 0 deprecation/runtime warnings).
+- **Cycle 54 — Strict Tool/`PairSorter` Type & Boolean Guards, Empty-Items Fail-Fast & Profile Validation**:
+  - `tools.py`: rejected `bool` numeric arguments in `_effective_max_cost`, `_normalize_questions_arg`, `pairsort_estimate`, and `pairsort_sort` (`top`), and failed fast on empty `items: []` arrays before backend creation (sync & async).
+  - `sorter.py`: rejected non-string `pair_strategy`/`fusion` and `bool`/float integer options (`max_pairs`, `focus_top_k`, `pairs_per_item`, etc.) in `PairSorter.__init__`/`_prepare_insert()`, and explicitly guarded `k0 <= 0` in `_insert_initial_pairs()`.
+  - `api.py` & `docs/quickstart.md`: validated restored `temperatures` and finite `profile_blend_weights`/`profile_blend_bias` in `_reconstruct_profile_for_insert()`, and documented `async def` callable judge support in Quickstart (`344` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -305,4 +309,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 53).
+Last commit: see `git log -1` (Audit cycle 54).
