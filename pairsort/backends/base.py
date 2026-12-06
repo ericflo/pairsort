@@ -566,12 +566,19 @@ def _valid_cached_dist(data: Any, expected_options: dict | None) -> dict[str, fl
 
 def _normalize(dist: dict, options: dict, floor: float = 1e-6) -> dict[str, float]:
     """Coerce an answer into a proper finite distribution over exactly ``options``."""
+    if not options:
+        return {}
+    src = dist if isinstance(dist, dict) else {}
     raw = []
     for k in options:
-        try:
-            v = float(dist.get(k, 0.0) or 0.0)
-        except (TypeError, ValueError):
+        val = src.get(k, 0.0)
+        if isinstance(val, bool) or val is None:
             v = 0.0
+        else:
+            try:
+                v = float(val)
+            except (TypeError, ValueError):
+                v = 0.0
         raw.append(v if (math.isfinite(v) and v > floor) else floor)
     vals = np.array(raw, dtype=float)
     vals = vals / vals.sum()

@@ -314,10 +314,14 @@ class Profile:
         if not isinstance(prof.blend_weights, dict):
             raise ValueError("profile 'blend_weights' must be a JSON object")
         for dim, val in list(prof.blend_weights.items()):
+            if isinstance(val, bool):
+                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
             w = float(val)
             if not math.isfinite(w):
                 raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
             prof.blend_weights[dim] = w
+        if isinstance(prof.blend_bias, bool):
+            raise ValueError(f"profile 'blend_bias' must be finite, got {prof.blend_bias!r}")
         bias = float(prof.blend_bias)
         if not math.isfinite(bias):
             raise ValueError(f"profile 'blend_bias' must be finite, got {prof.blend_bias!r}")
@@ -351,7 +355,7 @@ def calibrate_profile(
     from .couple import couple
     from .pairwise import PairwiseMatrix
 
-    if int(cv_folds) < 1:
+    if isinstance(cv_folds, bool) or int(cv_folds) < 1:
         raise ValueError(f"cv_folds must be >= 1, got {cv_folds!r}")
     K = len(result.items)
     idx_map = {it.id: n for n, it in enumerate(result.items)}

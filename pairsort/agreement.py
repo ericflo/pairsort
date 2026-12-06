@@ -151,6 +151,8 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if isinstance(k, bool) or isinstance(n, bool) or isinstance(z, bool):
+        raise ValueError(f"wilson arguments must be numeric, not booleans: k={k!r}, n={n!r}, z={z!r}")
     n_i, k_i = int(n), int(k)
     zf = float(z)
     if n_i < 0 or k_i < 0 or k_i > n_i:
@@ -185,9 +187,12 @@ def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
     if ls is None or a not in ls or b not in ls:
         return None
     va, vb = ls[a], ls[b]
-    if va is None or vb is None:
+    if va is None or vb is None or isinstance(va, bool) or isinstance(vb, bool):
         return None
-    fa, fb = float(va), float(vb)
+    try:
+        fa, fb = float(va), float(vb)
+    except (TypeError, ValueError):
+        return None
     if not (math.isfinite(fa) and math.isfinite(fb)):
         return None
     return float(sigmoid(fa - fb))

@@ -340,6 +340,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 66 — Warning-Free Small-K `synthetic_suite()`, `audit_judge()` Parity & `JuryJudge`/`SyntheticJudge` Guards**:
   - `eval.py`: eliminated all-NaN slice `RuntimeWarning` in `synthetic_suite()` on small `k`, validated `w_true` / `n_seeds` / `seed`, added fail-fast `len(items) >= 2` and JSON-safe `None` `truth_overall` serialization in `real_suite()`, fixed `audit_judge()` to read `res.usage["questions"]` (not non-existent `"judgments"`), and added `max_requests` parameter parity.
   - `backends/jury.py` & `backends/mock.py`: validated `JudgeBackend` elements and rejected boolean `min_judges`/`weights`/`temperatures` in `JuryJudge.__init__()`; validated finite non-negative noise parameters in `SyntheticJudge.__init__()` and ensured complete option keys in `SyntheticJudge._referee()` (`382` tests passing).
+- **Cycle 67 — Large-K Active Band Widening & `Profile`/`wilson`/`judge_prob`/`_normalize` Hardening**:
+  - `schedule.py`: added progressive band widening in `_active_pairs_large()` when the initial neighbor window + anchors run dry (preventing premature exhaustion on dense budgets without full covariance); validated `focus_top_k >= 1` and rejected boolean integer args in `active_pairs()`.
+  - `calibrate.py`, `agreement.py` & `backends/base.py`: rejected boolean `blend_weights`/`blend_bias` in `Profile.load()` and boolean `cv_folds` in `calibrate_profile()`; rejected booleans in `wilson()` and safely returned `None` on malformed values in `judge_prob()`; hardened `_normalize()` against empty `options`, non-dict inputs, and boolean probabilities (`385` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -347,4 +350,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 66).
+Last commit: see `git log -1` (Audit cycle 67).

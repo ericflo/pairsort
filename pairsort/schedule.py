@@ -148,6 +148,18 @@ def _active_pairs_large(
                 p = _norm(i, j)
                 if p not in asked_set:
                     cands_set.add(p)
+    # If the narrow neighbor window + anchors ran dry (e.g. dense budget), widen outward progressively.
+    target_cands = max(n_pairs, min(2 * n_pairs, m * (m - 1) // 2))
+    if len(cands_set) < n_pairs:
+        for off in range(window + 1, m):
+            for pos in range(m - off):
+                p = _norm(order[pos], order[pos + off])
+                if p not in asked_set:
+                    cands_set.add(p)
+                    if len(cands_set) >= target_cands:
+                        break
+            if len(cands_set) >= target_cands:
+                break
     if not cands_set:
         return []
 
@@ -197,6 +209,14 @@ def active_pairs(
     """
     ls = np.asarray(coupled.log_strength, dtype=float)
     k = len(ls)
+    if isinstance(n_pairs, bool):
+        raise ValueError(f"n_pairs must be an integer, got {n_pairs!r}")
+    if top_m is not None and isinstance(top_m, bool):
+        raise ValueError(f"top_m must be an integer or None, got {top_m!r}")
+    if focus_top_k is not None:
+        if isinstance(focus_top_k, bool) or int(focus_top_k) < 1:
+            raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
+        focus_top_k = int(focus_top_k)
     if k < 2 or n_pairs <= 0:
         return []
     asked_set = _valid_pair_set(asked, k)
