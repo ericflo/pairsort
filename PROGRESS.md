@@ -350,6 +350,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 69 — Underflow-Safe Per-Dimension Ranks in `SortResult` & `result`/`blend` Validation**:
   - `result.py`: switched `rows()`, `explain()`, and `to_records()` to derive per-dimension ranks from `per_dim[d].order` / `per_dim[d].ranks` (matching `Coupled.order` under softmax underflow and speeding up `explain()`); hardened `Dimension.__post_init__`, `SortResult.from_dict()` (rejecting boolean `fused_log_strength` and wrapping non-numeric matrix cells in `ValueError`), and boolean checks in `top()`, `win_prob()`, `rank_intervals()`, `tiers()`, `compare_with()`, and `merge()`.
   - `blend.py`: validated finite `l2 >= 0` and `iters >= 1` in `_logreg()`, and rejected booleans in `_validate_meta_params()` and `close_pairs()` (`392` tests passing).
+- **Cycle 70 — Shared-State `insert()` Commit Chunking, `tie_break` String Support & Early-Stop Guard**:
+  - `sorter.py`: shared `_commit_chunk_size()` across `sort()`, `asort()`, `insert()`, and `ainsert()` so paid shared-state HTTP request chunks commit immediately to `mats` and survive mid-batch `BudgetExceededError` in `exc.partial_result`; normalized single-string `tie_break="dim"` and validated active dimension names upfront; rejected bool/float indices in `_validate_pairs()`; guarded non-finite `stderr`/`cov` in `_top_k_separation_confidence()` (`395` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -357,4 +359,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 69).
+Last commit: see `git log -1` (Audit cycle 70).

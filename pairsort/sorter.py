@@ -111,7 +111,7 @@ class PairSorter:
         tau: float = 0.0,
         delta: float | None = None,
         refine_rounds: int = 1,
-        tie_break: list[str] | None = None,
+        tie_break: str | list[str] | tuple[str, ...] | None = None,
         max_round_robin: int = 12,
         eps: float = EPS,
         seed: int = 0,
@@ -209,7 +209,15 @@ class PairSorter:
         else:
             self.delta = None
         self.refine_rounds = _nonbool_int(refine_rounds, "refine_rounds", 0)
-        self.tie_break = tie_break or [d.name for d in self.dimensions]
+        if tie_break is None:
+            self.tie_break = [d.name for d in self.dimensions]
+        else:
+            tb_list = [tie_break] if isinstance(tie_break, str) else list(tie_break)
+            valid_dims = {d.name for d in self.dimensions}
+            unknown_tb = [d for d in tb_list if d not in valid_dims]
+            if unknown_tb:
+                raise ValueError(f"unknown tie_break dimension(s) {unknown_tb!r}; active dimensions: {sorted(valid_dims)}")
+            self.tie_break = tb_list
         self.max_round_robin = _nonbool_int(max_round_robin, "max_round_robin", 0)
         ev = _nonbool_float(eps, "eps")
         if not (0.0 < ev < 0.5):
@@ -614,13 +622,15 @@ class PairSorter:
         K = len(fused.posterior)
         if K < 2:
             return 1.0
+        if fused.stderr is not None and not np.all(np.isfinite(fused.stderr)):
+            return float("nan")
         k = min(max(1, self.focus_top_k or 1), K - 1)
         order = fused.order
         top_idx = order[:k]
         rest_idx = order[k:]
         ls = fused.log_strength
         diff = ls[top_idx, None] - ls[None, rest_idx]
-        if fused.cov is not None and fused.cov.shape == (K, K):
+        if fused.cov is not None and fused.cov.shape == (K, K) and np.all(np.isfinite(fused.cov)):
             diag = np.diag(fused.cov)
             var = np.maximum(diag[top_idx, None] + diag[None, rest_idx] - 2.0 * fused.cov[np.ix_(top_idx, rest_idx)], 1e-12)
             se = np.sqrt(var)
@@ -635,6 +645,8 @@ class PairSorter:
     def _validate_pairs(pairs, K: int) -> list[tuple[int, int]]:
         norm_pairs: list[tuple[int, int]] = []
         for raw_a, raw_b in pairs:
+            if isinstance(raw_a, (bool, float)) or isinstance(raw_b, (bool, float)):
+                raise ValueError(f"pair indices must be integers, got ({raw_a!r}, {raw_b!r})")
             ia, ib = int(raw_a), int(raw_b)
             if not (0 <= ia < K and 0 <= ib < K):
                 raise IndexError(f"pair ({ia}, {ib}) out of range for k={K}")
@@ -642,6 +654,13 @@ class PairSorter:
                 raise ValueError(f"cannot compare item {ia} with itself in pairs")
             norm_pairs.append((min(ia, ib), max(ia, ib)))
         return norm_pairs
+
+    def _commit_chunk_size(self, items: list[Item], default_batch: int) -> int:
+        """Pairs per judge commit chunk so paid shared-state requests survive mid-batch budget caps."""
+        if self._shared(items):
+            per_pair_q = max(1, len(self.dims) * (2 if self.both_orders else 1))
+            return max(1, self.backend.max_questions_per_request // per_pair_q)
+        return max(1, int(default_batch))
 
     def _init_sort_plan(self, K: int, pairs, rng):
         strategy = "fixed" if pairs is not None else self._strategy(K)
@@ -802,15 +821,9 @@ class PairSorter:
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
-        def _commit_chunk_size() -> int:
-            if self._shared(items):
-                per_pair_q = max(1, len(self.dims) * (2 if self.both_orders else 1))
-                return max(1, self.backend.max_questions_per_request // per_pair_q)
-            return max(1, plan["batch"])
-
         def run(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
-            step = _commit_chunk_size()
+            step = self._commit_chunk_size(items, plan["batch"])
             for start in range(0, len(batch_pairs), step):
                 sub = batch_pairs[start : start + step]
                 self._judge(items, sub, mats, audit, rng)
@@ -949,15 +962,9 @@ class PairSorter:
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
-        def _commit_chunk_size() -> int:
-            if self._shared(items):
-                per_pair_q = max(1, len(self.dims) * (2 if self.both_orders else 1))
-                return max(1, self.backend.max_questions_per_request // per_pair_q)
-            return max(1, plan["batch"])
-
         async def arun(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
-            step = _commit_chunk_size()
+            step = self._commit_chunk_size(items, plan["batch"])
             for start in range(0, len(batch_pairs), step):
                 sub = batch_pairs[start : start + step]
                 await self._ajudge(items, sub, mats, audit, rng)
@@ -1259,14 +1266,21 @@ class PairSorter:
             budget=new_budget, total_pairs=total, adaptive=False,
         )
 
+        def _run_insert_chunk(chunk_pairs: list[tuple[int, int]]) -> None:
+            nonlocal new_asked
+            step = self._commit_chunk_size(all_items, batch)
+            for start in range(0, len(chunk_pairs), step):
+                sub = chunk_pairs[start : start + step]
+                self._judge(all_items, sub, mats, audit, rng)
+                asked.update(sub)
+                new_asked += len(sub)
+
         try:
-            # Round 1: quantile anchor placement (chunked by batch so mid-round budget caps preserve progress)
+            # Round 1: quantile anchor placement (chunked by commit size so mid-round budget caps preserve progress)
             init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
             for start in range(0, len(init_pairs), batch):
                 chunk = init_pairs[start : start + batch]
-                self._judge(all_items, chunk, mats, audit, rng)
-                asked.update(chunk)
-                new_asked += len(chunk)
+                _run_insert_chunk(chunk)
                 self._emit("round", strategy="insert", phase="anchors", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
 
             # Subsequent rounds: active D-optimal refinement strictly touching new items
@@ -1276,9 +1290,7 @@ class PairSorter:
                 nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
                 if not nxt:
                     break
-                self._judge(all_items, nxt, mats, audit, rng)
-                asked.update(nxt)
-                new_asked += len(nxt)
+                _run_insert_chunk(nxt)
                 self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
@@ -1348,13 +1360,20 @@ class PairSorter:
             budget=new_budget, total_pairs=total, adaptive=False,
         )
 
+        async def _arun_insert_chunk(chunk_pairs: list[tuple[int, int]]) -> None:
+            nonlocal new_asked
+            step = self._commit_chunk_size(all_items, batch)
+            for start in range(0, len(chunk_pairs), step):
+                sub = chunk_pairs[start : start + step]
+                await self._ajudge(all_items, sub, mats, audit, rng)
+                asked.update(sub)
+                new_asked += len(sub)
+
         try:
             init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
             for start in range(0, len(init_pairs), batch):
                 chunk = init_pairs[start : start + batch]
-                await self._ajudge(all_items, chunk, mats, audit, rng)
-                asked.update(chunk)
-                new_asked += len(chunk)
+                await _arun_insert_chunk(chunk)
                 self._emit("round", strategy="insert", phase="anchors", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
 
             while new_asked < new_budget:
@@ -1363,9 +1382,7 @@ class PairSorter:
                 nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
                 if not nxt:
                     break
-                await self._ajudge(all_items, nxt, mats, audit, rng)
-                asked.update(nxt)
-                new_asked += len(nxt)
+                await _arun_insert_chunk(nxt)
                 self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
