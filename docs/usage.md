@@ -65,7 +65,7 @@ result.per_dim["accuracy"]      # Coupled: posterior, log_strength, stderr, cov,
 result.win_prob(0, 1, ci=True)  # coupled P(0 beats 1) with 95% Laplace CI
 result.rank_intervals()         # correlated Bayesian credible rank intervals + epistemic P(best)
 result.explain_text("item1")    # direct record, strongest wins, toughest losses, neighbor CIs
-result.save("board.json")       # lossless persistence -> SortResult.load("board.json")
+result.save("board.json")       # lossless persistence (auto-compact for large K) -> SortResult.load("board.json")
 ```
 
 Also available:
@@ -132,7 +132,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 515+ tests, ~13 s, offline
+pytest                                                   # 520+ tests, ~14 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png

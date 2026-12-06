@@ -132,8 +132,14 @@ def _finite_or_none(v: float) -> float | None:
     return float(v) if math.isfinite(float(v)) else None
 
 
+_SAFE_SCALAR_TYPES = (float, int, type(None))
+
+
 def _contains_bool(obj: Any) -> bool:
-    if isinstance(obj, (bool, np.bool_)):
+    t = type(obj)
+    if t in _SAFE_SCALAR_TYPES:
+        return False
+    if t is bool or isinstance(obj, np.bool_):
         return True
     if isinstance(obj, np.ndarray):
         return obj.dtype == np.bool_ or (obj.dtype == object and any(_contains_bool(x) for x in obj.flat))
@@ -285,6 +291,8 @@ class SortResult:
                 "n_pairs": len(vals),
             }
 
+        from .calibrate import sigmoid
+
         intrans = {}
         comps = {}
         rmse = {}
@@ -293,11 +301,11 @@ class SortResult:
             m = self.matrices[d]
             intrans[d] = _finite_or_none(m.intransitivity_rate())
             comps[d] = m.connected_components()
-            obs = np.triu(m.n > 0, 1)
-            if np.any(obs):
-                imp = self.per_dim[d].implied()
-                p_obs = m.wins[obs] / m.n[obs]
-                p_imp = imp[obs]
+            iu, ju = np.where(np.triu(m.n > 0, 1))
+            if iu.size > 0:
+                ls_d = self.per_dim[d].log_strength
+                p_obs = m.wins[iu, ju] / m.n[iu, ju]
+                p_imp = sigmoid(ls_d[iu] - ls_d[ju])
                 diff = p_obs - p_imp
                 rmse[d] = round(float(np.sqrt(np.mean(diff * diff))), 5)
                 obs_dec = np.abs(p_obs - 0.5) > 1e-9
@@ -599,15 +607,17 @@ class SortResult:
         rank_of = {idx: r for r, idx in enumerate(self.order, 1)}
 
         if item is None:
+            from .calibrate import sigmoid
+
             upsets: list[dict[str, Any]] = []
             for d in self.dims:
                 m = self.matrices[d]
                 iu, ju = np.where(np.triu(m.n > 0, 1))
                 if iu.size == 0:
                     continue
-                imp = self.per_dim[d].implied()
+                ls_d = self.per_dim[d].log_strength
                 p_obs_arr = m.wins[iu, ju] / m.n[iu, ju]
-                p_imp_arr = imp[iu, ju]
+                p_imp_arr = sigmoid(ls_d[iu] - ls_d[ju])
                 disc_arr = np.abs(p_obs_arr - p_imp_arr)
                 mask = (disc_arr >= 0.15) | (((p_obs_arr > 0.5) != (p_imp_arr > 0.5)) & (np.abs(p_obs_arr - 0.5) >= 0.05))
                 for idx_hit in np.flatnonzero(mask).tolist():
@@ -666,9 +676,15 @@ class SortResult:
         losses_list: list[dict[str, Any]] = []
         ties = 0
         compared_opps: set[int] = set()
-        for opp in range(K):
-            if opp == idx:
-                continue
+        obs_opps = sorted(
+            {
+                int(o)
+                for d in self.dims
+                for o in np.flatnonzero(self.matrices[d].n[idx] > 0)
+                if int(o) != idx
+            }
+        )
+        for opp in obs_opps:
             obs_dims = [d for d in self.dims if self.matrices[d].n[idx, opp] > 0]
             if not obs_dims:
                 continue
@@ -869,13 +885,44 @@ class SortResult:
 
         from .calibrate import sigmoid
 
-        pa = sigmoid(ls_a[:, None] - ls_a[None, :])
-        pb = sigmoid(ls_b[:, None] - ls_b[None, :])
-        iu, ju = np.triu_indices(n, k=1)
-        pa_u, pb_u = pa[iu, ju], pb[iu, ju]
-        decisive = (np.abs(pa_u - 0.5) > 1e-9) & (np.abs(pb_u - 0.5) > 1e-9)
-        pw_agree = float(np.mean((pa_u[decisive] > 0.5) == (pb_u[decisive] > 0.5))) if np.any(decisive) else None
-        mean_diff = float(np.mean(np.abs(pa_u - pb_u)))
+        if n <= 512:
+            pa = sigmoid(ls_a[:, None] - ls_a[None, :])
+            pb = sigmoid(ls_b[:, None] - ls_b[None, :])
+            iu, ju = np.triu_indices(n, k=1)
+            pa_u, pb_u = pa[iu, ju], pb[iu, ju]
+            decisive = (np.abs(pa_u - 0.5) > 1e-9) & (np.abs(pb_u - 0.5) > 1e-9)
+            pw_agree = float(np.mean((pa_u[decisive] > 0.5) == (pb_u[decisive] > 0.5))) if np.any(decisive) else None
+            mean_diff = float(np.mean(np.abs(pa_u - pb_u)))
+        else:
+            # Exact block-tiled upper-triangle reduction avoids allocating O(n^2) temporary matrices.
+            block = 256
+            agree_hits = 0
+            decisive_n = 0
+            abs_diff_sum = 0.0
+            total_pairs = n * (n - 1) // 2
+            for i0 in range(0, n, block):
+                i1 = min(i0 + block, n)
+                bi = i1 - i0
+                if bi > 1:
+                    da = sigmoid(ls_a[i0:i1, None] - ls_a[None, i0:i1])
+                    db = sigmoid(ls_b[i0:i1, None] - ls_b[None, i0:i1])
+                    ti, tj = np.triu_indices(bi, k=1)
+                    pa_t, pb_t = da[ti, tj], db[ti, tj]
+                    dec = (np.abs(pa_t - 0.5) > 1e-9) & (np.abs(pb_t - 0.5) > 1e-9)
+                    decisive_n += int(dec.sum())
+                    if np.any(dec):
+                        agree_hits += int(((pa_t[dec] > 0.5) == (pb_t[dec] > 0.5)).sum())
+                    abs_diff_sum += float(np.abs(pa_t - pb_t).sum())
+                if i1 < n:
+                    pa_s = sigmoid(ls_a[i0:i1, None] - ls_a[None, i1:])
+                    pb_s = sigmoid(ls_b[i0:i1, None] - ls_b[None, i1:])
+                    dec = (np.abs(pa_s - 0.5) > 1e-9) & (np.abs(pb_s - 0.5) > 1e-9)
+                    decisive_n += int(dec.sum())
+                    if np.any(dec):
+                        agree_hits += int(((pa_s[dec] > 0.5) == (pb_s[dec] > 0.5)).sum())
+                    abs_diff_sum += float(np.abs(pa_s - pb_s).sum())
+            pw_agree = float(agree_hits / decisive_n) if decisive_n > 0 else None
+            mean_diff = float(abs_diff_sum / total_pairs)
 
         shifts = [
             {
@@ -1130,8 +1177,19 @@ class SortResult:
                 "neither pandas nor polars is installed — use result.to_records() or install pandas/polars"
             ) from None
 
-    def to_dict(self) -> dict[str, Any]:
-        return _sanitize_json({
+    def to_dict(self, *, compact: bool | None = None) -> dict[str, Any]:
+        """Serialize this ranking to a strict RFC-8259 JSON-compatible dictionary.
+
+        When ``compact`` is ``None`` (default), slates with ``K <= 128`` emit dense
+        ``pairwise`` / ``pairwise_counts`` matrices for compatibility while larger slates
+        automatically emit lossless sparse ``pairwise_edges`` (``[[i, j, p, n], ...]``)
+        to avoid multi-megabyte ``null``-padded arrays. Pass ``compact=True`` or
+        ``compact=False`` to force either representation.
+        """
+        if compact is not None and not isinstance(compact, bool):
+            raise ValueError(f"compact must be a boolean or None, got {compact!r}")
+        use_compact = (len(self.items) > 128) if compact is None else compact
+        out = _sanitize_json({
             "ranking": self.rows(),
             "dimensions": self.dims,
             "coupling": {d: self.per_dim[d].method for d in self.dims},
@@ -1143,20 +1201,43 @@ class SortResult:
             "meta": [m.__dict__ if hasattr(m, "__dict__") else m for m in self.meta],
             "usage": self.usage,
             "config": self.config,
-            "pairwise": {d: np.where(np.isnan(self.matrices[d].P), None, np.round(self.matrices[d].P, 6)).tolist() for d in self.dims},
-            "pairwise_counts": {d: np.round(self.matrices[d].n, 6).tolist() for d in self.dims},
             "fused_log_strength": [round(float(x), 6) for x in self.fused.log_strength],
             "items": [{"id": it.id, "text": it.text} for it in self.items],
             "audit": self.audit,
         })
+        if use_compact:
+            edges: dict[str, list[list[int | float]]] = {}
+            for d in self.dims:
+                m = self.matrices[d]
+                iu, ju = np.where(np.triu(m.n > 0, 1))
+                if iu.size:
+                    p_vals = np.round(m.wins[iu, ju] / m.n[iu, ju], 6)
+                    n_vals = np.round(m.n[iu, ju], 6)
+                    edges[d] = [
+                        [int(i), int(j), float(p), float(cnt)]
+                        for i, j, p, cnt in zip(iu.tolist(), ju.tolist(), p_vals.tolist(), n_vals.tolist())
+                    ]
+                else:
+                    edges[d] = []
+            out["pairwise_edges"] = edges
+        else:
+            out["pairwise"] = {
+                d: np.where(np.isfinite(self.matrices[d].P), np.round(self.matrices[d].P, 6), None).tolist()
+                for d in self.dims
+            }
+            out["pairwise_counts"] = {
+                d: np.where(np.isfinite(self.matrices[d].n), np.round(self.matrices[d].n, 6), 0.0).tolist()
+                for d in self.dims
+            }
+        return out
 
-    def to_json(self, **kw) -> str:
+    def to_json(self, *, compact: bool | None = None, **kw) -> str:
         kw.setdefault("allow_nan", False)
-        return json.dumps(self.to_dict(), **kw)
+        return json.dumps(self.to_dict(compact=compact), **kw)
 
-    def save(self, path: str | Path, *, indent: int = 2) -> None:
+    def save(self, path: str | Path, *, indent: int = 2, compact: bool | None = None) -> None:
         """Persist this :class:`SortResult` losslessly to JSON (reloadable with :meth:`load`)."""
-        payload = self.to_json(indent=indent) + "\n"
+        payload = self.to_json(compact=compact, indent=indent) + "\n"
         _atomic_write_text(Path(path), payload)
 
     @classmethod
@@ -1213,6 +1294,7 @@ class SortResult:
         coupling_map = _opt_dict("coupling")
         pw_map = _opt_dict("pairwise")
         cnt_map = _opt_dict("pairwise_counts")
+        edges_map = _opt_dict("pairwise_edges")
         raw_bw = _opt_dict("blend_weights")
         cfg_map = _opt_dict("config")
         usage_map = _opt_dict("usage")
@@ -1263,6 +1345,38 @@ class SortResult:
                     m.wins[oj, oi] = wv * (1.0 - pv)
                     m.n[oi, oj] = wv
                     m.n[oj, oi] = wv
+            elif edges_map.get(d) is not None:
+                raw_edges = edges_map[d]
+                if not isinstance(raw_edges, list):
+                    raise ValueError(f"pairwise_edges for {d!r} must be a list of [i, j, p, n] entries")
+                for e_idx, edge in enumerate(raw_edges):
+                    if not isinstance(edge, (list, tuple)) or len(edge) not in (3, 4):
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] must be [i, j, p] or [i, j, p, n]")
+                    raw_i, raw_j, raw_p = edge[0], edge[1], edge[2]
+                    raw_n = edge[3] if len(edge) == 4 else 1.0
+                    if isinstance(raw_i, (bool, float)) or isinstance(raw_j, (bool, float)):
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] indices must be integers")
+                    try:
+                        ei, ej = int(raw_i), int(raw_j)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] indices must be integers") from exc
+                    if not (0 <= ei < K and 0 <= ej < K) or ei == ej:
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] pair ({ei}, {ej}) out of range for K={K}")
+                    if isinstance(raw_p, (bool, np.bool_)) or isinstance(raw_n, (bool, np.bool_)):
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] probabilities and counts must be numbers, not booleans")
+                    try:
+                        pv, wv = float(raw_p), float(raw_n)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"pairwise_edges[{d!r}][{e_idx}] probability and count must be numeric") from exc
+                    if not math.isfinite(pv) or pv < 0.0 or pv > 1.0:
+                        raise ValueError(f"pairwise probabilities for {d!r} must lie in [0, 1]")
+                    if not math.isfinite(wv) or wv < 0.0:
+                        raise ValueError(f"pairwise_counts for {d!r} must be finite and >= 0")
+                    if wv > 0.0:
+                        m.wins[ei, ej] += wv * pv
+                        m.wins[ej, ei] += wv * (1.0 - pv)
+                        m.n[ei, ej] += wv
+                        m.n[ej, ei] += wv
             matrices[d] = m
             method = coupling_map.get(d, "bt")
             eff_method = method if isinstance(method, str) and method in VALID_COUPLINGS else "bt"

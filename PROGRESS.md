@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 520 passing (`pytest`, offline, ~12.4 s).
+- **Tests**: 524 passing (`pytest`, offline, ~14.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -455,6 +455,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 107 — `agreement.py` NaN/Glob/Flag-Injection Hardening, `SyntheticJudge` Cache Isolation & Vectorized `add_choice`/`add_ranking`**:
   - `agreement.py`: filtered `NaN`/`None` missing values and rejected string labels in `cohen_kappa()`; handled single `str`/`Path` arguments safely in `ballots_from_files()` (preventing character-wise `glob.glob("*")`), guarded non-str inputs in `parse_ballot()`, blocked `-`-prefixed flag injection in `ballots_from_github()`, made `human_bt()` skip out-of-subset votes and reject duplicate ids, and cached per-judge probabilities in `agreement_report()` to avoid redundant $O(J^2 V)$ lookups.
   - `backends/mock.py`, `backends/open_models.py`, `pairwise.py` & `docs/usage.md`: hashed all `SyntheticJudge` parameters/latent tables into `cache_id` (preventing disk-cache cross-contamination across shared `seed`), supported scalar `{item: score}` latent maps and guarded empty dicts without `RuntimeWarning`, recognized `"question_id"`/`"key"` and `id: 0` on list envelopes in `InProcessSystemOne`, vectorized `PairwiseMatrix.add_choice()`/`add_ranking()`, and synced `docs/usage.md` (`520` tests passing).
+- **Cycle 108 — Large-$K$ Sparse `pairwise_edges` Persistence (12.5× Faster / 26× Smaller at `K=1000`), Sparse Analytics & Bounded-RAM `compare_with()`**:
+  - `result.py`: added `compact: bool | None = None` to `SortResult.to_dict()` / `to_json()` / `save()`, auto-switching to lossless sparse `pairwise_edges` (`[[i, j, p, n], ...]`) for `K > 128` while preserving dense `pairwise`/`pairwise_counts` for `K <= 128` (cutting `K=1000` JSON size from `11.42 MB` → `436 KB` and `to_dict + to_json + from_dict` from `1.44s` → `0.115s`); skipped redundant `_sanitize_json()` traversal on pre-sanitized dense matrices; added strict `pairwise_edges` validation and fast scalar short-circuit `_contains_bool()` in `from_dict()`.
+  - `result.py` & `docs/usage.md`: eliminated $O(K^2)$ `implied()` allocations in `diagnostics()` and `explain(None)` (now $O(E)$ via `sigmoid(ls[iu] - ls[ju])`), switched `explain(item)` to $O(\deg)$ `np.flatnonzero` opponent iteration, and replaced $O(n^2)$ dense matrices in `compare_with()` (`n > 512`) with exact 256-row block-tiled reduction (~4 MB peak RAM) (`524` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -462,4 +465,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 107).
+Last commit: see `git log -1` (Audit cycle 108).
