@@ -68,7 +68,12 @@ def _oriented(records, truth, which: str, T: float = 1.0):
         if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j]:
             continue
         if which == "raw":  # single order: P(first shown wins), i shown first
-            p = q_ab
+            if q_ab is not None:
+                p = float(q_ab)
+            elif q_ba is not None:
+                p = 1.0 - float(q_ba)
+            else:
+                continue
         elif which == "sym":
             p = p_sym
         else:  # "cal"
@@ -611,10 +616,12 @@ def format_audit(report: dict) -> str:
         f"Judge audit: {report['backend']}  [{report['verdict'].upper()}]",
         f"  latency: {report['elapsed_ms']:.1f} ms total ({report['ms_per_question']:.1f} ms/judgment, {report['n_pairs']} pairs)",
     ]
-    if report.get("kendall_tau") is not None:
-        lines.append(
-            f"  accuracy: Kendall tau={report['kendall_tau']:.3f}  pairwise={report['pairwise_accuracy']:.1%}"
-        )
+    tau_v = report.get("kendall_tau")
+    pw_v = report.get("pairwise_accuracy")
+    if tau_v is not None or pw_v is not None:
+        tau_s = f"{tau_v:.3f}" if tau_v is not None else "n/a"
+        pw_s = f"{pw_v:.1%}" if pw_v is not None else "n/a"
+        lines.append(f"  accuracy: Kendall tau={tau_s}  pairwise={pw_s}")
     pb = report.get("position_bias") or {}
     if pb.get("mean") is not None:
         lines.append(
@@ -632,6 +639,10 @@ def format_audit(report: dict) -> str:
         intr_s = f"{intr:.1%}" if intr is not None else "n/a"
         ag_s = f"{ag:.1%}" if ag is not None else "n/a"
         lines.append(f"  consistency: intransitivity={intr_s}, coupling agreement={ag_s}")
+    if report.get("label_mass") is not None:
+        lm = float(report["label_mass"])
+        warn_s = " (low: mass leaking outside valid labels)" if lm < 0.90 else ""
+        lines.append(f"  label mass: {lm:.1%}{warn_s}")
     u = report.get("usage") or {}
     cost = float(u.get("cost_usd") or 0.0)
     if cost > 0:

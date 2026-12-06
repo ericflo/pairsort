@@ -330,9 +330,13 @@ class HFCausalChoiceJudge(JudgeBackend):
         torch = _need("torch", "pip install torch")
         self._torch = torch
         self.tok = tf.AutoTokenizer.from_pretrained(repo)
-        self.model = tf.AutoModelForCausalLM.from_pretrained(repo, torch_dtype="auto")
+        try:
+            self.model = tf.AutoModelForCausalLM.from_pretrained(repo, dtype="auto")
+        except TypeError:
+            self.model = tf.AutoModelForCausalLM.from_pretrained(repo, torch_dtype="auto")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
+        self._label_masses: list[float] = []
         self._letter_id_groups: list[list[int]] = []
         for L in LETTERS:
             ids: list[int] = []
@@ -344,6 +348,18 @@ class HFCausalChoiceJudge(JudgeBackend):
                 toks = self.tok.encode(L, add_special_tokens=False)
                 ids.append(toks[-1])
             self._letter_id_groups.append(ids)
+
+    @property
+    def cache_id(self) -> str:
+        from .providers import PROMPT_VERSION
+
+        return f"hf:{self.repo}:{PROMPT_VERSION}"
+
+    @property
+    def mean_label_mass(self) -> float | None:
+        if not self._label_masses:
+            return None
+        return float(sum(self._label_masses) / len(self._label_masses))
 
     def _answer(self, state, questions):
         from .openrouter import SYSTEM, render_prompt
@@ -363,6 +379,9 @@ class HFCausalChoiceJudge(JudgeBackend):
             group_logits = self._torch.stack([
                 self._torch.logsumexp(logits[grp], dim=0) for grp in self._letter_id_groups[: len(keys)]
             ])
+            lm = float(self._torch.exp(self._torch.logsumexp(group_logits, dim=0) - self._torch.logsumexp(logits, dim=0)).item())
+            if lm == lm:  # finite check without extra import
+                self._label_masses.append(min(max(lm, 0.0), 1.0))
             sel = group_logits.softmax(-1).tolist()
             out[k] = dict(zip(keys, sel))
             self.usage.add(requests=1)

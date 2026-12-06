@@ -201,6 +201,9 @@ def _validate_run_args(args) -> None:
     max_cost = getattr(args, "max_cost", None)
     if max_cost is not None and max_cost < 0:
         raise SystemExit(f"error: --max-cost must be >= 0, got {max_cost}")
+    cv_folds = getattr(args, "cv_folds", None)
+    if cv_folds is not None and cv_folds < 1:
+        raise SystemExit(f"error: --cv-folds must be >= 1, got {cv_folds}")
 
 
 def _render_result(res, args, objective: str = "") -> int:
@@ -458,7 +461,9 @@ def cmd_calibrate(args) -> int:
 
     _validate_run_args(args)
     items, extra = load_items(args.data)
-    if not args.dim and not args.preset and not (extra.get("questions") or extra.get("dimensions") or extra.get("preset")):
+    if not getattr(args, "questions", None) and not args.dim and not args.preset and not (
+        extra.get("questions") or extra.get("dimensions") or extra.get("preset")
+    ):
         args.preset = "papers"
     dims = _dims(args, extra)
     backend = _backend(args)
@@ -468,6 +473,7 @@ def cmd_calibrate(args) -> int:
             dims,
             args.objective or extra.get("objective", ""),
             pair_strategy="round_robin",
+            norm=getattr(args, "norm", "z"),
             progress=_progress(args.quiet),
         ).sort(items)
     finally:
@@ -920,10 +926,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("calibrate", help="fit per-dimension temperatures + blend weights on labeled items", formatter_class=_Fmt)
     c.add_argument("data", help="items with labels: {\"labels\": {dim: value, ...}}")
+    c.add_argument("questions", nargs="*", metavar="QUESTION", help='optional pairwise questions (default: from data file, else --preset papers)')
     c.add_argument("--out", default="profile.json")
     c.add_argument("--objective")
     c.add_argument("--preset", default=None, choices=sorted(PRESETS), help="question preset (default: from data file, else papers)")
     c.add_argument("--dim", action="append", metavar='NAME="QUESTION"')
+    c.add_argument("--norm", default="z", choices=["z", "rankgauss", "none"], help="per-dimension normalizer for Option-A blend fitting")
     c.add_argument("--cv-folds", type=int, default=2, help="item-level CV folds for honest out-of-fold ECE reporting")
     _common(c)
     c.set_defaults(fn=cmd_calibrate)

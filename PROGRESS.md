@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 253 passing (`pytest`, offline, ~5.7 s).
+- **Tests**: 257 passing (`pytest`, offline, ~5.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -215,6 +215,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py`: fixed `SortResult.merge()` and `SortResult.from_dict()` crashing on sparse matrices labeled `"pkpd"` (now gracefully falls back to `"bt"` when `not m.complete`); vectorized `SortResult.from_dict()` pairwise matrix loading with explicit shape and `[0, 1]` bounds checks, speeding up dense $K=500$ deserialization by **6.3×** (`338.6 ms → 53.9 ms`).
   - `backends/base.py`, `backends/jev.py`, `backends/providers.py`: hardened `Usage.add()` and upstream `usage.cost` parsing against `NaN`, `Inf`, and negative values so malformed provider responses can never poison `cost_usd` or bypass `max_cost_usd` circuit breakers.
   - `pairwise.py`: subsampled `wins`/`n` *before* allocating `P`/`A`/`U` in `intransitivity_rate()` when `k > 400`, reducing transient memory on large graphs ($K=2000$) by ~80× (`253` tests passing).
+- **Cycle 33 — `HFCausalChoiceJudge` Prompt Versioning & Label Mass, `format_audit` Completeness & `pairsort calibrate` Ergonomics**:
+  - `backends/open_models.py`: included `PROMPT_VERSION` in `HFCausalChoiceJudge.cache_id` (matching all other prompt-based judges), computed exact `mean_label_mass` from next-token logits, and preferred `dtype="auto"` with `torch_dtype="auto"` fallback for warning-free compatibility across `transformers` versions.
+  - `eval.py`: rendered `label mass` (with `<90%` leakage warning) in `format_audit()`, independently guarded `kendall_tau` and `pairwise_accuracy` against `None`, and handled `q_ab is None` in `_oriented(..., which="raw")` for one-order audits.
+  - `cli.py`: added positional `QUESTION` arguments, `--norm {z,rankgauss,none}` (persisting calibrated `meta["norm"]`), and fail-fast `--cv-folds >= 1` validation to `pairsort calibrate` (`257` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -223,4 +227,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 32).
+Last commit: see `git log -1` (Audit cycle 33).
