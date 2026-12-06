@@ -231,9 +231,13 @@ def _active_pairs_large(
         var_diff = var_item[ci] + var_item[cj]
         if cross_comp is not None and n_rem_comps > 1:
             var_diff = var_diff + np.where(cross_comp, 2e4, 0.0)
-        scores = np.log1p(w_edge * var_diff)
+            eff_w = np.where(cross_comp, 0.25, w_edge)
+        else:
+            eff_w = w_edge
+        scores = np.log1p(eff_w * var_diff)
         if r_pair is not None:
-            scores = scores * r_pair
+            eff_r = np.where(cross_comp, 1.0, r_pair) if (cross_comp is not None and n_rem_comps > 1) else r_pair
+            scores = scores * eff_r
         scores = np.where(chosen, -1.0, scores)
         best = int(np.argmax(scores))
         if scores[best] < 0.0:
@@ -241,13 +245,14 @@ def _active_pairs_large(
         chosen[best] = True
         a, b = int(ci[best]), int(cj[best])
         out.append((a, b))
+        was_cross = bool(cross_comp[best]) if (cross_comp is not None and n_rem_comps > 1) else False
         if comp_cur is not None and n_rem_comps > 1:
             ra, rb = int(comp_cur[a]), int(comp_cur[b])
             if ra != rb:
                 comp_cur[comp_cur == rb] = ra
                 n_rem_comps -= 1
                 cross_comp = (comp_cur[ci] != comp_cur[cj]) if n_rem_comps > 1 else None
-        wb = float(w_edge[best])
+        wb = 0.25 if was_cross else float(w_edge[best])
         if wb > 0.0:
             var_item[a] = var_item[a] / (1.0 + wb * var_item[a])
             var_item[b] = var_item[b] / (1.0 + wb * var_item[b])
@@ -358,14 +363,28 @@ def active_pairs(
 
     out: list[tuple[int, int]] = []
     limit = min(int(n_pairs), n_avail)
+    comp_cur: np.ndarray | None = None
+    n_rem_comps = 1
+    if comp_ids is not None and len(comp_ids) == k:
+        uniq_c = np.unique(comp_ids)
+        if len(uniq_c) > 1:
+            comp_cur = np.asarray(comp_ids, dtype=int).copy()
+            n_rem_comps = len(uniq_c)
 
     # For larger K (>128), maintain Sherman–Morrison updates on a 1D shortlist of top candidate pairs.
     if k > 128 and n_avail > max(2048, 24 * limit):
         diag0 = np.diag(C)
         var0 = np.maximum(diag0[:, None] + diag0[None, :] - 2.0 * C, 0.0)
-        init_score = np.log1p(W * var0)
-        if R is not None:
-            init_score = init_score * R
+        if comp_cur is not None and n_rem_comps > 1:
+            cross0 = comp_cur[:, None] != comp_cur[None, :]
+            W0 = np.where(cross0, 0.25, W)
+            init_score = np.log1p(W0 * var0)
+            if R is not None:
+                init_score = init_score * np.where(cross0, 1.0, R)
+        else:
+            init_score = np.log1p(W * var0)
+            if R is not None:
+                init_score = init_score * R
         ci_all, cj_all = np.nonzero(avail)
         s_all = init_score[ci_all, cj_all]
         m_keep = min(len(s_all), max(3072, 24 * limit))
@@ -404,11 +423,14 @@ def active_pairs(
         r_cand = R[ci, cj] if R is not None else None
         var_cand = var0[ci, cj].copy()
         chosen = np.zeros(len(ci), dtype=bool)
+        cross_cand = (comp_cur[ci] != comp_cur[cj]) if (comp_cur is not None and n_rem_comps > 1) else None
 
         for _ in range(limit):
-            sc = np.log1p(w_cand * var_cand)
+            eff_w = np.where(cross_cand, 0.25, w_cand) if (cross_cand is not None and n_rem_comps > 1) else w_cand
+            sc = np.log1p(eff_w * var_cand)
             if r_cand is not None:
-                sc = sc * r_cand
+                eff_r = np.where(cross_cand, 1.0, r_cand) if (cross_cand is not None and n_rem_comps > 1) else r_cand
+                sc = sc * eff_r
             sc = np.where(chosen, -1.0, sc)
             best = int(np.argmax(sc))
             if sc[best] < 0.0:
@@ -416,7 +438,14 @@ def active_pairs(
             chosen[best] = True
             i, j = int(ci[best]), int(cj[best])
             out.append((i, j))
-            wij = float(w_cand[best])
+            was_cross = bool(cross_cand[best]) if (cross_cand is not None and n_rem_comps > 1) else False
+            if comp_cur is not None and n_rem_comps > 1:
+                ri, rj = int(comp_cur[i]), int(comp_cur[j])
+                if ri != rj:
+                    comp_cur[comp_cur == rj] = ri
+                    n_rem_comps -= 1
+                    cross_cand = (comp_cur[ci] != comp_cur[cj]) if n_rem_comps > 1 else None
+            wij = 0.25 if was_cross else float(w_cand[best])
             if wij > 0.0:
                 v = C[:, i] - C[:, j]
                 denom = 1.0 + wij * float(v[i] - v[j])
@@ -429,12 +458,15 @@ def active_pairs(
                     var_cand = np.maximum(var_cand - scale * (dv * dv), 0.0)
         return out
 
+    cross_mat = (comp_cur[:, None] != comp_cur[None, :]) if (comp_cur is not None and n_rem_comps > 1) else None
     for _ in range(limit):
         diag = np.diag(C)
         var_diff = np.maximum(diag[:, None] + diag[None, :] - 2.0 * C, 0.0)
-        score = np.log1p(W * var_diff)
+        eff_W = np.where(cross_mat, 0.25, W) if (cross_mat is not None and n_rem_comps > 1) else W
+        score = np.log1p(eff_W * var_diff)
         if R is not None:
-            score = score * R
+            eff_R = np.where(cross_mat, 1.0, R) if (cross_mat is not None and n_rem_comps > 1) else R
+            score = score * eff_R
         score = np.where(avail, score, -1.0)
         flat = int(np.argmax(score))
         i, j = divmod(flat, k)
@@ -442,9 +474,16 @@ def active_pairs(
             break
         out.append((i, j))
         avail[i, j] = False
+        was_cross = bool(cross_mat[i, j]) if (cross_mat is not None and n_rem_comps > 1) else False
+        if comp_cur is not None and n_rem_comps > 1:
+            ri, rj = int(comp_cur[i]), int(comp_cur[j])
+            if ri != rj:
+                comp_cur[comp_cur == rj] = ri
+                n_rem_comps -= 1
+                cross_mat = (comp_cur[:, None] != comp_cur[None, :]) if n_rem_comps > 1 else None
         # Hallucinated Laplace posterior update (rank-1 Sherman–Morrison):
         # C_new = C - (w / (1 + w * e^T C e)) * (C e)(C e)^T, where e = e_i - e_j.
-        wij = float(W[i, j])
+        wij = 0.25 if was_cross else float(W[i, j])
         if wij > 0.0:
             v = C[:, i] - C[:, j]
             denom = 1.0 + wij * float(v[i] - v[j])

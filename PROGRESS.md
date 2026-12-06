@@ -553,6 +553,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `docs/app.js`: fixed a live `TypeError` crash when clicking the `"Model"` column header on Summary Showdown by adding alphabetical `name` sorting in `sorts`, excluded `<select>` elements from global arrow-key voting, and revoked download blob URLs (`624` tests passing).
 - **Cycle 139 — CLI Empty Named-Dimension Rejection, `estimate --items` Clamp, `null`-Objective Coalescing & `agreement` Error Parity**:
   - `cli.py`: rejected empty named dimensions (`useful=""` / `useful="   "`) cleanly in `_dims()` instead of passing literal `"useful="` as a prompt question; clamped `avg_chars >= 1` in `cmd_estimate --items` so empty-text JSON items don't crash; coalesced explicit JSON `"objective": null` to `""` across `cmd_sort`, `cmd_calibrate`, `cmd_eval`, and `cmd_merge`; caught `(ValueError, OSError)` cleanly in `main()`'s `pairsort agreement` path; closed unavailable backends before raising `BackendUnavailable` in `_backend()` (`627` tests passing).
+- **Cycle 140 — Unidentifiable Cross-Component Prior Curvature (`0.25`) & Bridge Relevance Across Active Schedulers, `PairSorter` Enum Normalization & Non-Cascading Insert IDs**:
+  - `schedule.py` & `sorter.py`: replaced arbitrary-offset cross-component Fisher curvature $w_{ij}$ and damped `focus_top_k` weights with the exact unidentifiable prior Fisher curvature (`0.25`) and unit bridge relevance (`1.0`) tracked dynamically via `comp_cur` across `active_pairs()` (dense & shortlist), `_active_pairs_large()`, and `PairSorter._insert_active_pairs()` — guaranteeing $C$ disconnected components bridge in exact $C - 1$ picks regardless of gauge offsets or `focus_top_k`.
+  - `sorter.py`: normalized `.strip().lower()` on `coupling`, `pair_strategy`, `state_mode`, and `norm` in `PairSorter.__init__()`, and reserved incoming new-item IDs (plus guarded empty `SortResult`) in `_prepare_insert()` so colliding `itemN` auto-renumbering never cascades onto non-colliding incoming IDs (`630` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -560,4 +563,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 139).
+Last commit: see `git log -1` (Audit cycle 140).

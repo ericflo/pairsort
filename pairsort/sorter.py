@@ -125,12 +125,15 @@ class PairSorter:
         self.backend = as_judge(backend)
         self.dimensions = as_dimensions(dimensions)
         self.objective = "" if objective is None else str(objective)
+        if not isinstance(coupling, str):
+            raise ValueError(f"unknown coupling method {coupling!r}; valid: {sorted(VALID_COUPLINGS)}")
+        coupling = coupling.strip().lower()
         if coupling not in VALID_COUPLINGS:
             raise ValueError(f"unknown coupling method {coupling!r}; valid: {sorted(VALID_COUPLINGS)}")
         self.coupling = coupling
-        if not isinstance(pair_strategy, str) or pair_strategy.replace("-", "_") not in ("auto",) + S.STRATEGIES:
+        if not isinstance(pair_strategy, str) or pair_strategy.strip().lower().replace("-", "_") not in ("auto",) + S.STRATEGIES:
             raise ValueError(f"unknown pair strategy {pair_strategy!r}")
-        self.pair_strategy = pair_strategy.replace("-", "_")
+        self.pair_strategy = pair_strategy.strip().lower().replace("-", "_")
 
         def _nonbool_int(val, name: str, lo: int) -> int:
             if isinstance(val, bool) or isinstance(val, float):
@@ -171,9 +174,9 @@ class PairSorter:
         if not isinstance(both_orders, bool):
             raise ValueError(f"both_orders must be a bool, got {both_orders!r}")
         self.both_orders = both_orders
-        if state_mode not in ("auto", "pair", "shared"):
+        if not isinstance(state_mode, str) or state_mode.strip().lower() not in ("auto", "pair", "shared"):
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
-        self.state_mode = state_mode
+        self.state_mode = state_mode.strip().lower()
         self.max_shared_chars = _nonbool_int(max_shared_chars, "max_shared_chars", 1)
         if profile is None:
             self.profile = Profile()
@@ -190,9 +193,9 @@ class PairSorter:
                 else None
             )
             norm = prof_norm if prof_norm in B.NORMALIZERS else "z"
-        if norm not in B.NORMALIZERS:
+        if not isinstance(norm, str) or norm.strip().lower() not in B.NORMALIZERS:
             raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
-        self.norm = norm
+        self.norm = norm.strip().lower()
         if not isinstance(fusion, str):
             raise ValueError(f"fusion must be a string, got {fusion!r}")
         tokens = {t.strip().lower() for t in fusion.replace(",", "+").split("+") if t.strip()}
@@ -1151,11 +1154,14 @@ class PairSorter:
             or any(d not in result.matrices for d in self.dims)
         ):
             raise ValueError(f"dimension mismatch: existing result has {result.dims}, sorter has {self.dims}")
+        if not result.items:
+            raise ValueError("cannot insert into an empty SortResult")
         new_its, new_origs, _ = as_items(new_items)
         if not new_its:
             raise ValueError("new_items must not be empty")
         existing_ids = {it.id for it in result.items}
-        # Re-number auto-generated itemN ids if they collide with existing items.
+        reserved_ids = existing_ids | {it.id for it in new_its}
+        # Re-number auto-generated itemN ids if they collide with existing items without clobbering other incoming IDs.
         import re as _re
 
         dedup_new: list[Item] = []
@@ -1163,9 +1169,11 @@ class PairSorter:
         for it in new_its:
             if it.id in existing_ids:
                 if _re.fullmatch(r"item\d+", it.id):
-                    while f"item{next_num}" in existing_ids:
+                    while f"item{next_num}" in reserved_ids:
                         next_num += 1
-                    it = Item(f"item{next_num}", it.text, meta=dict(it.meta))
+                    new_id = f"item{next_num}"
+                    reserved_ids.add(new_id)
+                    it = Item(new_id, it.text, meta=dict(it.meta))
                 else:
                     raise ValueError(f"duplicate item id {it.id!r} already exists in result")
             existing_ids.add(it.id)
@@ -1276,12 +1284,17 @@ class PairSorter:
         chosen = np.zeros(len(cands), dtype=bool)
         for _ in range(min(int(n_pick), len(cands))):
             if comp_cur is not None:
-                eff_var = np.where(comp_cur[ci] == comp_cur[cj], var_cand, var_cand + 1e4)
+                is_cross = comp_cur[ci] != comp_cur[cj]
+                eff_var = np.where(is_cross, var_cand + 1e4, var_cand)
+                eff_w = np.where(is_cross, 0.25, w_edge)
             else:
+                is_cross = None
                 eff_var = var_cand
-            sc = np.log1p(w_edge * eff_var)
+                eff_w = w_edge
+            sc = np.log1p(eff_w * eff_var)
             if r_pair is not None:
-                sc = sc * r_pair
+                eff_r = np.where(is_cross, 1.0, r_pair) if is_cross is not None else r_pair
+                sc = sc * eff_r
             sc = np.where(chosen, -1.0, sc)
             best = int(np.argmax(sc))
             if sc[best] < 0.0:
@@ -1289,10 +1302,11 @@ class PairSorter:
             chosen[best] = True
             a, b = int(ci[best]), int(cj[best])
             out.append((a, b))
+            was_cross = bool(is_cross[best]) if is_cross is not None else False
             if comp_cur is not None and comp_cur[a] != comp_cur[b]:
                 old_cid = int(comp_cur[b])
                 comp_cur[comp_cur == old_cid] = int(comp_cur[a])
-            wb = float(w_edge[best])
+            wb = 0.25 if was_cross else float(w_edge[best])
             if wb > 0.0:
                 if has_cov:
                     v = C[:, a] - C[:, b]
