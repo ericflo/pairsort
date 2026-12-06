@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import warnings
 from statistics import NormalDist
 from typing import Callable
 
@@ -359,9 +360,17 @@ class PairSorter:
     def _fuse(self, per_dim):
         rel = {d.name: float(d.weight) for d in self.dimensions}
         has_custom_rel = len(set(rel.values())) > 1 or any(v != 1.0 for v in rel.values())
+        prof_weights = self.profile.blend_weights or None
+        if prof_weights and not any(d in prof_weights for d in self.dims):
+            warnings.warn(
+                f"Profile blend_weights {sorted(prof_weights)!r} do not match active dimensions {self.dims!r}; "
+                "falling back to dimension weights instead of zeroing out rankings.",
+                stacklevel=3,
+            )
+            prof_weights = None
         blend = B.LinearBlend(
-            weights=self.profile.blend_weights or None,
-            bias=self.profile.blend_bias,
+            weights=prof_weights,
+            bias=self.profile.blend_bias if prof_weights else 0.0,
             relative=rel if has_custom_rel else None,
             norm=self.norm,
         )

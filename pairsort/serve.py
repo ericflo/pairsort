@@ -102,17 +102,17 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         if not isinstance(q, dict):
             errors[key] = "question must be a JSON object"
             continue
-        qtype = q.get("type", "choice")
+        qtype = str(q.get("type") or "choice").lower()
         if qtype == "choice":
             crit = q.get("criteria") or {}
             if isinstance(crit, list):
                 crit = {str(c): None for c in crit}
-            if not crit:
+            if not isinstance(crit, dict) or not crit:
                 errors[key] = "choice question requires non-empty criteria"
                 continue
             choices[key] = Choice(q.get("instructions", ""), crit)
         elif qtype == "noul":
-            crit = q.get("criteria") or {}
+            crit = q.get("criteria") if isinstance(q.get("criteria"), dict) else {}
             choices[key] = Choice(q.get("instructions", ""), {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
         elif qtype == "score":
             levels = q.get("criteria") or []
@@ -157,6 +157,9 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
             "cost": float(u1["cost_usd"] - u0["cost_usd"]),
         },
     }
+    lm = getattr(backend, "mean_label_mass", None)
+    if lm is not None and math.isfinite(float(lm)):
+        out["diagnostics"] = {"label_mass": round(float(lm), 6)}
     if errors:
         out["errors"] = errors
     return out
@@ -191,7 +194,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
         if not isinstance(q, dict):
             errors[key] = "question must be a JSON object"
             continue
-        qtype = str(q.get("type", "choice")).lower()
+        qtype = str(q.get("type") or "choice").lower()
         instr = q.get("instructions", "")
         if qtype == "choice":
             crit = q.get("criteria") if q.get("criteria") is not None else (q.get("choices") or q.get("options") or {})
@@ -297,6 +300,9 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
             "cost": float(u1["cost_usd"] - u0["cost_usd"]),
         },
     }
+    lm = getattr(backend, "mean_label_mass", None)
+    if lm is not None and math.isfinite(float(lm)):
+        out["diagnostics"] = {"label_mass": round(float(lm), 6)}
     if errors:
         out["errors"] = errors
     return out
@@ -412,17 +418,17 @@ def handle_estimate(body: dict) -> dict:
     """Handle ``POST /v1/estimate`` (offline pre-flight pair/token estimator)."""
     from .api import estimate
 
-    if not isinstance(body, dict) or "n_items" not in body:
+    if not isinstance(body, dict) or body.get("n_items") is None:
         raise ValueError("'n_items' is required")
     return estimate(
         int(body["n_items"]),
-        int(body.get("n_dims", 1)),
-        pair_strategy=str(body.get("pair_strategy", "auto")),
+        int(1 if body.get("n_dims") is None else body["n_dims"]),
+        pair_strategy=str("auto" if body.get("pair_strategy") is None else body["pair_strategy"]),
         max_pairs=body.get("max_pairs"),
-        both_orders=bool(body.get("both_orders", True)),
+        both_orders=bool(True if body.get("both_orders") is None else body["both_orders"]),
         model=body.get("model"),
-        avg_item_chars=int(body.get("avg_item_chars", 300)),
-        context_chars=int(body.get("context_chars", 0)),
+        avg_item_chars=int(300 if body.get("avg_item_chars") is None else body["avg_item_chars"]),
+        context_chars=int(0 if body.get("context_chars") is None else body["context_chars"]),
         input_usd_per_1m=body.get("input_usd_per_1m"),
         output_usd_per_1m=body.get("output_usd_per_1m"),
     )
@@ -470,6 +476,7 @@ def serve(
                         "ok": True,
                         "backend": backend.describe(),
                         "endpoints": [
+                            "/v1/models",
                             "/v1/systemone",
                             "/v1/decisions",
                             "/alpha/decisions",
@@ -477,6 +484,20 @@ def serve(
                             "/v1/insert",
                             "/v1/compare",
                             "/v1/estimate",
+                        ],
+                    },
+                )
+            elif path == "/v1/models":
+                self._send(
+                    200,
+                    {
+                        "object": "list",
+                        "data": [
+                            {
+                                "id": backend.describe(),
+                                "object": "model",
+                                "owned_by": "pairsort",
+                            }
                         ],
                     },
                 )

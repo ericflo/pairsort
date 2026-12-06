@@ -47,8 +47,8 @@ to browse the top compact open judges live.
 
 **Serve shim + polyglot HTTP API.** `pairsort serve --judge openrouter --cors` exposes *any* backend as BOTH
 `POST /v1/systemone` (TypeSafe / Jev / vLLM System One wire protocol, plus `/alpha/decisions`) AND `POST /v1/decisions`
-(vLLM / OpenAI / LiteLLM Structured Decisions API, supporting both dict- and list-shaped `questions`), plus high-level
-`POST /v1/sort`, `POST /v1/insert`, `POST /v1/compare`, and `POST /v1/estimate` JSON endpoints for JS/TS, Go, Rust, or
+(vLLM / OpenAI / LiteLLM Structured Decisions API, supporting both dict- and list-shaped `questions`), plus `GET /v1/models`
+(standard OpenAI/vLLM model discovery) and high-level `POST /v1/sort`, `POST /v1/insert`, `POST /v1/compare`, and `POST /v1/estimate` JSON endpoints for JS/TS, Go, Rust, or
 browser clients.
 
 ### Structured Decisions APIs (vLLM, OpenAI, LiteLLM)

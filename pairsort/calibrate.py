@@ -62,13 +62,16 @@ def apply_temperature_multi(p, T: float) -> np.ndarray:
 
 
 def nll(p, y) -> float:
-    p = clip(np.asarray(p, dtype=float), 1e-6)
+    p = np.asarray(p, dtype=float)
     y = np.asarray(y, dtype=float)
     if p.shape != y.shape:
         raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
-    if p.size == 0:
+    valid = np.isfinite(p) & np.isfinite(y)
+    if not np.any(valid):
         return float("nan")
-    return float(-np.mean(y * np.log(p) + (1.0 - y) * np.log(1.0 - p)))
+    pv = clip(p[valid], 1e-6)
+    yv = y[valid]
+    return float(-np.mean(yv * np.log(pv) + (1.0 - yv) * np.log(1.0 - pv)))
 
 
 def brier(p, y) -> float:
@@ -76,9 +79,10 @@ def brier(p, y) -> float:
     y = np.asarray(y, dtype=float)
     if p.shape != y.shape:
         raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
-    if p.size == 0:
+    valid = np.isfinite(p) & np.isfinite(y)
+    if not np.any(valid):
         return float("nan")
-    return float(np.mean((p - y) ** 2))
+    return float(np.mean((p[valid] - y[valid]) ** 2))
 
 
 def brier_skill_score(p, y) -> float:
@@ -87,12 +91,14 @@ def brier_skill_score(p, y) -> float:
     y = np.asarray(y, dtype=float)
     if p.shape != y.shape:
         raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
-    if p.size == 0:
+    valid = np.isfinite(p) & np.isfinite(y)
+    if not np.any(valid):
         return float("nan")
-    ref = float(np.var(y))
+    pv, yv = p[valid], y[valid]
+    ref = float(np.var(yv))
     if ref <= 1e-15:
         return float("nan")
-    return float(1.0 - np.mean((p - y) ** 2) / ref)
+    return float(1.0 - np.mean((pv - yv) ** 2) / ref)
 
 
 def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -> float:
@@ -295,6 +301,19 @@ class Profile:
             raise ValueError("profile 'temperatures' must be a JSON object")
         for dim, val in list(prof.temperatures.items()):
             prof.temperatures[dim] = _check_temperature(val)
+        if not isinstance(prof.blend_weights, dict):
+            raise ValueError("profile 'blend_weights' must be a JSON object")
+        for dim, val in list(prof.blend_weights.items()):
+            w = float(val)
+            if not math.isfinite(w):
+                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
+            prof.blend_weights[dim] = w
+        bias = float(prof.blend_bias)
+        if not math.isfinite(bias):
+            raise ValueError(f"profile 'blend_bias' must be finite, got {prof.blend_bias!r}")
+        prof.blend_bias = bias
+        if not isinstance(prof.meta, dict):
+            raise ValueError("profile 'meta' must be a JSON object")
         return prof
 
 
@@ -322,10 +341,12 @@ def calibrate_profile(
     from .couple import couple
     from .pairwise import PairwiseMatrix
 
+    if int(cv_folds) < 1:
+        raise ValueError(f"cv_folds must be >= 1, got {cv_folds!r}")
     K = len(result.items)
     idx_map = {it.id: n for n, it in enumerate(result.items)}
     rng = np.random.default_rng(seed)
-    n_folds = max(2, min(int(cv_folds), K)) if K >= 4 else 1
+    n_folds = 1 if (int(cv_folds) == 1 or K < 4) else min(int(cv_folds), K)
     fold_of = np.zeros(K, dtype=int)
     if n_folds > 1:
         perm = rng.permutation(K)

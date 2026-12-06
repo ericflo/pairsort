@@ -62,9 +62,9 @@ def load_items(path) -> tuple[list[Item], dict]:
         delim = "\t" if suffix == ".tsv" else ","
         with p.open(newline="", encoding="utf-8-sig") as f:
             rows = [
-                r
+                {k: v for k, v in r.items() if k is not None}
                 for r in csv.DictReader(f, delimiter=delim)
-                if any(v is not None and str(v).strip() != "" for v in r.values())
+                if any(v is not None and str(v).strip() != "" for k, v in r.items() if k is not None)
             ]
     elif suffix == ".json":
         data = json.loads(p.read_text(encoding="utf-8-sig"))
@@ -97,18 +97,44 @@ def load_items(path) -> tuple[list[Item], dict]:
     return items, extra
 
 
+def _try_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, str) and not val.strip():
+        return None
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return None
+    import math
+
+    return fv if math.isfinite(fv) else None
+
+
 def labels_of(items: list[Item], key: str) -> Any:
-    """Ground-truth label vector for ``key`` (e.g. a dimension or "overall")."""
+    """Ground-truth label vector for ``key`` (e.g. a dimension or "overall").
+
+    Reads from ``item.meta["labels"][key]`` first; falls back to top-level numeric
+    columns in ``item.meta[key]`` (so CSV/TSV files with ``id,text,overall`` work
+    out of the box). Non-numeric or blank values become ``NaN``.
+    """
     import numpy as np
 
     out = []
     for it in items:
         raw_lab = it.meta.get("labels")
         lab = raw_lab if isinstance(raw_lab, dict) else {}
-        if key == "overall" and "overall" not in lab:
-            vals = [float(v) for v in lab.values() if v is not None]
-            out.append(float(np.mean(vals)) if vals else float("nan"))
+        if key in lab:
+            fv = _try_float(lab[key])
+            out.append(float("nan") if fv is None else fv)
+        elif key == "overall":
+            vals = [v for v in (_try_float(x) for x in lab.values()) if v is not None]
+            if vals:
+                out.append(float(np.mean(vals)))
+            else:
+                fv = _try_float(it.meta.get("overall"))
+                out.append(float("nan") if fv is None else fv)
         else:
-            val = lab.get(key, float("nan"))
-            out.append(float("nan") if val is None else float(val))
+            fv = _try_float(it.meta.get(key))
+            out.append(float("nan") if fv is None else fv)
     return np.array(out, dtype=float)
