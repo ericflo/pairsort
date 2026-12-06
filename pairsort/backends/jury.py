@@ -160,12 +160,26 @@ class JuryJudge(JudgeBackend):
         return out
 
     def close(self) -> None:
+        first_err: Exception | None = None
         for j in self.judges:
-            j.close()
+            try:
+                j.close()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     async def aclose(self) -> None:
+        first_err: Exception | None = None
         for j in self.judges:
-            await j.aclose()
+            try:
+                await j.aclose()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     def _pool_answers(
         self,
@@ -290,7 +304,9 @@ class JuryJudge(JudgeBackend):
         for item in results:
             if isinstance(item, BudgetExceededError):
                 raise item
-            if isinstance(item, BaseException):
+            if isinstance(item, BaseException) and not isinstance(item, Exception):
+                raise item
+            if isinstance(item, Exception):
                 errors.append(item)
             else:
                 successes.append(item)

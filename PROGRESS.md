@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 328 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 333 passing (`pytest`, offline, ~6.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -286,6 +286,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py` & `result.py`: validated `n_items >= 0`, `n_dims >= 1`, `max_pairs >= 0`, non-negative char counts, and valid `pair_strategy` in `estimate()` (preventing negative token/cost estimates); rejected `top_k < 1` in `SortResult.compare_with()`.
   - `cli.py`: blocked `--max-cost nan` in `_validate_run_args()`, added fail-fast validation to `cmd_eval` (`--k >= 2`, non-empty `--data`), `cmd_explain`/`cmd_diff` (`--top-k >= 1`), `cmd_merge` (finite `--weight > 0`), `cmd_serve` (`0 <= --port <= 65535`), and `cmd_backends --leaderboard` (`--limit >= 1`, finite `--max-params > 0`), and switched `--audit` and `cmd_eval --out` to atomic writes.
   - `agreement.py`: skipped directories in `ballots_from_files()`, added `JSONDecoder.raw_decode` prose fallback in `parse_ballot()`, filtered `None`/non-finite judge `log_strength` entries in `agreement_report()`, and switched `--out` to atomic writes (`328` tests passing).
+- **Cycle 51 — `BudgetedJudge` Cache-Only Replay, Corrupt Disk-Cache Recovery, OpenRouter `/v1` URL, Jury Cancellation & Resilient Close, MCP Validation**:
+  - `backends/base.py`: delegated `BudgetedJudge._cache_get()` to the inner cache holder (resolving `FallbackJudge`/`VLLMJudge` delegates) so cache-only `max_requests=0` / `max_cost_usd=0.0` succeeds on warm backends without inflating `questions`; validated disk/memory cached distributions against `q.options` so corrupted entries auto-miss and heal.
+  - `backends/openrouter.py`, `backends/jury.py` & `backends/jev.py`: stripped trailing `/v1` from `OPENROUTER_BASE_URL` in `OpenRouterJevJudge` (preventing `/api/v1/alpha/decisions` 404s); propagated non-`Exception` `BaseException`s (`asyncio.CancelledError`) immediately in `JuryJudge._aanswer()`; closed all child backends resiliently in `JuryJudge`, `FallbackJudge`, and `VLLMJudge`.
+  - `mcp.py`: rejected non-object `arguments` in `tools/call` with JSON-RPC `-32602` (`333` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -293,4 +297,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 50).
+Last commit: see `git log -1` (Audit cycle 51).

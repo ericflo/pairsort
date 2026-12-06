@@ -113,8 +113,11 @@ class OpenRouterJevJudge(JevWireJudge):
         surface = surface or os.environ.get("PAIRSORT_JEV_SURFACE", "decisions")
         if surface not in self.SURFACES:
             raise ValueError(f"unknown Jev surface {surface!r}; use {sorted(self.SURFACES)}")
+        raw_base = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").rstrip("/")
+        if raw_base.endswith("/v1"):
+            raw_base = raw_base[:-3]
         super().__init__(
-            base_url=os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api"),
+            base_url=raw_base,
             model=model or os.environ.get("PAIRSORT_MODEL") or JEV_MODEL,
             api_key=api_key or os.environ.get("OPENROUTER_API_KEY"),
             path=self.SURFACES[surface],
@@ -226,12 +229,26 @@ class FallbackJudge(JudgeBackend):
         return self.active.available()
 
     def close(self) -> None:
-        self.primary.close()
-        self.fallback.close()
+        first_err: Exception | None = None
+        for child in (self.primary, self.fallback):
+            try:
+                child.close()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     async def aclose(self) -> None:
-        await self.primary.aclose()
-        await self.fallback.aclose()
+        first_err: Exception | None = None
+        for child in (self.primary, self.fallback):
+            try:
+                await child.aclose()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     def _maybe_unpack(self, target: JudgeBackend, state, questions: dict[str, Choice]):
         if target is self.fallback and not self.fallback.prefers_shared_state:

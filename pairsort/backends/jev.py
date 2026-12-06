@@ -627,12 +627,26 @@ class VLLMJudge(JudgeBackend):
         return True
 
     def close(self) -> None:
+        first_err: Exception | None = None
         for d in self._delegates.values():
-            d.close()
+            try:
+                d.close()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     async def aclose(self) -> None:
+        first_err: Exception | None = None
         for d in self._delegates.values():
-            await d.aclose()
+            try:
+                await d.aclose()
+            except Exception as exc:  # noqa: BLE001
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
     def _sync_usage(self, proto: str) -> None:
         with self._sync_lock:

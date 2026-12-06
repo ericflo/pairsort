@@ -283,7 +283,7 @@ class JudgeBackend(ABC):
         for k, q in questions.items():
             ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
-            hit = self._cache_get(ck)
+            hit = self._cache_get(ck, expected_options=q.options)
             if hit is not None:
                 out[k] = dict(hit)
                 self.usage.add(cache_hits=1)
@@ -377,7 +377,7 @@ class JudgeBackend(ABC):
         for k, q in questions.items():
             ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
-            hit = self._cache_get(ck)
+            hit = self._cache_get(ck, expected_options=q.options)
             if hit is not None:
                 out[k] = dict(hit)
                 self.usage.add(cache_hits=1)
@@ -479,12 +479,12 @@ class JudgeBackend(ABC):
             if len(self._mem_cache) > _MEM_CACHE_MAX:
                 self._mem_cache.popitem(last=False)
 
-    def _cache_get(self, key: str) -> dict[str, float] | None:
+    def _cache_get(self, key: str, expected_options: dict | None = None) -> dict[str, float] | None:
         if self._cache_dir is None:
             return None
         hit = self._mem_get(key)
         if hit is not None:
-            return hit
+            return _valid_cached_dist(hit, expected_options)
         p = self._cache_path(key)
         if p is None or not p.exists():
             return None
@@ -492,9 +492,10 @@ class JudgeBackend(ABC):
             data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        if isinstance(data, dict):
-            self._mem_put(key, data)
-            return data
+        valid = _valid_cached_dist(data, expected_options)
+        if valid is not None:
+            self._mem_put(key, valid)
+            return valid
         return None
 
     def _cache_put(self, key: str, dist: dict[str, float]) -> None:
@@ -527,6 +528,36 @@ class JudgeBackend(ABC):
                         tmp.unlink()
                 except OSError:
                     pass
+
+
+def _valid_cached_dist(data: Any, expected_options: dict | None) -> dict[str, float] | None:
+    """Validate a cached probability mapping (optionally requiring all ``expected_options`` keys)."""
+    if not isinstance(data, dict) or not data:
+        return None
+    keys = list(expected_options) if expected_options is not None else list(data.keys())
+    if not keys:
+        return None
+    out: dict[str, float] = {}
+    total = 0.0
+    for k in keys:
+        if k not in data:
+            return None
+        raw = data[k]
+        if isinstance(raw, bool):
+            return None
+        try:
+            fv = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fv) or fv < 0.0:
+            return None
+        out[k] = fv
+        total += fv
+    if total <= 0.0:
+        return None
+    if abs(total - 1.0) > 1e-6:
+        out = {k: v / total for k, v in out.items()}
+    return out
 
 
 def _normalize(dist: dict, options: dict, floor: float = 1e-6) -> dict[str, float]:
@@ -584,6 +615,28 @@ class BudgetedJudge(JudgeBackend):
 
     def available(self) -> bool:
         return self._inner.available()
+
+    def _cache_holder(self) -> JudgeBackend:
+        cur: JudgeBackend = self._inner
+        seen: set[int] = set()
+        while id(cur) not in seen:
+            seen.add(id(cur))
+            if getattr(cur, "_cache_dir", None) is not None:
+                return cur
+            for attr in ("_inner", "active", "_active_delegate"):
+                nxt = getattr(cur, attr, None)
+                if isinstance(nxt, JudgeBackend):
+                    cur = nxt
+                    break
+            else:
+                break
+        return cur
+
+    def _cache_get(self, key: str, expected_options: dict | None = None) -> dict[str, float] | None:
+        return self._cache_holder()._cache_get(key, expected_options=expected_options)
+
+    def _cache_put(self, key: str, dist: dict[str, float]) -> None:
+        pass  # inner backend manages cache persistence and respects _SKIP_CACHE_CUR
 
     def _sync_usage(self) -> None:
         with self._sync_lock:

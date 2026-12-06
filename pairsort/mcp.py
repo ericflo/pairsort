@@ -77,9 +77,15 @@ def handle_rpc_message(
         return ok({"tools": tool_schemas()})
     if method == "tools/call":
         name = params.get("name")
-        arguments = params.get("arguments") or {}
-        if not isinstance(name, str):
-            return err(-32602, "tools/call requires string 'name'")
+        raw_args = params.get("arguments")
+        if not isinstance(name, str) or not name:
+            return err(-32602, "tools/call requires non-empty string 'name'")
+        if raw_args is None:
+            arguments: dict[str, Any] = {}
+        elif isinstance(raw_args, dict):
+            arguments = raw_args
+        else:
+            return err(-32602, f"tools/call 'arguments' must be an object, got {type(raw_args).__name__}")
         try:
             result = _sanitize_json(
                 dispatch_tool(
