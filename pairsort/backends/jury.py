@@ -20,7 +20,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .base import _SKIP_CACHE_CUR, BudgetExceededError, Choice, JudgeBackend
+from .base import BudgetExceededError, Choice, JudgeBackend, _mark_skip_cache
 
 
 def _entropy(p: np.ndarray) -> float:
@@ -365,7 +365,7 @@ class JuryJudge(JudgeBackend):
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
         if len(successes) < len(self.judges):
-            _SKIP_CACHE_CUR.set(True)  # avoid caching degraded partial-jury answers under full-jury key
+            _mark_skip_cache()  # avoid caching degraded partial-jury answers under full-jury key
         successes.sort(key=lambda pair: pair[0])
         return self._pool_answers(questions, successes)
 
@@ -408,6 +408,6 @@ class JuryJudge(JudgeBackend):
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
         if len(successes) < len(self.judges):
-            _SKIP_CACHE_CUR.set(True)
+            _mark_skip_cache()
         successes.sort(key=lambda pair: pair[0])
         return self._pool_answers(questions, successes)

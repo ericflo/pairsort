@@ -29,7 +29,7 @@ import threading
 import httpx
 
 from ._http import _HTTPJudgeBase, _is_local_http_url, _is_quota_exhausted, _validate_http_url
-from .base import _SKIP_CACHE_CUR, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
+from .base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, _mark_skip_cache, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
 
@@ -329,7 +329,7 @@ class JevWireJudge(_HTTPJudgeBase):
                         self._record_label_mass(q_lm)
             dist_k, parsed_ok = parse_answer_checked(ans_entry, q.options)
             if not parsed_ok:
-                _SKIP_CACHE_CUR.set(True)
+                _mark_skip_cache(k)
             out[k] = dist_k
         return out
 

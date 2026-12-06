@@ -176,6 +176,12 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             stripped = stripped[3:].lstrip()
             if not stripped:
                 continue
+            if line.startswith(b"\xef\xbb\xbf"):
+                line = line[3:]
+            else:
+                idx = line.find(b"\xef\xbb\xbf")
+                if idx != -1:
+                    line = line[idx + 3 :]
         if stripped.startswith((b"{", b"[")):
             return json.loads(stripped.decode("utf-8")), "line"
         if b":" not in line:

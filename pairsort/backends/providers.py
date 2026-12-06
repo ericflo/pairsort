@@ -17,7 +17,7 @@ from dataclasses import dataclass
 import httpx
 
 from ._http import _HTTPJudgeBase, _is_quota_exhausted, _validate_http_url
-from .base import _SKIP_CACHE_CUR, LETTERS, BackendUnavailable, Choice, parse_retry_after
+from .base import LETTERS, BackendUnavailable, Choice, _mark_skip_cache, parse_retry_after
 
 PROMPT_VERSION = "pairsort-choice-v2"
 
@@ -874,30 +874,30 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             return "\n".join(parts).strip()
         return str(raw).strip()
 
-    def _via_verbal(self, prompt: str, letters: str) -> dict[str, float]:
+    def _via_verbal(self, prompt: str, letters: str, *, key: str | None = None) -> dict[str, float]:
         data = self._post(self._verbal_body(prompt, len(letters)))
         dist, parsed_ok = _parse_verbal_response_checked(self._extract_chat_text(data), letters)
         if not parsed_ok:
-            _SKIP_CACHE_CUR.set(True)
+            _mark_skip_cache(key)
         return dist
 
-    async def _avia_verbal(self, prompt: str, letters: str) -> dict[str, float]:
+    async def _avia_verbal(self, prompt: str, letters: str, *, key: str | None = None) -> dict[str, float]:
         data = await self._apost(self._verbal_body(prompt, len(letters)))
         dist, parsed_ok = _parse_verbal_response_checked(self._extract_chat_text(data), letters)
         if not parsed_ok:
-            _SKIP_CACHE_CUR.set(True)
+            _mark_skip_cache(key)
         return dist
 
     def _answer(self, state, questions):
-        return {k: self._answer_one(state, q) for k, q in questions.items()}
+        return {k: self._answer_one(state, q, key=k) for k, q in questions.items()}
 
     async def _aanswer(self, state, questions):
         out = {}
         for k, q in questions.items():
-            out[k] = await self._aanswer_one(state, q)
+            out[k] = await self._aanswer_one(state, q, key=k)
         return out
 
-    def _answer_one(self, state, q: Choice) -> dict[str, float]:
+    def _answer_one(self, state, q: Choice, *, key: str | None = None) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
         probed = False
@@ -921,10 +921,10 @@ class OpenAICompatJudge(_HTTPJudgeBase):
                 with self._probe_lock:
                     self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        dist = self._via_verbal(v_prompt, letters)
+        dist = self._via_verbal(v_prompt, letters, key=key)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
-    async def _aanswer_one(self, state, q: Choice) -> dict[str, float]:
+    async def _aanswer_one(self, state, q: Choice, *, key: str | None = None) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
         probed = False
@@ -947,7 +947,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             if supported is False:
                 self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        dist = await self._avia_verbal(v_prompt, letters)
+        dist = await self._avia_verbal(v_prompt, letters, key=key)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
 
@@ -1148,7 +1148,9 @@ class AnthropicJudge(_HTTPJudgeBase):
         }
         return body, keys, letters
 
-    def _record_and_parse(self, data: dict, keys: list[str], letters: str) -> dict[str, float]:
+    def _record_and_parse(
+        self, data: dict, keys: list[str], letters: str, *, key: str | None = None
+    ) -> dict[str, float]:
         self.usage.add(requests=1)
         raw_u = data.get("usage")
         u = raw_u if isinstance(raw_u, dict) else {}
@@ -1208,7 +1210,7 @@ class AnthropicJudge(_HTTPJudgeBase):
         if dist is None:
             dist, parsed_ok = _parse_verbal_response_checked("\n".join(text_parts), letters)
             if not parsed_ok:
-                _SKIP_CACHE_CUR.set(True)
+                _mark_skip_cache(key)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
@@ -1261,14 +1263,14 @@ class AnthropicJudge(_HTTPJudgeBase):
         out = {}
         for k, q in questions.items():
             body, keys, letters = self._build_body(state, q)
-            out[k] = self._record_and_parse(self._post(body), keys, letters)
+            out[k] = self._record_and_parse(self._post(body), keys, letters, key=k)
         return out
 
     async def _aanswer(self, state, questions):
         out = {}
         for k, q in questions.items():
             body, keys, letters = self._build_body(state, q)
-            out[k] = self._record_and_parse(await self._apost(body), keys, letters)
+            out[k] = self._record_and_parse(await self._apost(body), keys, letters, key=k)
         return out
 
 
@@ -1632,7 +1634,7 @@ class GeminiJudge(_HTTPJudgeBase):
         dist, _ = await self._try_lp_async_checked(prompt, letters)
         return dist
 
-    def _answer_one(self, state, q: Choice) -> dict[str, float]:
+    def _answer_one(self, state, q: Choice, *, key: str | None = None) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
         probed = False
@@ -1659,10 +1661,10 @@ class GeminiJudge(_HTTPJudgeBase):
         data = self._post(self._verbal_body(v_prompt, len(letters), letters=letters))
         dist, parsed_ok = _parse_verbal_response_checked(self._extract_text(data), letters)
         if not parsed_ok:
-            _SKIP_CACHE_CUR.set(True)
+            _mark_skip_cache(key)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
-    async def _aanswer_one(self, state, q: Choice) -> dict[str, float]:
+    async def _aanswer_one(self, state, q: Choice, *, key: str | None = None) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
         letters = LETTERS[: len(keys)]
         probed = False
@@ -1688,14 +1690,14 @@ class GeminiJudge(_HTTPJudgeBase):
         data = await self._apost(self._verbal_body(v_prompt, len(letters), letters=letters))
         dist, parsed_ok = _parse_verbal_response_checked(self._extract_text(data), letters)
         if not parsed_ok:
-            _SKIP_CACHE_CUR.set(True)
+            _mark_skip_cache(key)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _answer(self, state, questions):
-        return {k: self._answer_one(state, q) for k, q in questions.items()}
+        return {k: self._answer_one(state, q, key=k) for k, q in questions.items()}
 
     async def _aanswer(self, state, questions):
         out = {}
         for k, q in questions.items():
-            out[k] = await self._aanswer_one(state, q)
+            out[k] = await self._aanswer_one(state, q, key=k)
         return out

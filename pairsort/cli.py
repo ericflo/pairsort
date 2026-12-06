@@ -763,7 +763,6 @@ def cmd_backends(args) -> int:
         except ValueError as exc:
             return "invalid", str(exc)
 
-    print(f"{'backend':<34}{'status':<14}notes")
     status = "no key"
     err = None
     or_avail = False
@@ -778,24 +777,69 @@ def cmd_backends(args) -> int:
     except ValueError as exc:
         status = "invalid"
         err = str(exc)
+    llm_ready = or_avail or bool((os.environ.get("OPENROUTER_API_KEY") or "").strip())
+    fst_st, fst_err = _status(FastinoJudge)
+    cf_st, cf_err = _status(CloudflareClefJudge)
+    ts_st, ts_err = _status(TypeSafeJevJudge)
+    oad_st, oad_err = _status(OpenAIDecisionsJudge)
+    ant_st, ant_err = _status(AnthropicJudge)
+    gem_st, gem_err = _status(GeminiJudge)
+
+    if getattr(args, "json", False):
+        from .api import resolve_default_judge
+        from .result import _sanitize_json
+
+        def _entry(st: str, *, error: str | None = None, local: bool = False, default_model: str | None = None, kind: str | None = None) -> dict:
+            d: dict = {"status": st, "ready": st in ("ready", "local"), "local": local}
+            if kind is not None:
+                d["kind"] = kind
+            if default_model is not None:
+                d["default_model"] = default_model
+            if error:
+                d["error"] = error
+            return d
+
+        providers_map: dict[str, dict] = {
+            "openrouter": _entry(status, error=err, default_model=DEFAULT_MODEL, kind="jev"),
+            "llm": _entry("ready" if llm_ready else "no key", default_model=FALLBACK_LLM, kind="llm"),
+            "fastino": _entry(fst_st, error=fst_err, kind="jev-glide"),
+            "cloudflare": _entry(cf_st, error=cf_err, default_model=CloudflareClefJudge.DEFAULT_MODEL, kind="jev-clef"),
+            "typesafe": _entry(ts_st, error=ts_err, kind="jev"),
+            "openai-decisions": _entry(oad_st, error=oad_err, default_model=OpenAIDecisionsJudge.DEFAULT_MODEL, kind="decisions"),
+            "anthropic": _entry(ant_st, error=ant_err, default_model=AnthropicJudge.DEFAULT_MODEL),
+            "gemini": _entry(gem_st, error=gem_err, default_model=GeminiJudge.DEFAULT_MODEL),
+        }
+        for key, p in PROVIDER_PRESETS.items():
+            st = "local" if p.is_local else ("ready" if (p.env_key and (os.environ.get(p.env_key) or "").strip()) else "no key")
+            providers_map[key] = _entry(st, local=p.is_local, default_model=p.default_model)
+        default_spec, default_src = resolve_default_judge()
+        payload = {
+            "default_judge": default_spec,
+            "default_judge_source": default_src,
+            "ready": [k for k, v in providers_map.items() if v["ready"]],
+            "providers": providers_map,
+            "open_models": [
+                {"key": s.key, "repo": s.repo, "size": s.size, "kind": s.kind, "how": s.how, "notes": s.notes}
+                for s in REGISTRY
+            ],
+        }
+        print(json.dumps(_sanitize_json(payload), indent=2, allow_nan=False))
+        return 0
+
+    print(f"{'backend':<34}{'status':<14}notes")
     print(f"{'openrouter (default)':<34}{status:<14}Jev {DEFAULT_MODEL} via OpenRouter /api/alpha/decisions (or /api/v1/systemone)")
     if err:
         print(f"{'':<48}-> {err[:160]}")
-    llm_ready = or_avail or bool((os.environ.get("OPENROUTER_API_KEY") or "").strip())
     print(f"{'llm[:MODEL]':<34}{('ready' if llm_ready else 'no key'):<14}FALLBACK generic LLM judge, default {FALLBACK_LLM} (logprobs)")
-    fst_st, fst_err = _status(FastinoJudge)
     print(f"{'fastino[:MODEL]':<34}{fst_st:<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
     if fst_err:
         print(f"{'':<48}-> {fst_err[:160]}")
-    cf_st, cf_err = _status(CloudflareClefJudge)
     print(f"{'cloudflare[:MODEL]':<34}{cf_st:<14}Cloudflare Workers AI Clef ({CloudflareClefJudge.DEFAULT_MODEL}, clef, clef-flash; CLOUDFLARE_ACCOUNT_ID+API_TOKEN)")
     if cf_err:
         print(f"{'':<48}-> {cf_err[:160]}")
-    ts_st, ts_err = _status(TypeSafeJevJudge)
     print(f"{'typesafe[:MODEL]':<34}{ts_st:<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
     if ts_err:
         print(f"{'':<48}-> {ts_err[:160]}")
-    oad_st, oad_err = _status(OpenAIDecisionsJudge)
     print(f"{'openai-decisions[:MODEL]':<34}{oad_st:<14}OpenAI Decisions API {OpenAIDecisionsJudge.DEFAULT_MODEL} via /v1/decisions (OPENAI_API_KEY)")
     if oad_err:
         print(f"{'':<48}-> {oad_err[:160]}")
@@ -803,11 +847,9 @@ def cmd_backends(args) -> int:
     print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: vLLM, REAX, karpo, decider, Meteor, pairsort serve")
     print()
     print(f"{'direct provider':<34}{'status':<14}default model & notes")
-    ant_st, ant_err = _status(AnthropicJudge)
     print(f"{'anthropic[:MODEL]':<34}{ant_st:<14}{AnthropicJudge.DEFAULT_MODEL} (ephemeral prompt cache + tool output)")
     if ant_err:
         print(f"{'':<48}-> {ant_err[:160]}")
-    gem_st, gem_err = _status(GeminiJudge)
     print(f"{'gemini[:MODEL]':<34}{gem_st:<14}{GeminiJudge.DEFAULT_MODEL} (native responseLogprobs + JSON fallback)")
     if gem_err:
         print(f"{'':<48}-> {gem_err[:160]}")
@@ -917,7 +959,16 @@ def cmd_cache(args) -> int:
     raw_dir = args.cache_dir if args.cache_dir is not None else default_cache_dir()
     if raw_dir is None:
         if args.action == "clear":
-            print("disk cache is disabled (PAIRSORT_CACHE is empty)")
+            if args.json:
+                print(
+                    json.dumps(
+                        {"cache_dir": None, "disabled": True, "existed": False, "cleared": 0, "preserved_non_cache": False},
+                        indent=2,
+                        allow_nan=False,
+                    )
+                )
+            else:
+                print("disk cache is disabled (PAIRSORT_CACHE is empty)")
             return 0
         info = {"cache_dir": None, "exists": False, "entries": 0, "bytes": 0}
         if args.json:
@@ -928,7 +979,16 @@ def cmd_cache(args) -> int:
     root = Path(raw_dir)
     if args.action == "clear":
         if not root.exists():
-            print(f"cache directory {root} does not exist")
+            if args.json:
+                print(
+                    json.dumps(
+                        {"cache_dir": str(root), "disabled": False, "existed": False, "cleared": 0, "preserved_non_cache": False},
+                        indent=2,
+                        allow_nan=False,
+                    )
+                )
+            else:
+                print(f"cache directory {root} does not exist")
             return 0
         if not root.is_dir():
             raise SystemExit(f"error: cache path {root} is not a directory")
@@ -969,8 +1029,27 @@ def cmd_cache(args) -> int:
                 pass
         else:
             preserved = True
-        suffix = " (preserved non-cache files)" if preserved else ""
-        print(f"cleared {count} cached judgment(s) from {root}{suffix}")
+        if args.json:
+            from .result import _sanitize_json
+
+            print(
+                json.dumps(
+                    _sanitize_json(
+                        {
+                            "cache_dir": str(root),
+                            "disabled": False,
+                            "existed": True,
+                            "cleared": count,
+                            "preserved_non_cache": preserved,
+                        }
+                    ),
+                    indent=2,
+                    allow_nan=False,
+                )
+            )
+        else:
+            suffix = " (preserved non-cache files)" if preserved else ""
+            print(f"cleared {count} cached judgment(s) from {root}{suffix}")
         return 0
     if not root.exists():
         info = {"cache_dir": str(root), "exists": False, "entries": 0, "bytes": 0}
@@ -1025,7 +1104,9 @@ def cmd_diff(args) -> int:
     pb = _check_input_file(args.result_b, "result file")
     ra, rb = SortResult.load(pa), SortResult.load(pb)
     if args.json:
-        print(json.dumps(ra.compare_with(rb, top_k=args.top_k), indent=2, allow_nan=False))
+        from .result import _sanitize_json
+
+        print(json.dumps(_sanitize_json(ra.compare_with(rb, top_k=args.top_k)), indent=2, allow_nan=False))
     else:
         print(ra.compare_text(rb, top_k=args.top_k))
     return 0
@@ -1291,7 +1372,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--leaderboard", action="store_true", help="fetch live top models from the Jev Decision Index on Hugging Face")
     b.add_argument("--limit", type=int, default=20, help="number of leaderboard models to show")
     b.add_argument("--max-params", type=float, default=None, metavar="B", help="filter leaderboard to models <= B billion params")
-    b.add_argument("--json", action="store_true", help="machine-readable JSON output for --leaderboard")
+    b.add_argument("--json", action="store_true", help="machine-readable JSON output")
     b.set_defaults(fn=cmd_backends)
 
     est_p = sub.add_parser("estimate", help="estimate pairs, judgments, and token usage before making API calls", formatter_class=_Fmt)

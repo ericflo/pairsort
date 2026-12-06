@@ -332,14 +332,20 @@ def _effective_max_cost(arg_val: Any, default_cap: float | None) -> float | None
     if default_cap is not None:
         if isinstance(default_cap, bool):
             raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}")
-        dc = float(default_cap)
+        try:
+            dc = float(default_cap)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}") from exc
         if not math.isfinite(dc) or dc < 0.0:
             raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}")
         cap = dc
     if arg_val is not None:
         if isinstance(arg_val, bool):
             raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}")
-        ac = float(arg_val)
+        try:
+            ac = float(arg_val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}") from exc
         if not math.isfinite(ac) or ac < 0.0:
             raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}")
         cap = ac if cap is None else min(ac, cap)
@@ -352,14 +358,20 @@ def _effective_max_requests(arg_val: Any, default_cap: int | None) -> int | None
     if default_cap is not None:
         if isinstance(default_cap, (bool, float)):
             raise ValueError(f"default_max_requests must be an integer >= 0, got {default_cap!r}")
-        dc = int(default_cap)
+        try:
+            dc = int(default_cap)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"default_max_requests must be an integer >= 0, got {default_cap!r}") from exc
         if dc < 0:
             raise ValueError(f"default_max_requests must be an integer >= 0, got {default_cap!r}")
         cap = dc
     if arg_val is not None:
         if isinstance(arg_val, (bool, float)):
             raise ValueError(f"max_requests must be an integer >= 0, got {arg_val!r}")
-        ac = int(arg_val)
+        try:
+            ac = int(arg_val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_requests must be an integer >= 0, got {arg_val!r}") from exc
         if ac < 0:
             raise ValueError(f"max_requests must be an integer >= 0, got {arg_val!r}")
         cap = ac if cap is None else min(ac, cap)
@@ -367,9 +379,12 @@ def _effective_max_requests(arg_val: Any, default_cap: int | None) -> int | None
 
 
 def _reject_bool_int(val: Any, name: str) -> int:
-    if isinstance(val, (bool, float)):
+    if val is None or isinstance(val, (bool, float)):
         raise ValueError(f"{name} must be an integer, got {val!r}")
-    return int(val)
+    try:
+        return int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer, got {val!r}") from exc
 
 
 def _opt(args: dict[str, Any], key: str, default: Any) -> Any:

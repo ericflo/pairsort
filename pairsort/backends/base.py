@@ -47,6 +47,54 @@ _BUDGET_SLOT_CUR: contextvars.ContextVar[tuple["Usage", list[int]] | None] = con
 )
 
 
+class _SkipCacheBox:
+    """Thread-safe per-call skip-cache tracker surviving ``asyncio.to_thread`` and child pools."""
+
+    __slots__ = ("_lock", "skip_all", "keys")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.skip_all: bool = False
+        self.keys: set[str] = set()
+
+    def mark(self, key: str | None = None) -> None:
+        with self._lock:
+            if key is None:
+                self.skip_all = True
+            else:
+                self.keys.add(key)
+
+    def should_skip(self, key: str) -> bool:
+        with self._lock:
+            return self.skip_all or key in self.keys
+
+    def merge_into(self, parent: "_SkipCacheBox | None") -> None:
+        if parent is None:
+            return
+        with self._lock:
+            sa = self.skip_all
+            ks = set(self.keys)
+        if sa:
+            parent.mark(None)
+        elif ks:
+            for k in ks:
+                parent.mark(k)
+
+
+_SKIP_CACHE_BOX_CUR: contextvars.ContextVar[_SkipCacheBox | None] = contextvars.ContextVar(
+    "_pairsort_skip_cache_box", default=None
+)
+
+
+def _mark_skip_cache(key: str | None = None) -> None:
+    """Prevent caching question ``key`` (or the entire chunk when ``key is None``)."""
+    box = _SKIP_CACHE_BOX_CUR.get()
+    if box is not None:
+        box.mark(key)
+    elif key is None:
+        _SKIP_CACHE_CUR.set(True)
+
+
 def _map_fail_fast(workers: int, fn: Any, items: list[Any]) -> list[Any]:
     """Run ``fn`` across ``items`` on a thread pool, cancelling queued work immediately on the first exception."""
     abort = threading.Event()
@@ -59,7 +107,7 @@ def _map_fail_fast(workers: int, fn: Any, items: list[Any]) -> list[Any]:
     ex = ThreadPoolExecutor(max_workers=workers)
     futs: list[Future[tuple[int, Any]]] = []
     try:
-        futs = [ex.submit(_wrapped, idx, item) for idx, item in enumerate(items)]
+        futs = [ex.submit(contextvars.copy_context().run, _wrapped, idx, item) for idx, item in enumerate(items)]
         out: list[Any] = [None] * len(items)
         for fut in as_completed(futs):
             idx, val = fut.result()
@@ -398,7 +446,13 @@ class JudgeBackend(ABC):
 
     async def _aanswer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         """Async version of :meth:`_answer`. Defaults to running ``_answer`` in a worker thread."""
-        return await asyncio.to_thread(self._answer, state, questions)
+        def _run_in_thread() -> dict[str, dict[str, float]]:
+            res = self._answer(state, questions)
+            if _SKIP_CACHE_CUR.get():
+                _mark_skip_cache()
+            return res
+
+        return await asyncio.to_thread(_run_in_thread)
 
     # ---- public API ------------------------------------------------------
     def system_one(
@@ -436,29 +490,35 @@ class JudgeBackend(ABC):
             chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
 
             def _cache_chunk(
-                chunk: dict[str, Choice], res: dict[str, dict[str, float]], *, persist: bool = True
+                chunk: dict[str, Choice], res: dict[str, dict[str, float]], *, skip_box: _SkipCacheBox
             ) -> dict[str, dict[str, float]]:
                 normalized: dict[str, dict[str, float]] = {}
                 for k, q in chunk.items():
                     if k not in res:
                         raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
                     norm = _normalize(res[k], q.options)
-                    if persist:
+                    if not skip_box.should_skip(k):
                         self._cache_put(keys[k], norm)
                     normalized[k] = norm
                 return normalized
 
             def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 reservation = self._reserve_budget_slot()
+                parent_box = _SKIP_CACHE_BOX_CUR.get()
+                box = _SkipCacheBox()
+                box_tok = _SKIP_CACHE_BOX_CUR.set(box)
                 tok = _SKIP_CACHE_CUR.set(False)
                 try:
                     raw = self._answer(state, chunk)
-                    skip_cache = _SKIP_CACHE_CUR.get()
+                    if _SKIP_CACHE_CUR.get():
+                        box.mark(None)
                 finally:
                     _SKIP_CACHE_CUR.reset(tok)
+                    _SKIP_CACHE_BOX_CUR.reset(box_tok)
                     self._release_budget_slot(reservation)
+                box.merge_into(parent_box)
                 # Persist each chunk immediately so paid answers survive mid-batch errors/budget limits.
-                normalized = _cache_chunk(chunk, raw, persist=not skip_cache)
+                normalized = _cache_chunk(chunk, raw, skip_box=box)
                 self.usage.add(questions=len(normalized))
                 return normalized
 
@@ -532,19 +592,25 @@ class JudgeBackend(ABC):
             async def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 async with sem:
                     reservation = self._reserve_budget_slot()
+                    parent_box = _SKIP_CACHE_BOX_CUR.get()
+                    box = _SkipCacheBox()
+                    box_tok = _SKIP_CACHE_BOX_CUR.set(box)
                     tok = _SKIP_CACHE_CUR.set(False)
                     try:
                         res = await self._aanswer(state, chunk)
-                        skip_cache = _SKIP_CACHE_CUR.get()
+                        if _SKIP_CACHE_CUR.get():
+                            box.mark(None)
                     finally:
                         _SKIP_CACHE_CUR.reset(tok)
+                        _SKIP_CACHE_BOX_CUR.reset(box_tok)
                         self._release_budget_slot(reservation)
+                    box.merge_into(parent_box)
                     normalized: dict[str, dict[str, float]] = {}
                     for k, q in chunk.items():
                         if k not in res:
                             raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
                         norm = _normalize(res[k], q.options)
-                        if not skip_cache:
+                        if not box.should_skip(k):
                             self._cache_put(keys[k], norm)
                         normalized[k] = norm
                     self.usage.add(questions=len(normalized))

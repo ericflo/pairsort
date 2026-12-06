@@ -22,8 +22,8 @@ from dataclasses import dataclass
 
 import httpx
 
-from .base import LETTERS, BackendUnavailable, JudgeBackend
-from .jev import _index_list_answers, _safe_float, parse_answer
+from .base import LETTERS, BackendUnavailable, JudgeBackend, _mark_skip_cache
+from .jev import _index_list_answers, _safe_float, parse_answer_checked
 
 DECISION_INDEX_DATASET = "multimodalart/decision-index-leaderboard"
 DECISION_INDEX_URL = "https://huggingface.co/spaces/multimodalart/jev-decision-index"
@@ -79,19 +79,30 @@ def fetch_decision_index(
     """Fetch live rankings from the Hugging Face Jev Decision Index leaderboard dataset."""
     import math
 
-    if isinstance(limit, (bool, float)) or int(limit) < 1:
+    if limit is None or isinstance(limit, (bool, float)):
         raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
-    limit = int(limit)
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}") from exc
+    if limit < 1:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
     if max_params_b is not None:
         if isinstance(max_params_b, bool):
             raise ValueError(f"max_params_b must be finite and > 0, got {max_params_b!r}")
-        mp = float(max_params_b)
+        try:
+            mp = float(max_params_b)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_params_b must be finite and > 0, got {max_params_b!r}") from exc
         if not math.isfinite(mp) or mp <= 0.0:
             raise ValueError(f"max_params_b must be finite and > 0, got {max_params_b!r}")
         max_params_b = mp
-    if isinstance(timeout, bool):
+    if timeout is None or isinstance(timeout, bool):
         raise ValueError(f"timeout must be finite and > 0, got {timeout!r}")
-    tf = float(timeout)
+    try:
+        tf = float(timeout)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"timeout must be finite and > 0, got {timeout!r}") from exc
     if not math.isfinite(tf) or tf <= 0.0:
         raise ValueError(f"timeout must be finite and > 0, got {timeout!r}")
     timeout = tf
@@ -220,7 +231,10 @@ class InProcessSystemOne(JudgeBackend):
                         with self._infer_lock:
                             self._label_mass_sum += min(max(q_lm, 0.0), 1.0)
                             self._label_mass_count += 1
-            out[k] = parse_answer(ans_entry, q.options)
+            dist_k, parsed_ok = parse_answer_checked(ans_entry, q.options)
+            if not parsed_ok:
+                _mark_skip_cache(k)
+            out[k] = dist_k
         return out
 
 
@@ -533,7 +547,10 @@ class VerdictJudge(JudgeBackend):
             conf = getattr(r, "confidence", None)
             if conf is not None:
                 payload["confidence"] = conf
-            out[k] = parse_answer(payload, q.options)
+            dist_k, parsed_ok = parse_answer_checked(payload, q.options)
+            if not parsed_ok:
+                _mark_skip_cache(k)
+            out[k] = dist_k
         return out
 
 
@@ -560,6 +577,8 @@ class HFCausalChoiceJudge(JudgeBackend):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
         if not isinstance(repo, str) or not repo.strip():
             raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+        if device is not None and (not isinstance(device, str) or not device.strip()):
+            raise ValueError(f"device must be a non-empty string or None, got {device!r}")
         self.repo = repo.strip()
         self.name = f"hf:{self.repo}"
         tf = _need("transformers", "pip install 'pairsort[hf]'")
@@ -570,7 +589,7 @@ class HFCausalChoiceJudge(JudgeBackend):
             self.model = tf.AutoModelForCausalLM.from_pretrained(self.repo, dtype="auto")
         except TypeError:
             self.model = tf.AutoModelForCausalLM.from_pretrained(self.repo, torch_dtype="auto")
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = device.strip() if isinstance(device, str) else ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
         self._label_mass_sum: float = 0.0
         self._label_mass_count: int = 0
@@ -631,6 +650,9 @@ class HFCausalChoiceJudge(JudgeBackend):
                     self._label_mass_sum += min(max(lm, 0.0), 1.0)
                     self._label_mass_count += 1
                 sel = group_logits.softmax(-1).tolist()
+            if len(sel) != len(keys) or not all(isinstance(v, (int, float)) and v == v and abs(v) != float("inf") for v in sel):
+                _mark_skip_cache(k)
+                sel = [1.0 / len(keys)] * len(keys)
             out[k] = dict(zip(keys, sel))
             self.usage.add(requests=1)
         return out
