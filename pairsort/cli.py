@@ -1046,6 +1046,10 @@ def cmd_audit(args) -> int:
         ov = labels_of(loaded, "overall")
         if len(ov) == len(loaded) and int(np.isfinite(ov).sum()) >= 2:
             truth = {it.id: float(val) for it, val in zip(loaded, ov.tolist()) if np.isfinite(val)}
+    # Default to uncached live evaluation (matching pairsort.audit_judge(cache=False))
+    # unless the caller explicitly specifies --cache-dir.
+    if args.cache_dir is None and not getattr(args, "no_cache", False):
+        args.no_cache = True
     backend = _backend(args)
     try:
         report = audit_judge(

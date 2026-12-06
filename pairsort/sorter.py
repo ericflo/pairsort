@@ -667,7 +667,10 @@ class PairSorter:
     @staticmethod
     def _validate_pairs(pairs, K: int) -> list[tuple[int, int]]:
         norm_pairs: list[tuple[int, int]] = []
-        for raw_a, raw_b in pairs:
+        for entry in pairs:
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                raise ValueError(f"each pair must be a 2-tuple of item indices, got {entry!r}")
+            raw_a, raw_b = entry
             if isinstance(raw_a, (bool, float)) or isinstance(raw_b, (bool, float)):
                 raise ValueError(f"pair indices must be integers, got ({raw_a!r}, {raw_b!r})")
             ia, ib = int(raw_a), int(raw_b)

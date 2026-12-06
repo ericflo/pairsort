@@ -85,14 +85,22 @@ def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 10
         raise ValueError(f"l2 must be finite and non-negative, got {l2!r}")
     if isinstance(iters, (bool, float)) or int(iters) < 1:
         raise ValueError(f"iters must be an integer >= 1, got {iters!r}")
+    if not isinstance(fit_intercept, bool):
+        raise ValueError(f"fit_intercept must be a bool, got {fit_intercept!r}")
     iters = int(iters)
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
     if X.ndim != 2:
         raise ValueError(f"expected 2D design matrix, got shape {X.shape}")
+    if y.ndim != 1 or len(y) != len(X):
+        raise ValueError(f"y must be a 1D array of length {len(X)}, got shape {y.shape}")
     n_feat = X.shape[1]
     if len(X) == 0 or n_feat == 0:
         return np.zeros(n_feat, dtype=float), 0.0
+    if not np.all(np.isfinite(X)):
+        raise ValueError("design matrix X must contain only finite values")
+    if not np.all(np.isfinite(y)) or np.any((y < 0.0) | (y > 1.0)):
+        raise ValueError("logistic regression targets y must be finite and lie in [0, 1]")
     if fit_intercept:
         X = np.column_stack([X, np.ones(len(X), dtype=float)])
     w = np.zeros(X.shape[1], dtype=float)
@@ -365,7 +373,13 @@ class LinearBlend:
             self.bias = 0.0
             self.fitted = True
             return self
-        w, b = _logreg(Z[valid], labels[valid], l2=l2, fit_intercept=True)
+        y_val = labels[valid]
+        if np.any((y_val < 0.0) | (y_val > 1.0)):
+            raise ValueError(
+                "fit_pointwise expects binary/probability labels in [0, 1] "
+                "(use fit_pairwise for continuous scores)"
+            )
+        w, b = _logreg(Z[valid], y_val, l2=l2, fit_intercept=True)
         self.weights = {d: float(v) for d, v in zip(dims, w)}
         self.bias = b
         self.fitted = True

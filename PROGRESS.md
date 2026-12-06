@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 590 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.6 s).
+- **Tests**: 593 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -521,6 +521,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 127 — `serve` Duplicate `Transfer-Encoding` Guard, BOM JSON & `tau`/`delta` Forwarding, `Coupled` Shape Validation**:
   - `serve.py`: rejected duplicate `Transfer-Encoding` headers via `headers.get_all("Transfer-Encoding")` (closing the RFC 9112 §6.3 smuggling gap alongside `Content-Length`), decoded POST bodies with `utf-8-sig` for Windows/PowerShell BOM tolerance, forwarded optional `tau` and `delta` abstention thresholds in `handle_sort()` and `handle_insert()`, and hardened `max(probs, key=probs.__getitem__)` + non-negative usage deltas.
   - `couple.py` & `docs/usage.md`: validated exact `(K, K)` / `(K,)` shapes on `cov`, `stderr`, and `component_ids` inside `Coupled.__post_init__()`, and synced `docs/usage.md` (`590` tests passing).
+- **Cycle 128 — `_logreg()`/`fit_pointwise()` Bounds & Shape Validation, Live-Uncached CLI `audit` Default & `_validate_pairs()` Guard**:
+  - `blend.py`: validated 1D matching target shape, finite `X`/`y`, boolean `fit_intercept`, and `y ∈ [0, 1]` inside `_logreg()` (preventing silent broadcasting or unbounded-below logistic divergence), plus an actionable `fit_pairwise` hint in `LinearBlend.fit_pointwise()`.
+  - `cli.py` & `sorter.py`: defaulted `pairsort audit` CLI to uncached live evaluation (matching `pairsort.audit_judge(cache=False)`) unless `--cache-dir` is explicitly specified, and validated 2-tuple pair entries cleanly in `PairSorter._validate_pairs()` (`593` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -528,4 +531,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 127).
+Last commit: see `git log -1` (Audit cycle 128).
