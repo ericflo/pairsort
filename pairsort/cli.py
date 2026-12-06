@@ -6,6 +6,7 @@
     pairsort diff RESULT_A.json RESULT_B.json
     pairsort merge RESULT_A.json RESULT_B.json [MORE...]
     pairsort compare A B [QUESTION]
+    pairsort audit [--judge SPEC]
     pairsort calibrate LABELED.json --out profile.json
     pairsort eval --synthetic | --data LABELED.json
     pairsort backends [--leaderboard]
@@ -56,7 +57,22 @@ def _progress(quiet: bool):
 
 
 def _backend(args):
+    from .api import resolve_default_judge
+
     cache = None if getattr(args, "no_cache", False) else args.cache_dir
+    spec = args.backend
+    if spec is None or str(spec).strip().lower() == "auto":
+        auto_spec, env_src = resolve_default_judge()
+        if auto_spec is not None:
+            spec = auto_spec
+            if env_src not in ("PAIRSORT_JUDGE", "PAIRSORT_BACKEND", "OPENROUTER_API_KEY") and not getattr(args, "quiet", False):
+                print(
+                    f"\033[2m· OPENROUTER_API_KEY not set; auto-selected --judge {spec} via {env_src}\033[0m",
+                    file=sys.stderr,
+                )
+        else:
+            spec = "openrouter"
+
     def warn(err):
         print(f"\033[33mwarning:\033[0m Jev via OpenRouter is unavailable ({err[:220]})\n"
               f"         falling back to the GENERIC LLM judge {FALLBACK_LLM} (no typed calibrated decisions).\n"
@@ -64,7 +80,7 @@ def _backend(args):
               f"or pass --no-fallback.", file=sys.stderr)
 
     b = make_backend(
-        args.backend,
+        spec,
         model=args.model,
         cache_dir=cache,
         fallback=not getattr(args, "no_fallback", False),
@@ -72,15 +88,17 @@ def _backend(args):
         max_cost_usd=getattr(args, "max_cost", None),
     )
     if not b.available():
-        kind = args.backend.split(":")[0].strip().lower()
+        kind = spec.split(":")[0].strip().lower()
         from .backends import PROVIDER_PRESETS
 
         env_hint = {
-            "openrouter": "export OPENROUTER_API_KEY=... (or try `pairsort demo` / `pairsort eval --synthetic` offline)",
+            "openrouter": "export OPENROUTER_API_KEY=... (or set OPENAI_API_KEY/ANTHROPIC_API_KEY/GEMINI_API_KEY/FASTINO_API_KEY, or try `pairsort demo` offline)",
             "llm": "export OPENROUTER_API_KEY=...",
             "typesafe": "export TYPESAFE_API_KEY=... (TypeSafe Jev is early access)",
             "fastino": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
             "glide": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
+            "openai-decisions": "export OPENAI_API_KEY=...",
+            "openai_decisions": "export OPENAI_API_KEY=...",
             "anthropic": "export ANTHROPIC_API_KEY=...",
             "claude": "export ANTHROPIC_API_KEY=...",
             "gemini": "export GEMINI_API_KEY=... (or GOOGLE_API_KEY)",
@@ -88,7 +106,7 @@ def _backend(args):
         }.get(kind, "")
         if not env_hint and kind in PROVIDER_PRESETS and PROVIDER_PRESETS[kind].env_key:
             env_hint = f"export {PROVIDER_PRESETS[kind].env_key}=..."
-        raise BackendUnavailable(f"backend {args.backend!r} is not available here. {env_hint}")
+        raise BackendUnavailable(f"backend {spec!r} is not available here. {env_hint}")
     return b
 
 
@@ -135,11 +153,12 @@ def _read_items(path):
 def _common(p, backend=True):
     if backend:
         g = p.add_argument_group("judge backend")
-        g.add_argument("--judge", "--backend", dest="backend", default="openrouter",
-                       help="openrouter (Jev) | fastino (GLiDE) | llm[:MODEL] | openai[:MODEL] | anthropic[:MODEL] | "
-                            "gemini[:MODEL] | deepseek | groq | cerebras | together | fireworks | xai | mistral | "
-                            "ollama[:MODEL] | vllm | sglang | openai-compat:URL#MODEL | jury:A+B | "
-                            "karpo | strands | d3 | meteor | typesafe | jev-wire:URL | hf:REPO")
+        g.add_argument("--judge", "--backend", dest="backend", default=None,
+                       help="default: PAIRSORT_JUDGE, else openrouter (Jev), else any configured provider key | "
+                            "fastino | vllm[:URL#MODEL] | openai-decisions | decisions:URL | llm[:MODEL] | "
+                            "openai[:MODEL] | anthropic[:MODEL] | gemini[:MODEL] | deepseek | groq | cerebras | "
+                            "together | fireworks | xai | mistral | hf-router | ollama[:MODEL] | sglang | "
+                            "openai-compat:URL#MODEL | jury:A+B | karpo | strands | d3 | meteor | typesafe | jev-wire:URL | hf:REPO")
         g.add_argument("--model", default=None,
                        help=f"model id (default: Jev = {DEFAULT_MODEL}; a non-Jev id selects the generic LLM fallback judge)")
         g.add_argument("--no-fallback", action="store_true",
@@ -753,7 +772,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--top-m", type=int, default=5, help="items the meta-judge considers")
     g.add_argument("--profile", help="calibration profile from `pairsort calibrate` (temperatures + blend weights)")
     g.add_argument("--tau", type=float, default=0.0, help="abstain if fused top posterior < tau")
-    g.add_argument("--delta", type=float, default=0.02, help="abstain if fused top-2 posterior gap < delta")
+    g.add_argument("--delta", type=float, default=None, help="abstain if fused top-2 posterior gap < delta (default: min(0.02, 0.2/K))")
     g.add_argument("--one-order", action="store_true", help="ask each pair in one random order only (cheaper, position-biased)")
     g.add_argument("--state-mode", default="auto", choices=["auto", "pair", "shared"], help="per-pair state or one shared state (Jev servers)")
     g.add_argument("--seed", type=int, default=0)

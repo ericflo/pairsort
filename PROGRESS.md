@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 162 passing (`pytest`, offline, ~5.4 s).
+- **Tests**: 166 passing (`pytest`, offline, ~5.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -157,6 +157,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/jev.py`, `backends/__init__.py`, `__init__.py`, `cli.py`, `tools.py`: upgraded `JevWireJudge` & `parse_answer()` to support `prompt_tokens`/`completion_tokens`, list-and-dict answer envelopes, `"selected"`/`"probability"` fields, and vLLM's `diagnostics.label_mass` (`mean_label_mass`); added `DecisionsJudge` (`POST /v1/decisions`, dict & list question schemas), `OpenAIDecisionsJudge` (`--judge openai-decisions[:MODEL]`, default `gpt-6-luna`), and auto-negotiating `VLLMJudge` (`--judge vllm[:URL[#MODEL]]`: prefers vLLM v0.32+ native `POST /v1/systemone` → `POST /v1/decisions` → `/v1/chat/completions` + logprobs fallback with shared-state unpacking; explicit `vllm-systemone`, `vllm-decisions`, `vllm-chat`, `decisions:URL#MODEL`).
   - `serve.py`: added `POST /v1/decisions` (`handle_decisions`) accepting both vLLM dict-shaped and OpenAI/LiteLLM list-shaped decision requests (`choice`, `noul`/`predicate`, `score` with ordinal `legend` or `min`/`max`).
   - **Documentation Lens pass**: updated all 5 stale algorithm descriptions in `docs/how-it-works.md` (Newton/PCG BT + Laplace cov, `wlw` & hard-vote `auto`, Bayesian Option B/C, D-optimal Sherman–Morrison `active` + `focus_top_k` + `stop_confidence`, Newton CV calibration), added Structured Decisions guide to `docs/judges.md`, and refreshed `docs/quickstart.md` & `docs/usage.md` (`162` tests passing).
+- **Cycle 18 — Default-to-Success Optimal Defaults, Connected Warm-Start, Scale-Aware Abstention & Chunked Partial Progress**:
+  - `api.py` & `cli.py`: added `resolve_default_judge()` & `PAIRSORT_JUDGE` env var so zero-config `pairsort.sort(items, "...")` and `pairsort sort` default to success (`PAIRSORT_JUDGE` → `OPENROUTER_API_KEY` → native decision keys `TYPESAFE_API_KEY`/`FASTINO_API_KEY` → direct frontier keys `GEMINI`/`OPENAI`/`ANTHROPIC`/...) with one clear notice, while never overriding explicit `judge="openrouter"`.
+  - `sorter.py`: scaled default abstention `delta` as `min(0.02, 0.2 / K)` (exact `0.02` for $K \le 10$, eliminating false abstentions on large slates $K \ge 50$ while honoring explicit `delta`); upgraded default Round-1 warm-start to a connected Hamiltonian cycle (`min(budget, K)` when `batch_size is None`, strictly improving Kendall τ across $K=16..100$ and guaranteeing `connected_components == 1` on Round 1); committed sub-batches incrementally in `run()`/`arun()` so mid-Round-1 and mid-round-robin `BudgetExceededError` hits always preserve `partial_result` with zero extra Jev requests.
+  - `api.py`, `docs/quickstart.md`, `docs/how-it-works.md`: updated `estimate()` for Decision Index / OpenAI Decisions models and the 80k-char `max_shared_chars` pair-mode switch; updated docs and verified clean wheel/sdist build (`166` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -165,4 +169,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 17).
+Last commit: see `git log -1` (Audit cycle 18).

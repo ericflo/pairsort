@@ -286,11 +286,11 @@ def test_estimate_missing_key_hint_and_cli(monkeypatch):
     est_jev = pairsort.estimate(100, 3, model="typesafe/jev-1.13", input_usd_per_1m=0.042, output_usd_per_1m=0.0)
     assert est_jev["estimated_cost_usd"] < est_priced["estimated_cost_usd"]
 
-    # Smart missing-key hint detects OPENAI_API_KEY
+    # Explicit openrouter without OPENROUTER_API_KEY still gives smart missing-key hint detecting OPENAI_API_KEY
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     with pytest.raises(RuntimeError, match="judge='openai'"):
-        pairsort.as_judge(None)
+        pairsort.as_judge("openrouter")
 
     # CLI estimate --json & backends
     r1 = subprocess.run([sys.executable, "-m", "pairsort", "estimate", "50", "--dims", "2", "--json"],

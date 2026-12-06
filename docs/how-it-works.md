@@ -70,7 +70,8 @@ Each dimension is coupled separately into `P_i^(d)`, then fused:
   where the ranking is unsure.
 
 Tie-break order is configurable (default evidence > relevance > contribution). **Abstain** when the fused top
-posterior `< τ` or the top-2 gap `< δ`; on abstain pairsort fetches more pairs among the leaders, or runs Option C.
+posterior `< τ` or the top-2 gap `< δ` (by default `δ = min(0.02, 0.2/K)`, scaling cleanly with the `1/K` uniform
+posterior so large slates do not falsely abstain); on abstain pairsort fetches more pairs among the leaders, or runs Option C.
 Everything — every raw `q(i,j)`, `q(j,i)`, symmetrized and calibrated probability, meta call, referee verdict, round
 and stop reason — lands in the audit log (`--audit audit.jsonl`, `--json result.json`).
 

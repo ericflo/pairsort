@@ -248,30 +248,55 @@ def _warn(err: str) -> None:
     )
 
 
+_AUTO_JUDGE_ENV: tuple[tuple[str, str], ...] = (
+    ("OPENROUTER_API_KEY", "openrouter"),
+    ("TYPESAFE_API_KEY", "typesafe"),
+    ("FASTINO_API_KEY", "fastino"),
+    ("GEMINI_API_KEY", "gemini"),
+    ("GOOGLE_API_KEY", "gemini"),
+    ("OPENAI_API_KEY", "openai"),
+    ("ANTHROPIC_API_KEY", "anthropic"),
+    ("DEEPSEEK_API_KEY", "deepseek"),
+    ("GROQ_API_KEY", "groq"),
+    ("CEREBRAS_API_KEY", "cerebras"),
+    ("TOGETHER_API_KEY", "together"),
+    ("FIREWORKS_API_KEY", "fireworks"),
+    ("XAI_API_KEY", "xai"),
+    ("MISTRAL_API_KEY", "mistral"),
+    ("HF_TOKEN", "hf-router"),
+    ("DEEPINFRA_API_KEY", "deepinfra"),
+    ("NEBIUS_API_KEY", "nebius"),
+    ("PERPLEXITY_API_KEY", "perplexity"),
+)
+
+
+def resolve_default_judge() -> tuple[str | None, str | None]:
+    """Return ``(judge_spec, env_var)`` for zero-config auto-selection.
+
+    Precedence: ``PAIRSORT_JUDGE`` / ``PAIRSORT_BACKEND`` -> ``OPENROUTER_API_KEY`` (Jev)
+    -> native decision-model keys (TypeSafe, Fastino) -> direct frontier provider keys.
+    """
+    for env_name in ("PAIRSORT_JUDGE", "PAIRSORT_BACKEND"):
+        val = (os.environ.get(env_name) or "").strip()
+        if val:
+            return val, env_name
+    for env_name, spec in _AUTO_JUDGE_ENV:
+        if os.environ.get(env_name):
+            return spec, env_name
+    return None, None
+
+
 def _missing_openrouter_hint() -> str:
-    alt = [
-        ("OPENAI_API_KEY", "openai"),
-        ("ANTHROPIC_API_KEY", "anthropic"),
-        ("GEMINI_API_KEY", "gemini"),
-        ("GOOGLE_API_KEY", "gemini"),
-        ("DEEPSEEK_API_KEY", "deepseek"),
-        ("GROQ_API_KEY", "groq"),
-        ("CEREBRAS_API_KEY", "cerebras"),
-        ("TOGETHER_API_KEY", "together"),
-        ("FIREWORKS_API_KEY", "fireworks"),
-        ("XAI_API_KEY", "xai"),
-        ("MISTRAL_API_KEY", "mistral"),
-        ("HF_TOKEN", "hf-router"),
-        ("DEEPINFRA_API_KEY", "deepinfra"),
-        ("NEBIUS_API_KEY", "nebius"),
-    ]
-    found = [f"judge={spec!r} ({env})" for env, spec in alt if os.environ.get(env)]
+    found = [f"judge={spec!r} ({env})" for env, spec in _AUTO_JUDGE_ENV if env != "OPENROUTER_API_KEY" and os.environ.get(env)]
     if found:
         return (
             f"set OPENROUTER_API_KEY for Jev — or use a provider key already in your environment: "
             f"{', '.join(found[:3])}"
         )
-    return "set OPENROUTER_API_KEY (or pass judge='openai'/'anthropic'/'gemini'/'ollama' or a Python function)"
+    return (
+        "set OPENROUTER_API_KEY (or FASTINO_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY, "
+        "or pass judge='vllm'/'ollama' or a Python function)"
+    )
 
 
 def as_judge(
@@ -282,7 +307,7 @@ def as_judge(
     max_cost_usd: float | None = None,
     max_requests: int | None = None,
 ) -> JudgeBackend:
-    """None -> Jev via OpenRouter; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
+    """None/'auto' -> PAIRSORT_JUDGE, else Jev via OpenRouter, else any configured provider key; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
     from .backends.base import BudgetedJudge, default_cache_dir
 
     cache_dir = default_cache_dir() if cache is True else (cache or None)
@@ -293,8 +318,17 @@ def as_judge(
     if isinstance(judge, (list, tuple)):
         members = [as_judge(j, cache=cache) for j in judge]
         return JuryJudge(members, cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-    if judge is None:
-        judge = "openrouter"
+    if judge is None or (isinstance(judge, str) and judge.strip().lower() == "auto"):
+        spec, env_src = resolve_default_judge()
+        if spec is None:
+            raise RuntimeError(_missing_openrouter_hint())
+        if env_src not in ("PAIRSORT_JUDGE", "PAIRSORT_BACKEND", "OPENROUTER_API_KEY"):
+            warnings.warn(
+                f"OPENROUTER_API_KEY is not set; auto-selected judge={spec!r} via {env_src}. "
+                f"Pass judge={spec!r} or set PAIRSORT_JUDGE to choose explicitly.",
+                stacklevel=3,
+            )
+        judge = spec
     if isinstance(judge, str):
         kind = judge.partition(":")[0].strip().lower()
         if not os.environ.get("OPENROUTER_API_KEY") and kind in _OPENROUTER_KINDS:
@@ -532,6 +566,7 @@ def estimate(
     avg_item_chars: int = 300,
     context_chars: int = 0,
     max_round_robin: int = 12,
+    max_shared_chars: int = 80_000,
     input_usd_per_1m: float | None = None,
     output_usd_per_1m: float | None = None,
 ) -> dict[str, Any]:
@@ -555,17 +590,22 @@ def estimate(
     judgments_max = pairs_max * d * orders
 
     eff_model = model or DEFAULT_MODEL
-    is_jev = eff_model.startswith("typesafe/") or eff_model.startswith("jev") or eff_model.startswith("fastino/")
+    m_low = eff_model.lower()
+    is_decision_model = (
+        m_low.startswith(("typesafe/", "jev", "fastino/", "vllm-sr/", "gpt-6-luna"))
+        or any(tag in m_low for tag in ("karpo", "strands-decider", "meteor", "reax"))
+    )
+    fits_shared = (k * avg_item_chars + context_chars) <= max_shared_chars
     tok_per_item = max(10, avg_item_chars // 4)
     tok_context = max(0, context_chars // 4)
 
-    if is_jev:
+    if is_decision_model and fits_shared:
         n_chunks = max(1, math.ceil(judgments_max / 64)) if judgments_max else 0
         est_in = n_chunks * (k * tok_per_item + tok_context + 120) + judgments_max * 35
         est_out = 0
     else:
         est_in = judgments_max * (2 * tok_per_item + tok_context + 140)
-        est_out = judgments_max * 2
+        est_out = 0 if is_decision_model else (judgments_max * 2)
 
     est_cost: float | None = None
     if input_usd_per_1m is not None or output_usd_per_1m is not None:

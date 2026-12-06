@@ -107,6 +107,13 @@ PAPER_DIMENSIONS = [
 PRESETS = {"papers": PAPER_DIMENSIONS}
 
 
+def _effective_delta(delta: float | None, k: int) -> float:
+    """Scale default top-2 abstention threshold with uniform 1/K (exact 0.02 for K <= 10)."""
+    if delta is not None:
+        return float(delta)
+    return min(0.02, 0.2 / max(int(k), 1))
+
+
 def _finite_or_none(v: float) -> float | None:
     return float(v) if math.isfinite(float(v)) else None
 
@@ -826,7 +833,8 @@ class SortResult:
         order = [int(i) for i in fused.order]
 
         tau = float(self.config.get("tau", 0.0))
-        delta = float(self.config.get("delta", 0.02))
+        delta_explicit = self.config.get("delta_explicit")
+        delta = _effective_delta(delta_explicit, K) if "delta_explicit" in self.config else float(self.config.get("delta", _effective_delta(None, K)))
         top_p = float(fused.posterior.max()) if K else 0.0
         g = B.gap(fused.posterior) if K >= 2 else 1.0
         if K == 1:
@@ -1133,7 +1141,7 @@ class PairSorter:
         meta_alpha: float = 0.5,
         close_margin: float = 0.12,
         tau: float = 0.0,
-        delta: float = 0.02,
+        delta: float | None = None,
         refine_rounds: int = 1,
         tie_break: list[str] | None = None,
         max_round_robin: int = 12,
@@ -1186,8 +1194,8 @@ class PairSorter:
         self.meta_top_m = meta_top_m
         self.meta_alpha = meta_alpha
         self.close_margin = close_margin
-        self.tau = tau
-        self.delta = delta
+        self.tau = float(tau)
+        self.delta: float | None = float(delta) if delta is not None else None
         self.refine_rounds = refine_rounds
         self.tie_break = tie_break or [d.name for d in self.dimensions]
         self.max_round_robin = max_round_robin
@@ -1383,10 +1391,11 @@ class PairSorter:
     def _abstain(self, fused: Coupled) -> tuple[bool, str]:
         top = float(fused.posterior.max())
         g = B.gap(fused.posterior)
+        eff_delta = _effective_delta(self.delta, len(fused.posterior))
         if top < self.tau:
             return True, f"top posterior {top:.3f} < tau {self.tau}"
-        if g < self.delta:
-            return True, f"top-2 gap {g:.3f} < delta {self.delta}"
+        if g < eff_delta:
+            return True, f"top-2 gap {g:.3f} < delta {eff_delta:.4g}"
         return False, f"accepted: top posterior {top:.3f}, gap {g:.3f}"
 
     def _warm_start_pairs(self, k: int, n_pairs: int, rng) -> list[tuple[int, int]]:
@@ -1467,7 +1476,8 @@ class PairSorter:
             "state_mode": "shared" if self._shared(items) else "pair",
             "temperatures": {d: self.profile.temperature(d) for d in self.dims},
             "tau": self.tau,
-            "delta": self.delta,
+            "delta": _effective_delta(self.delta, K),
+            "delta_explicit": self.delta,
         }
         root_backend = getattr(self.backend, "_inner", self.backend)
         if hasattr(root_backend, "disagreement_summary"):
@@ -1582,7 +1592,10 @@ class PairSorter:
         if strategy == "random":
             return [p for p in plan["rnd_queue"] if p not in asked][:batch]
         if first:
-            init_n = min(budget, max(batch, K // 2))
+            # Default Round 1 uses a connected Hamiltonian cycle (K pairs) so all items land in
+            # 1 connected component immediately; honor explicit batch_size for fine-grained curves.
+            target_init = K if self.batch_size is None else max(batch, K // 2)
+            init_n = min(budget, max(batch, target_init))
             return self._warm_start_pairs(K, init_n, rng)
         assert fused_now is not None
         n = min(batch, budget - len(asked))
@@ -1695,10 +1708,19 @@ class PairSorter:
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
+        def _commit_chunk_size() -> int:
+            if self._shared(items):
+                per_pair_q = max(1, len(self.dims) * (2 if self.both_orders else 1))
+                return max(1, self.backend.max_questions_per_request // per_pair_q)
+            return max(1, plan["batch"])
+
         def run(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
-            self._judge(items, batch_pairs, mats, audit, rng)
-            asked.update(batch_pairs)
+            step = _commit_chunk_size()
+            for start in range(0, len(batch_pairs), step):
+                sub = batch_pairs[start : start + step]
+                self._judge(items, sub, mats, audit, rng)
+                asked.update(sub)
             return batch_pairs
 
         history: list[dict] = []
@@ -1816,10 +1838,19 @@ class PairSorter:
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
+        def _commit_chunk_size() -> int:
+            if self._shared(items):
+                per_pair_q = max(1, len(self.dims) * (2 if self.both_orders else 1))
+                return max(1, self.backend.max_questions_per_request // per_pair_q)
+            return max(1, plan["batch"])
+
         async def arun(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
-            await self._ajudge(items, batch_pairs, mats, audit, rng)
-            asked.update(batch_pairs)
+            step = _commit_chunk_size()
+            for start in range(0, len(batch_pairs), step):
+                sub = batch_pairs[start : start + step]
+                await self._ajudge(items, sub, mats, audit, rng)
+                asked.update(sub)
             return batch_pairs
 
         history: list[dict] = []
