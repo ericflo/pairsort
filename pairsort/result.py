@@ -449,7 +449,14 @@ class SortResult:
         mu = np.asarray(fused.log_strength, dtype=float)
         if cov is not None and cov.shape == (K, K) and np.all(np.isfinite(cov)):
             cov_use = np.array(cov, dtype=float, copy=True)
-            if stderr is not None:
+            comp_ids = getattr(fused, "component_ids", None)
+            if comp_ids is not None and len(comp_ids) == K:
+                base_var = float(np.max(np.diag(cov_use))) if K else 1.0
+                lift_var = max(25.0, 10.0 * max(base_var, 1.0))
+                for cid in np.unique(comp_ids):
+                    idx_c = np.flatnonzero(comp_ids == cid)
+                    cov_use[np.ix_(idx_c, idx_c)] += lift_var
+            elif stderr is not None:
                 se_arr = np.asarray(stderr, dtype=float)
                 unobs = ~np.isfinite(se_arr)
                 if np.any(unobs):

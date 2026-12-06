@@ -260,27 +260,33 @@ class PairwiseMatrix:
     def n_pairs(self) -> int:
         return int(np.triu(self.observed, 1).sum())
 
-    def connected_components(self) -> int:
-        """Number of connected components in the comparison graph."""
+    def component_ids(self) -> np.ndarray:
+        """Connected-component index ``0..C-1`` for each item in the comparison graph."""
         if self.k == 0:
-            return 0
+            return np.empty(0, dtype=int)
         obs = self.observed
-        visited = [False] * self.k
-        comps = 0
+        comp = np.full(self.k, -1, dtype=int)
+        cid = 0
         for start in range(self.k):
-            if visited[start]:
+            if comp[start] >= 0:
                 continue
-            comps += 1
-            visited[start] = True
+            comp[start] = cid
             q = deque([start])
             while q:
                 u = q.popleft()
                 for v in np.flatnonzero(obs[u]):
                     iv = int(v)
-                    if not visited[iv]:
-                        visited[iv] = True
+                    if comp[iv] < 0:
+                        comp[iv] = cid
                         q.append(iv)
-        return comps
+            cid += 1
+        return comp
+
+    def connected_components(self) -> int:
+        """Number of connected components in the comparison graph."""
+        if self.k == 0:
+            return 0
+        return int(self.component_ids().max()) + 1
 
     def intransitivity_rate(self) -> float:
         """Fraction of completely observed decisive triples that form a 3-cycle.

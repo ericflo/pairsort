@@ -46,6 +46,7 @@ class Coupled:
     stderr: np.ndarray | None = None  # std. error of centred log_strength
     iterations: int = 0
     cov: np.ndarray | None = field(default=None, repr=False)  # Laplace covariance of centred log_strength
+    component_ids: np.ndarray | None = field(default=None, repr=False, compare=False)  # set on disconnected prior=0 fits
 
     def __post_init__(self):
         self.posterior = np.asarray(self.posterior, dtype=float)
@@ -87,6 +88,8 @@ class Coupled:
         _ = self.log_strength[i], self.log_strength[j]
         if i == j:
             return 0.0
+        if self.component_ids is not None and int(self.component_ids[i]) != int(self.component_ids[j]):
+            return float("inf")
         if self.stderr is not None and (
             not math.isfinite(float(self.stderr[i])) or not math.isfinite(float(self.stderr[j]))
         ):
@@ -288,13 +291,18 @@ def bradley_terry(
         theta = np.zeros(K, dtype=float)
     it = 0
     want_cov = (K <= 256) if compute_cov is None else bool(compute_cov)
+    comp_ids_out: np.ndarray | None = None
+    if prior == 0.0:
+        cids = m.component_ids()
+        if int(cids.max()) > 0:
+            comp_ids_out = cids
 
     if K <= 2048:
         # Safeguarded damped Newton–Raphson: quadratic convergence (~2-10 iters).
         # Use Jacobi-PCG for K >= 64 (avoids O(K^3) LU & BLAS thread contention on sparse graphs).
         eye = np.eye(K, dtype=float) if K < 64 else None
         ones_mat = np.full((K, K), 1.0 / K, dtype=float) if prior == 0.0 else None
-        disconnected_zero_prior = (prior == 0.0) and (m.connected_components() > 1)
+        disconnected_zero_prior = comp_ids_out is not None
         ll_cur = _bt_loglik(theta, W_sum, N, prior)
         n_iters = min(max_iter, 200)
         for it in range(1, n_iters + 1):
@@ -397,7 +405,7 @@ def bradley_terry(
     ls = theta - theta.mean()
     post = np.exp(ls - ls.max())
     post /= post.sum()
-    return Coupled(post, "bt", log_strength=ls, stderr=stderr, iterations=it, cov=cov)
+    return Coupled(post, "bt", log_strength=ls, stderr=stderr, iterations=it, cov=cov, component_ids=comp_ids_out)
 
 
 def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:

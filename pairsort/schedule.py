@@ -238,14 +238,22 @@ def active_pairs(
     # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
     if has_full_cov:
         C = np.array(cov, dtype=float, copy=True)
-        # Unobserved items under prior=0 have pinv diagonal 0 but stderr=inf; lift their working variance
-        # so D-optimal scheduling immediately bridges them instead of treating them as zero-uncertainty.
-        unobs = ~np.isfinite(se)
-        if np.any(unobs):
-            idx_u = np.flatnonzero(unobs)
-            C[idx_u, :] = 0.0
-            C[:, idx_u] = 0.0
-            C[idx_u, idx_u] = 1e4
+        comp_ids = getattr(coupled, "component_ids", None)
+        if comp_ids is not None and len(comp_ids) == k:
+            # Lift each disconnected component independently by 1e4 * (1_c 1_c^T): preserves
+            # within-component variances identically while prioritizing bridge edges between components.
+            for cid in np.unique(comp_ids):
+                idx_c = np.flatnonzero(comp_ids == cid)
+                C[np.ix_(idx_c, idx_c)] += 1e4
+        else:
+            # Unobserved items under prior=0 have pinv diagonal 0 but stderr=inf; lift their working variance
+            # so D-optimal scheduling immediately bridges them instead of treating them as zero-uncertainty.
+            unobs = ~np.isfinite(se)
+            if np.any(unobs):
+                idx_u = np.flatnonzero(unobs)
+                C[idx_u, :] = 0.0
+                C[:, idx_u] = 0.0
+                C[idx_u, idx_u] = 1e4
     else:
         C = np.diag(np.where(np.isfinite(se), se, 100.0) ** 2)
 

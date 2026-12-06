@@ -213,7 +213,10 @@ class LinearBlend:
                     var = var + (cf * cf) * (coupled[d].stderr ** 2)
             stderr = np.sqrt(np.maximum(var, 0.0))
 
-        return Coupled(post, "linear", log_strength=ls, stderr=stderr, cov=cov), Z, w
+        comp_ids = None
+        if len(dims) == 1 and float(mult[0]) != 0.0:
+            comp_ids = getattr(coupled[dims[0]], "component_ids", None)
+        return Coupled(post, "linear", log_strength=ls, stderr=stderr, cov=cov, component_ids=comp_ids), Z, w
 
     # -- fitting -------------------------------------------------------------
     def fit_pairwise(self, coupled: dict[str, Coupled], dims: list[str], truth, l2: float = 1e-2) -> "LinearBlend":
