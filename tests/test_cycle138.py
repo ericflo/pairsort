@@ -107,7 +107,10 @@ def test_open_models_factory_validation_and_whitespace_normalization(monkeypatch
 
 
 def test_docs_app_js_defines_model_name_sort_and_safe_keydown() -> None:
-    app_js = (Path(__file__).resolve().parents[1] / "docs" / "app.js").read_text(encoding="utf-8")
+    app_js_path = Path(__file__).resolve().parents[1] / "docs" / "app.js"
+    if not app_js_path.exists():
+        pytest.skip("docs/app.js is not packaged in sdist")
+    app_js = app_js_path.read_text(encoding="utf-8")
     assert 'name: { label: "Model' in app_js
     assert "spec.cmp" in app_js
     assert 'e.target.matches("input, textarea, select")' in app_js
