@@ -159,8 +159,8 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    if isinstance(k, bool) or isinstance(n, bool) or isinstance(z, bool):
-        raise ValueError(f"wilson arguments must be numeric, not booleans: k={k!r}, n={n!r}, z={z!r}")
+    if isinstance(k, (bool, float)) or isinstance(n, (bool, float)) or isinstance(z, bool):
+        raise ValueError(f"wilson requires integer k, n and numeric z (not booleans), got k={k!r}, n={n!r}, z={z!r}")
     n_i, k_i = int(n), int(k)
     zf = float(z)
     if n_i < 0 or k_i < 0 or k_i > n_i:
@@ -179,6 +179,8 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 def cohen_kappa(x, y) -> float:
     """Cohen's kappa for two binary raters."""
     x, y = np.asarray(x, dtype=bool), np.asarray(y, dtype=bool)
+    if x.ndim != 1 or y.ndim != 1:
+        raise ValueError(f"cohen_kappa requires 1D inputs, got shapes {x.shape} and {y.shape}")
     if len(x) != len(y):
         raise ValueError(f"cohen_kappa requires equal-length inputs, got {len(x)} and {len(y)}")
     if len(x) == 0:
@@ -374,8 +376,21 @@ def main(argv=None) -> int:
     ballots = ballots_from_files(args.ballots)
     if args.github:
         ballots += ballots_from_github(args.github)
-    ids = {s["id"] for s in site["summaries"]}
-    votes = votes_from_ballots(ballots, valid_ids=ids, dims={d["name"] for d in site["dimensions"]})
+    raw_summaries = site.get("summaries")
+    if raw_summaries is None:
+        ids = None
+    elif isinstance(raw_summaries, list) and all(isinstance(s, dict) and "id" in s for s in raw_summaries):
+        ids = {str(s["id"]) for s in raw_summaries}
+    else:
+        raise SystemExit(f"error: {judges_path} 'summaries' must be a list of objects with 'id'")
+    raw_dims = site.get("dimensions")
+    if raw_dims is None:
+        dims_filter = None
+    elif isinstance(raw_dims, list) and all(isinstance(d, dict) and "name" in d for d in raw_dims):
+        dims_filter = {str(d["name"]) for d in raw_dims}
+    else:
+        raise SystemExit(f"error: {judges_path} 'dimensions' must be a list of objects with 'name'")
+    votes = votes_from_ballots(ballots, valid_ids=ids, dims=dims_filter)
     from .result import _atomic_write_text
 
     rep = agreement_report(judges, votes)

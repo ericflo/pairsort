@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 488 passing (`pytest`, offline, ~12.3 s).
+- **Tests**: 490 passing (`pytest`, offline, ~12.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -425,6 +425,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 97 — `Profile.__post_init__` Validation, `calibrate_profile` Label Hardening, `Sorter` Builder Guards & `io.py` Whitespace Parity**:
   - `calibrate.py`: consolidated `Profile` temperature/weight/bias/meta validation into `Profile.__post_init__()` (shared by both direct construction and `Profile.load()`); hardened `calibrate_profile._to_label_array()` to tolerate blank/dirty dict values as `NaN` while rejecting 2D arrays, booleans, and invalid `seed`.
   - `api.py` & `io.py`: added fail-fast callable/bool/`Profile`/column guards on `Sorter.key()`, `.on_event()`, `.adaptive()`, `.meta()`, `.verbose()`, `.calibrated()`, and `sort_dataframe()`; treated whitespace-only `"text"` and `"id"` cells as missing in `io._item_from()` (`488` tests passing).
+- **Cycle 98 — Balanced `eval._cal_pairs()`, `agreement.py` CLI & `wilson()`/`cohen_kappa()` Guards**:
+  - `eval.py`: made `_cal_pairs()` alternate pair orientation on kept-pair count (`len(p) % 2`) for both deterministic `truth` and antisymmetric `outcomes`, preventing pre-sorted datasets from collapsing reliability diagrams onto `[0.5, 1]` or `[0, 0.5]`; rejected negative `seed` in `synthetic_world()` and `synthetic_suite()`.
+  - `agreement.py`: rejected non-integer float `k`/`n` in `wilson()` and non-1D arrays in `cohen_kappa()`; hardened `agreement.main()` to accept omitted `summaries`/`dimensions` fields and exit cleanly with an actionable error when malformed (`490` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -432,4 +435,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 97).
+Last commit: see `git log -1` (Audit cycle 98).

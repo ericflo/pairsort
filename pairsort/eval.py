@@ -101,16 +101,24 @@ def _oriented(records, truth, which: str, T: float = 1.0):
 
 
 def _cal_pairs(records, truth, outcomes=None):
-    """(p_sym, label) pairs; labels from a sampled outcome matrix when given,
-    else from the (deterministic) truth ordering."""
+    """(p_sym, label) pairs with balanced alternating orientation; labels from a
+    sampled outcome matrix when given, else from the (deterministic) truth ordering."""
     p, y = [], []
     for i, j, _, _, p_sym in records:
         if outcomes is not None:
-            p.append(p_sym)
-            y.append(bool(outcomes[i, j]))
+            if len(p) % 2:
+                p.append(1.0 - p_sym)
+                y.append(bool(outcomes[j, i]))
+            else:
+                p.append(p_sym)
+                y.append(bool(outcomes[i, j]))
         elif np.isfinite(truth[i]) and np.isfinite(truth[j]) and truth[i] != truth[j]:
-            p.append(p_sym)
-            y.append(truth[i] > truth[j])
+            if len(p) % 2:
+                p.append(1.0 - p_sym)
+                y.append(truth[j] > truth[i])
+            else:
+                p.append(p_sym)
+                y.append(truth[i] > truth[j])
     return np.array(p), np.array(y, dtype=float)
 
 
@@ -129,8 +137,8 @@ def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 
     """K items with 3 correlated latent dimensions; overall = w_true . latent."""
     if isinstance(k, (bool, float)) or int(k) < 2:
         raise ValueError(f"k must be an integer >= 2, got {k!r}")
-    if isinstance(seed, (bool, float)):
-        raise ValueError(f"seed must be an integer, got {seed!r}")
+    if isinstance(seed, (bool, float)) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
     if isinstance(rho, bool) or not np.isfinite(float(rho)) or abs(float(rho)) > 1.0:
         raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
     k, rho, seed = int(k), float(rho), int(seed)
@@ -227,8 +235,8 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
         raise ValueError(f"k must be an integer >= 2, got {k!r}")
     if isinstance(n_seeds, (bool, float)) or int(n_seeds) < 1:
         raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}")
-    if isinstance(seed, (bool, float)):
-        raise ValueError(f"seed must be an integer, got {seed!r}")
+    if isinstance(seed, (bool, float)) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
     k, n_seeds, seed = int(k), int(n_seeds), int(seed)
     t0 = time.time()
     # a realistically noisy judge: 3x overconfident, position-biased, with
