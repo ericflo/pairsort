@@ -65,7 +65,7 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 ## Rename + PyPI (2026-09-23)
 - Whole project renamed to pairsort (repo ericflo/pairsort, package, CLI, class PairSorter, site ericflo.github.io/pairsort/);
   no aliases; zero old-name references in the tree (grep-verified).
-- PyPI: pairsort 0.1.0 (tag v0.1.0) , 0.2.0 (tag v0.2.0, keyword questions) and 0.3.0 (tag v0.3.0, question weights + blended table) published via trusted publishing.
+- PyPI: pairsort 0.1.0 (tag v0.1.0), 0.2.0 (tag v0.2.0, keyword questions), 0.3.0 (tag v0.3.0, question weights + blended table), and **1.0.0 (tag v1.0.0, 42-cycle production release)** published via trusted publishing.
   Next release: bump version in pyproject.toml + pairsort/__init__.py, push tag vX.Y.Z (only when Eric asks).
 
 ## Multi-question UX + site restructure (2026-09-23)
@@ -263,4 +263,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 42).
+Last commit: see `git log -1` (Release v1.0.0 after Audit cycle 42).

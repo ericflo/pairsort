@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pairsort"
-version = "0.3.0"
+version = "1.0.0"
 description = "Rank anything with AI judges: many small pairwise questions, coupled into one calibrated ranking (PKPD / Bradley-Terry)"
 readme = "README.md"
 license = "MIT"
@@ -14,7 +14,7 @@ authors = [{ name = "Eric Florenzano", email = "floguy@gmail.com" }]
 keywords = ["ranking", "sorting", "pairwise-comparison", "llm-as-judge", "bradley-terry", "pkpd", "jev", "typesafe",
             "openrouter", "vllm", "structured-decisions", "mcp", "ai-agents", "calibration", "evaluation"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",
   "Operating System :: OS Independent",

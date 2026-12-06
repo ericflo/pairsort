@@ -58,7 +58,7 @@ from .eval import audit_judge, format_audit
 from .pairwise import PairwiseMatrix, clip, position_bias, symmetrize
 from .sorter import PAPER_DIMENSIONS, Dimension, Item, PairSorter, SortResult
 
-__version__ = "0.3.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "sort",
