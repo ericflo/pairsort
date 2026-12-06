@@ -122,7 +122,89 @@ class PairSorter:
     ):
         from .api import as_dimensions, as_judge
 
+        owns_backend = not isinstance(backend, JudgeBackend)
         self.backend = as_judge(backend)
+        try:
+            self._init_config(
+                dimensions=dimensions,
+                objective=objective,
+                coupling=coupling,
+                pair_strategy=pair_strategy,
+                max_pairs=max_pairs,
+                focus_top_k=focus_top_k,
+                stop_confidence=stop_confidence,
+                adaptive=adaptive,
+                tau_threshold=tau_threshold,
+                patience=patience,
+                batch_size=batch_size,
+                referee_candidates=referee_candidates,
+                min_pairs=min_pairs,
+                both_orders=both_orders,
+                state_mode=state_mode,
+                max_shared_chars=max_shared_chars,
+                profile=profile,
+                norm=norm,
+                fusion=fusion,
+                meta_top_m=meta_top_m,
+                meta_alpha=meta_alpha,
+                close_margin=close_margin,
+                tau=tau,
+                delta=delta,
+                refine_rounds=refine_rounds,
+                tie_break=tie_break,
+                max_round_robin=max_round_robin,
+                eps=eps,
+                seed=seed,
+                progress=progress,
+                on_round=on_round,
+                on_event=on_event,
+            )
+        except BaseException:
+            if owns_backend:
+                try:
+                    self.backend.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+
+    def _init_config(
+        self,
+        *,
+        dimensions,
+        objective: str,
+        coupling: str,
+        pair_strategy: str,
+        max_pairs: int | None,
+        focus_top_k: int | None,
+        stop_confidence: float | None,
+        adaptive: bool | None,
+        tau_threshold: float,
+        patience: int,
+        batch_size: int | None,
+        referee_candidates: int,
+        min_pairs: int | None,
+        both_orders: bool,
+        state_mode: str,
+        max_shared_chars: int,
+        profile: Profile | None,
+        norm: str | None,
+        fusion: str,
+        meta_top_m: int,
+        meta_alpha: float,
+        close_margin: float,
+        tau: float,
+        delta: float | None,
+        refine_rounds: int,
+        tie_break: str | list[str] | tuple[str, ...] | None,
+        max_round_robin: int,
+        eps: float,
+        seed: int,
+        progress,
+        on_round,
+        on_event: Callable[[dict], None] | None,
+    ) -> None:
+        from .api import as_dimensions
+
         self.dimensions = as_dimensions(dimensions)
         self.objective = "" if objective is None else str(objective)
         if not isinstance(coupling, str):
@@ -136,9 +218,12 @@ class PairSorter:
         self.pair_strategy = pair_strategy.strip().lower().replace("-", "_")
 
         def _nonbool_int(val, name: str, lo: int) -> int:
-            if isinstance(val, bool) or isinstance(val, float):
+            if isinstance(val, (bool, float)):
                 raise ValueError(f"{name} must be an integer >= {lo}, got {val!r}")
-            iv = int(val)
+            try:
+                iv = int(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be an integer >= {lo}, got {val!r}") from exc
             if iv < lo:
                 raise ValueError(f"{name} must be >= {lo}, got {val!r}")
             return iv
@@ -146,7 +231,10 @@ class PairSorter:
         def _nonbool_float(val, name: str) -> float:
             if isinstance(val, bool):
                 raise ValueError(f"{name} must be a finite number, got {val!r}")
-            fv = float(val)
+            try:
+                fv = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be a finite number, got {val!r}") from exc
             if not math.isfinite(fv):
                 raise ValueError(f"{name} must be finite, got {val!r}")
             return fv
@@ -187,11 +275,12 @@ class PairSorter:
         else:
             raise TypeError(f"profile must be a Profile, path, or None, got {type(profile).__name__}")
         if norm is None:
-            prof_norm = (
+            raw_prof_norm = (
                 self.profile.meta.get("norm")
                 if (self.profile.blend_weights and isinstance(self.profile.meta, dict))
                 else None
             )
+            prof_norm = raw_prof_norm.strip().lower() if isinstance(raw_prof_norm, str) else None
             norm = prof_norm if prof_norm in B.NORMALIZERS else "z"
         if not isinstance(norm, str) or norm.strip().lower() not in B.NORMALIZERS:
             raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
@@ -597,8 +686,13 @@ class PairSorter:
         lm = getattr(self.backend, "mean_label_mass", None)
         if lm is None:
             lm = getattr(root_backend, "mean_label_mass", None)
-        if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
-            cfg["mean_label_mass"] = round(float(lm), 5)
+        if lm is not None and not isinstance(lm, bool):
+            try:
+                lm_f = float(lm)
+            except (TypeError, ValueError):
+                lm_f = float("nan")
+            if math.isfinite(lm_f):
+                cfg["mean_label_mass"] = round(lm_f, 5)
 
         res = SortResult(
             originals=originals,
@@ -945,6 +1039,7 @@ class PairSorter:
                     run(fresh)
                     per_dim = self._couple_all_safe(mats)
                     fused, Z, w = self._fuse(per_dim)
+                    pairs_before_refine = len(asked)
                     fused = self._apply_meta(items, per_dim, fused, audit, metas)
                 elif can_pair_meta:
                     self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
@@ -1092,6 +1187,7 @@ class PairSorter:
                     await arun(fresh)
                     per_dim = self._couple_all_safe(mats)
                     fused, Z, w = self._fuse(per_dim)
+                    pairs_before_refine = len(asked)
                     fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
                 elif can_pair_meta:
                     self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
@@ -1534,12 +1630,42 @@ class PairSorter:
 
 
 def pair_count(k: int) -> int:
-    return k * (k - 1) // 2
+    if isinstance(k, (bool, float)):
+        raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    try:
+        ki = int(k)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"k must be a non-negative integer, got {k!r}") from exc
+    if ki < 0:
+        raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    return ki * (ki - 1) // 2
 
 
 def calls_estimate(k: int, n_dims: int, budget: int | None = None, both_orders: bool = True) -> int:
-    pairs = budget if budget is not None else pair_count(k)
-    return pairs * n_dims * (2 if both_orders else 1)
+    total = pair_count(k)
+    if isinstance(n_dims, (bool, float)):
+        raise ValueError(f"n_dims must be a non-negative integer, got {n_dims!r}")
+    try:
+        di = int(n_dims)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"n_dims must be a non-negative integer, got {n_dims!r}") from exc
+    if di < 0:
+        raise ValueError(f"n_dims must be a non-negative integer, got {n_dims!r}")
+    if not isinstance(both_orders, bool):
+        raise ValueError(f"both_orders must be a bool, got {both_orders!r}")
+    if budget is not None:
+        if isinstance(budget, (bool, float)):
+            raise ValueError(f"budget must be a non-negative integer or None, got {budget!r}")
+        try:
+            bi = int(budget)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"budget must be a non-negative integer or None, got {budget!r}") from exc
+        if bi < 0:
+            raise ValueError(f"budget must be a non-negative integer or None, got {budget!r}")
+        pairs = min(bi, total)
+    else:
+        pairs = total
+    return pairs * di * (2 if both_orders else 1)
 
 
 __all__ = ["Dimension", "Item", "PairSorter", "SortResult", "PAPER_DIMENSIONS", "PRESETS", "calls_estimate"]
