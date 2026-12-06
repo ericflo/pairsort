@@ -1207,16 +1207,28 @@ class AnthropicJudge(_HTTPJudgeBase):
             if not isinstance(block, dict):
                 continue
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
-                raw_probs = block["input"].get("probabilities") or block["input"]
+                inp = block["input"]
+                raw_probs = inp.get("probabilities") if inp.get("probabilities") is not None else inp
                 if isinstance(raw_probs, str):
                     try:
                         parsed_str = json.loads(raw_probs)
-                        if isinstance(parsed_str, dict):
+                        if isinstance(parsed_str, (dict, list)):
                             raw_probs = parsed_str
                     except ValueError:
                         pass
-                if isinstance(raw_probs, dict):
-                    valid_set = set(letters)
+                valid_set = set(letters)
+                if isinstance(raw_probs, list) and len(raw_probs) == len(letters):
+                    parsed_list = [_parse_prob_scalar(x) for x in raw_probs]
+                    if all(v is not None for v in parsed_list):
+                        vals_f = [float(v) for v in parsed_list if v is not None]
+                        if any(v > 0.0 for v in vals_f):
+                            vals = {L: max(v, 1e-4) for L, v in zip(letters, vals_f)}
+                        else:
+                            vals = {L: 1.0 / len(letters) for L in letters}
+                        tot = sum(vals.values())
+                        dist = {L: v / tot for L, v in vals.items()}
+                        break
+                elif isinstance(raw_probs, dict):
                     norm_probs: dict[str, object] = {}
                     for k, v in raw_probs.items():
                         nk = _normalize_letter_key(k, valid_set)
@@ -1234,6 +1246,26 @@ class AnthropicJudge(_HTTPJudgeBase):
                         tot = sum(vals.values())
                         dist = {L: v / tot for L, v in vals.items()}
                         break
+                    raw_ch = next(
+                        (inp.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(inp.get(ck), str)),
+                        None,
+                    )
+                    if raw_ch is not None:
+                        ch = _normalize_letter_key(raw_ch, valid_set)
+                        if ch is not None:
+                            raw_cf = inp.get("confidence") if inp.get("confidence") is not None else inp.get("probability", 0.9)
+                            cf_parsed = _parse_prob_scalar(raw_cf)
+                            if cf_parsed is None:
+                                cf = 0.9
+                            else:
+                                if 1.0 < cf_parsed <= 100.0:
+                                    cf_parsed = cf_parsed / 100.0
+                                cf = min(max(cf_parsed, 0.0), 1.0)
+                            rest = (1.0 - cf) / max(1, len(letters) - 1)
+                            vals = {L: max(cf if L == ch else rest, 1e-4) for L in letters}
+                            tot = sum(vals.values())
+                            dist = {L: v / tot for L, v in vals.items()}
+                            break
             elif block.get("type") == "text":
                 text_parts.append(str(block.get("text") or ""))
         if dist is None:
