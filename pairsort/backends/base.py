@@ -42,7 +42,7 @@ import numpy as np
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _MEM_CACHE_MAX = 8192
 _SKIP_CACHE_CUR: contextvars.ContextVar[bool] = contextvars.ContextVar("_pairsort_skip_cache", default=False)
-_BUDGET_SLOT_CUR: contextvars.ContextVar[tuple["Usage", list[bool]] | None] = contextvars.ContextVar(
+_BUDGET_SLOT_CUR: contextvars.ContextVar[tuple["Usage", list[int]] | None] = contextvars.ContextVar(
     "_pairsort_budget_slot", default=None
 )
 
@@ -169,12 +169,13 @@ class Usage:
                     req_inc = int(v)
                 setattr(self, k, getattr(self, k) + v)
             if req_inc > 0:
-                # Atomically hand off this invocation's in-flight request reservation to usage.requests
+                # Atomically hand off this invocation's in-flight request reservation(s) to usage.requests
                 # under the same lock so concurrent workers see zero overshoot and zero double-counting.
                 cur = _BUDGET_SLOT_CUR.get()
-                if cur is not None and cur[0] is self and cur[1][0]:
-                    cur[1][0] = False
-                    self._unrecorded_inflight = max(0, self._unrecorded_inflight - 1)
+                if cur is not None and cur[0] is self and cur[1][0] > 0:
+                    handoff = min(cur[1][0], req_inc)
+                    cur[1][0] -= handoff
+                    self._unrecorded_inflight = max(0, self._unrecorded_inflight - handoff)
 
     def as_dict(self) -> dict[str, Any]:
         with self.lock:
@@ -302,9 +303,15 @@ class JudgeBackend(ABC):
     def available(self) -> bool:
         return True
 
+    @property
+    def _requests_per_call(self) -> int:
+        """Upper bound on live requests issued by a single uncached ``_answer`` call."""
+        return 1
+
     def _check_budget(self) -> None:
         if self.max_cost_usd is None and self.max_requests is None:
             return
+        slots = max(1, int(self._requests_per_call))
         with self.usage.lock:
             cost = self.usage.cost_usd
             effective_req = self.usage.requests + self.usage._unrecorded_inflight
@@ -312,15 +319,21 @@ class JudgeBackend(ABC):
             raise BudgetExceededError(
                 f"{self.name}: cost ${cost:.6f} reached max_cost_usd=${self.max_cost_usd:.6f}"
             )
-        if self.max_requests is not None and effective_req >= self.max_requests:
-            raise BudgetExceededError(
-                f"{self.name}: requests {effective_req} reached max_requests={self.max_requests}"
-            )
+        if self.max_requests is not None:
+            if effective_req >= self.max_requests:
+                raise BudgetExceededError(
+                    f"{self.name}: requests {effective_req} reached max_requests={self.max_requests}"
+                )
+            if effective_req + slots > self.max_requests:
+                raise BudgetExceededError(
+                    f"{self.name}: requests {effective_req} (+{slots} needed) would exceed max_requests={self.max_requests}"
+                )
 
-    def _reserve_budget_slot(self) -> tuple[contextvars.Token, Usage, list[bool]] | None:
-        """Atomically check spend/request caps and reserve an in-flight request slot when ``max_requests`` is set."""
+    def _reserve_budget_slot(self) -> tuple[contextvars.Token, Usage, list[int]] | None:
+        """Atomically check spend/request caps and reserve in-flight request slot(s) when ``max_requests`` is set."""
         if self.max_cost_usd is None and self.max_requests is None:
             return None
+        slots = max(1, int(self._requests_per_call))
         usage = self.usage
         with usage.lock:
             if self.max_cost_usd is not None and usage.cost_usd >= self.max_cost_usd:
@@ -333,22 +346,27 @@ class JudgeBackend(ABC):
                     raise BudgetExceededError(
                         f"{self.name}: requests {effective_req} reached max_requests={self.max_requests}"
                     )
-                usage._unrecorded_inflight += 1
-                slot = [True]
+                if effective_req + slots > self.max_requests:
+                    raise BudgetExceededError(
+                        f"{self.name}: requests {effective_req} (+{slots} needed) would exceed max_requests={self.max_requests}"
+                    )
+                usage._unrecorded_inflight += slots
+                slot = [slots]
                 tok = _BUDGET_SLOT_CUR.set((usage, slot))
                 return tok, usage, slot
         return None
 
     @staticmethod
-    def _release_budget_slot(reservation: tuple[contextvars.Token, Usage, list[bool]] | None) -> None:
+    def _release_budget_slot(reservation: tuple[contextvars.Token, Usage, list[int]] | None) -> None:
         if reservation is None:
             return
         tok, usage, slot = reservation
         _BUDGET_SLOT_CUR.reset(tok)
         with usage.lock:
-            if slot[0]:
-                slot[0] = False
-                usage._unrecorded_inflight = max(0, usage._unrecorded_inflight - 1)
+            rem = slot[0]
+            if rem > 0:
+                slot[0] = 0
+                usage._unrecorded_inflight = max(0, usage._unrecorded_inflight - rem)
 
     # ---- the one method adapters implement ------------------------------
     @abstractmethod
@@ -706,6 +724,10 @@ class BudgetedJudge(JudgeBackend):
     @property
     def max_concurrency(self) -> int:
         return int(self._inner.max_concurrency)
+
+    @property
+    def _requests_per_call(self) -> int:
+        return self._inner._requests_per_call
 
     @property
     def cache_id(self) -> str:

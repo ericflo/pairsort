@@ -11,6 +11,7 @@ Jensen–Shannon disagreement tracking.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import math
 import threading
 from collections import deque
@@ -130,6 +131,10 @@ class JuryJudge(JudgeBackend):
 
     def available(self) -> bool:
         return sum(1 for j in self.judges if j.available()) >= self.min_judges
+
+    @property
+    def _requests_per_call(self) -> int:
+        return max(1, sum(max(1, int(j._requests_per_call)) for j in self.judges))
 
     @property
     def mean_label_mass(self) -> float | None:
@@ -299,7 +304,7 @@ class JuryJudge(JudgeBackend):
                 errors.append(e)
         else:
             with ThreadPoolExecutor(max_workers=len(self.judges)) as ex:
-                futs = [ex.submit(_call, (i, j)) for i, j in enumerate(self.judges)]
+                futs = [ex.submit(contextvars.copy_context().run, _call, (i, j)) for i, j in enumerate(self.judges)]
                 try:
                     for fut in as_completed(futs):
                         try:

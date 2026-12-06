@@ -277,6 +277,10 @@ class FallbackJudge(JudgeBackend):
     def available(self) -> bool:
         return self.active.available()
 
+    @property
+    def _requests_per_call(self) -> int:
+        return self.active._requests_per_call
+
     def close(self) -> None:
         first_err: Exception | None = None
         for child in (self.primary, self.fallback):
@@ -324,6 +328,15 @@ class FallbackJudge(JudgeBackend):
         if len(requests) <= 1:
             return [self.system_one(s, q) for s, q in requests]
         if self.active is self.primary:
+            if self.primary.usage.as_dict()["requests"] > 0:
+                try:
+                    self._propagate_caps(self.primary)
+                    return self.primary.system_one_many(requests)
+                except BackendUnavailable as e:
+                    self._trigger_fallback(str(e))
+                    self._propagate_caps(self.fallback)
+                    unpacked_all = [self._maybe_unpack(self.fallback, s, q) for s, q in requests]
+                    return self.fallback.system_one_many(unpacked_all)
             first = self.system_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:
@@ -360,6 +373,15 @@ class FallbackJudge(JudgeBackend):
         if len(requests) <= 1:
             return [await self.asystem_one(s, q) for s, q in requests]
         if self.active is self.primary:
+            if self.primary.usage.as_dict()["requests"] > 0:
+                try:
+                    self._propagate_caps(self.primary)
+                    return await self.primary.asystem_one_many(requests)
+                except BackendUnavailable as e:
+                    self._trigger_fallback(str(e))
+                    self._propagate_caps(self.fallback)
+                    unpacked_all = [self._maybe_unpack(self.fallback, s, q) for s, q in requests]
+                    return await self.fallback.asystem_one_many(unpacked_all)
             first = await self.asystem_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:

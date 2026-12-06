@@ -132,7 +132,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 540+ tests, ~13 s, offline
+pytest                                                   # 560+ tests, ~15 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png

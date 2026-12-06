@@ -286,32 +286,29 @@ def make_backend(
 
     from . import open_models as om
 
+    om_budget = {k: v for k, v in budget_kw.items() if v is not None}
     if kind == "laya":
-        b = om.laya_judge(cache_dir=cache_dir, model=m)
-    elif kind == "decider":
-        b = om.decider_judge(repo=m or "Mapika/decider-2b", cache_dir=cache_dir)
-    elif kind in ("d3", "decision3"):
-        b = om.d3_judge(variant=m or "ultra", cache_dir=cache_dir)
-    elif kind in ("hf-systemone", "hf_systemone", "systemone"):
+        return om.laya_judge(cache_dir=cache_dir, model=m, **om_budget)
+    if kind == "decider":
+        return om.decider_judge(repo=m or "Mapika/decider-2b", cache_dir=cache_dir, **om_budget)
+    if kind in ("d3", "decision3"):
+        return om.d3_judge(variant=m or "ultra", cache_dir=cache_dir, **om_budget)
+    if kind in ("hf-systemone", "hf_systemone", "systemone"):
         if not m:
             raise ValueError("hf-systemone needs a repo id: --backend hf-systemone:vllm-sr/d3-ultra")
-        b = om.hf_systemone_judge(m, cache_dir=cache_dir)
-    elif kind == "meteor":
-        b = om.meteor_judge(path=m, cache_dir=cache_dir)
-    elif kind in ("karpo", "karpo-decision"):
-        b = om.karpo_judge(repo=m or "MachinePulseAI/karpo-decision-31B", cache_dir=cache_dir)
-    elif kind in ("strands", "strands-decider"):
-        b = om.strands_judge(repo=m or "StrandsAgents/strands-decider-31B-gemma4-v2-2611", cache_dir=cache_dir)
-    elif kind == "nanojev":
-        b = om.nanojev_judge(path=m, cache_dir=cache_dir)
-    elif kind == "verdict":
-        b = om.VerdictJudge(cache_dir=cache_dir)
-    elif kind == "hf":
+        return om.hf_systemone_judge(m, cache_dir=cache_dir, **om_budget)
+    if kind == "meteor":
+        return om.meteor_judge(path=m, cache_dir=cache_dir, **om_budget)
+    if kind in ("karpo", "karpo-decision"):
+        return om.karpo_judge(repo=m or "MachinePulseAI/karpo-decision-31B", cache_dir=cache_dir, **om_budget)
+    if kind in ("strands", "strands-decider"):
+        return om.strands_judge(repo=m or "StrandsAgents/strands-decider-31B-gemma4-v2-2611", cache_dir=cache_dir, **om_budget)
+    if kind == "nanojev":
+        return om.nanojev_judge(path=m, cache_dir=cache_dir, **om_budget)
+    if kind == "verdict":
+        return om.VerdictJudge(cache_dir=cache_dir, **om_budget)
+    if kind == "hf":
         if not m:
             raise ValueError("hf needs a repo id: --backend hf:Qwen/Qwen3-0.6B")
-        b = om.HFCausalChoiceJudge(m, cache_dir=cache_dir)
-    else:
-        raise ValueError(f"unknown backend {spec!r}")
-    b.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
-    b.max_requests = int(max_requests) if max_requests is not None else None
-    return b
+        return om.HFCausalChoiceJudge(m, cache_dir=cache_dir, **om_budget)
+    raise ValueError(f"unknown backend {spec!r}")

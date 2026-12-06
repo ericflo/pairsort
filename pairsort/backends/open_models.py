@@ -157,8 +157,12 @@ class InProcessSystemOne(JudgeBackend):
 
     def __init__(self, fn, name: str, cache_dir=None, **kw):
         super().__init__(cache_dir=cache_dir, **kw)
+        if not callable(fn):
+            raise TypeError(f"InProcessSystemOne requires a callable fn, got {type(fn).__name__}")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"InProcessSystemOne requires a non-empty name, got {name!r}")
         self._fn = fn
-        self.name = name
+        self.name = name.strip()
         self._label_mass_sum: float = 0.0
         self._label_mass_count: int = 0
         self._infer_lock = threading.Lock()
@@ -240,8 +244,19 @@ def _need(pkg: str, hint: str):
         raise BackendUnavailable(f"`{pkg}` is not installed — {hint}") from e
 
 
-def hf_systemone_judge(repo: str, *, cache_dir=None, trust_remote_code: bool = True, **model_kw) -> InProcessSystemOne:
+def hf_systemone_judge(
+    repo: str,
+    *,
+    cache_dir=None,
+    trust_remote_code: bool = True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **model_kw,
+) -> InProcessSystemOne:
     """Any Hugging Face model exposing ``model.system_one(state=..., questions=...)`` (e.g. ``vllm-sr/d3-ultra``)."""
+    if not isinstance(repo, str) or not repo.strip():
+        raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    repo = repo.strip()
     tf = _need("transformers", "pip install 'pairsort[hf]'")
     model = tf.AutoModel.from_pretrained(repo, trust_remote_code=trust_remote_code, **model_kw)
     if hasattr(model, "eval"):
@@ -252,17 +267,43 @@ def hf_systemone_judge(repo: str, *, cache_dir=None, trust_remote_code: bool = T
     def fn(state, questions):
         return model.system_one(state=state, questions=questions)
 
-    return InProcessSystemOne(fn, f"hf-systemone:{repo}", cache_dir)
+    return InProcessSystemOne(
+        fn,
+        f"hf-systemone:{repo}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
-def d3_judge(variant: str | None = None, *, cache_dir=None, **model_kw) -> InProcessSystemOne:
+def d3_judge(
+    variant: str | None = None,
+    *,
+    cache_dir=None,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **model_kw,
+) -> InProcessSystemOne:
     """vLLM Semantic Router Decision 3.0 models (``ultra`` | ``turbo`` | ``base`` | ``nano`` or full repo)."""
     key = (variant or "ultra").strip()
     repo = D3_VARIANTS.get(key.lower(), key)
-    return hf_systemone_judge(repo, cache_dir=cache_dir, **model_kw)
+    return hf_systemone_judge(
+        repo,
+        cache_dir=cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+        **model_kw,
+    )
 
 
-def meteor_judge(path: str | None = None, *, device: str | None = None, cache_dir=None) -> InProcessSystemOne:
+def meteor_judge(
+    path: str | None = None,
+    *,
+    device: str | None = None,
+    cache_dir=None,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> InProcessSystemOne:
     """PKU-KCL-Meteor (9B/4B/2B/0.8B) via ``meteor.Meteor().decide(state, questions)``."""
     mod = _need("meteor", "clone chiranko/PKU-KCL-Meteor-v1.5-9B and add it to PYTHONPATH")
     kw = {}
@@ -271,7 +312,13 @@ def meteor_judge(path: str | None = None, *, device: str | None = None, cache_di
     if device:
         kw["device"] = device
     model = mod.Meteor(**kw) if kw else mod.Meteor()
-    return InProcessSystemOne(model.decide, f"meteor:{path or 'default'}", cache_dir)
+    return InProcessSystemOne(
+        model.decide,
+        f"meteor:{path or 'default'}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
 def karpo_judge(
@@ -279,6 +326,8 @@ def karpo_judge(
     *,
     device: str = "cuda",
     cache_dir=None,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """MachinePulse karpo-decision-31B (Decision Index #3, Apache-2.0) in process."""
     from pathlib import Path
@@ -296,7 +345,13 @@ def karpo_judge(
     def fn(state, questions):
         return decider.decide({"state": state, "questions": questions})
 
-    return InProcessSystemOne(fn, f"karpo:{repo}", cache_dir)
+    return InProcessSystemOne(
+        fn,
+        f"karpo:{repo}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
 def strands_judge(
@@ -304,6 +359,8 @@ def strands_judge(
     *,
     device: str = "cuda",
     cache_dir=None,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """Strands Agents Decider v2 (Decision Index #9) via ``pip install strands-decider``."""
     core = _need("strands_decider.core", "pip install strands-decider")
@@ -315,10 +372,22 @@ def strands_judge(
         resp = engine.evaluate(req)
         return resp.model_dump() if hasattr(resp, "model_dump") else resp
 
-    return InProcessSystemOne(fn, f"strands:{repo}", cache_dir)
+    return InProcessSystemOne(
+        fn,
+        f"strands:{repo}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
-def laya_judge(cache_dir=None, model: str | None = None) -> InProcessSystemOne:
+def laya_judge(
+    cache_dir=None,
+    model: str | None = None,
+    *,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> InProcessSystemOne:
     """convaiinnovations/laya via its Router (`pip install laya`)."""
     laya = _need("laya", "pip install laya")
     router = laya.Router(preload=False)
@@ -327,17 +396,42 @@ def laya_judge(cache_dir=None, model: str | None = None) -> InProcessSystemOne:
         # Laya takes the questions map as {key: {type, instructions, criteria}}.
         return router.predict(state, questions, model=model) if model else router.predict(state, questions)
 
-    return InProcessSystemOne(fn, f"laya:{model or 'router'}", cache_dir)
+    return InProcessSystemOne(
+        fn,
+        f"laya:{model or 'router'}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
-def decider_judge(repo: str = "Mapika/decider-2b", cache_dir=None) -> InProcessSystemOne:
+def decider_judge(
+    repo: str = "Mapika/decider-2b",
+    cache_dir=None,
+    *,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> InProcessSystemOne:
     """Mapika/decider-* (decider-2b, decider-31b) via `decider.infer.Decider(...).system_one`."""
     infer = _need("decider.infer", "install decider-ai (`pip install decider-ai`) or add Mapika/decider to PYTHONPATH")
     d = infer.Decider(repo)
-    return InProcessSystemOne(d.system_one, f"decider:{repo}", cache_dir)
+    return InProcessSystemOne(
+        d.system_one,
+        f"decider:{repo}",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
-def nanojev_judge(path: str | None = None, device: str = "cuda:0", cache_dir=None) -> InProcessSystemOne:
+def nanojev_judge(
+    path: str | None = None,
+    device: str = "cuda:0",
+    cache_dir=None,
+    *,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> InProcessSystemOne:
     """C-Tianyu/NanoJev via its bundled `DecisionPredictor`."""
     if path is None:
         hub = _need("huggingface_hub", "pip install huggingface_hub")
@@ -365,7 +459,13 @@ def nanojev_judge(path: str | None = None, device: str = "cuda:0", cache_dir=Non
             out = out[0]
         return out
 
-    return InProcessSystemOne(fn, "nanojev", cache_dir)
+    return InProcessSystemOne(
+        fn,
+        "nanojev",
+        cache_dir,
+        max_cost_usd=max_cost_usd,
+        max_requests=max_requests,
+    )
 
 
 class VerdictJudge(JudgeBackend):
@@ -405,10 +505,16 @@ class VerdictJudge(JudgeBackend):
         out = {}
         for (k, q), r in zip(questions.items(), result.results):
             probs = getattr(r, "probabilities", None) or getattr(r, "probs", None)
-            if isinstance(probs, dict):
-                out[k] = {o: max(0.0, _safe_float(probs.get(o, 0.0))) for o in q.options}
-            else:
-                out[k] = parse_answer({"choice": r.selected_option_id, "confidence": r.confidence}, q.options)
+            payload: dict = {}
+            if isinstance(probs, (dict, list)):
+                payload["probabilities"] = probs
+            sel_id = getattr(r, "selected_option_id", None)
+            if sel_id is not None:
+                payload["choice"] = sel_id
+            conf = getattr(r, "confidence", None)
+            if conf is not None:
+                payload["confidence"] = conf
+            out[k] = parse_answer(payload, q.options)
         return out
 
 
@@ -433,8 +539,10 @@ class HFCausalChoiceJudge(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        self.repo = repo
-        self.name = f"hf:{repo}"
+        if not isinstance(repo, str) or not repo.strip():
+            raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+        self.repo = repo.strip()
+        self.name = f"hf:{self.repo}"
         tf = _need("transformers", "pip install 'pairsort[hf]'")
         torch = _need("torch", "pip install torch")
         self._torch = torch

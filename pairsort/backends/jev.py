@@ -709,8 +709,9 @@ class VLLMJudge(JudgeBackend):
         self._synced: dict[str, dict] = {k: d.usage.as_dict() for k, d in self._delegates.items()}
         self._refresh_caps()
 
-    def _refresh_caps(self) -> None:
-        if self.active_protocol == "chat":
+    def _refresh_caps(self, proto: str | None = None) -> None:
+        eff = self.active_protocol if proto is None else proto
+        if eff == "chat":
             self.prefers_shared_state = False
             self.max_questions_per_request = 1
             self.max_concurrency = self._chat.max_concurrency
@@ -722,6 +723,10 @@ class VLLMJudge(JudgeBackend):
     @property
     def _active_delegate(self) -> JudgeBackend:
         return self._delegates[self.active_protocol or "systemone"]
+
+    @property
+    def _requests_per_call(self) -> int:
+        return self._active_delegate._requests_per_call
 
     @property
     def cache_id(self) -> str:
@@ -821,7 +826,6 @@ class VLLMJudge(JudgeBackend):
         """Auto-discover the served model ID from ``GET /v1/models`` once when ``model`` was omitted."""
         if self._model_resolved or self.max_requests == 0:
             return
-        self._model_resolved = True
         try:
             r = self._sys1._http().get(f"{self._root_url}/v1/models", timeout=min(5.0, self._sys1.timeout))
             if r.status_code == 200:
@@ -836,12 +840,13 @@ class VLLMJudge(JudgeBackend):
                                 return
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
+        finally:
+            self._model_resolved = True
 
     async def _discover_model_async(self) -> None:
         """Async counterpart to :meth:`_discover_model_sync`."""
         if self._model_resolved or self.max_requests == 0:
             return
-        self._model_resolved = True
         try:
             r = await self._sys1._ahttp().get(f"{self._root_url}/v1/models", timeout=min(5.0, self._sys1.timeout))
             if r.status_code == 200:
@@ -856,6 +861,8 @@ class VLLMJudge(JudgeBackend):
                                 return
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
+        finally:
+            self._model_resolved = True
 
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
         proto = self.active_protocol
@@ -864,31 +871,42 @@ class VLLMJudge(JudgeBackend):
         # Discover served model (when omitted) and auto-negotiate once: /v1/systemone -> /v1/decisions -> /v1/chat/completions
         with self._proto_lock:
             self._discover_model_sync()
-            if self.active_protocol is not None:
-                return self._call_proto_sync(self.active_protocol, state, questions, _allow_pool)
-            last_budget_err: BudgetExceededError | None = None
-            for cand in ("systemone", "decisions", "chat"):
-                try:
-                    res = self._call_proto_sync(cand, state, questions, _allow_pool)
-                    self.active_protocol = cand
-                    self._refresh_caps()
-                    return res
-                except _EndpointUnsupported:
-                    if cand == "chat":
+            proto = self.active_protocol
+            if proto is None:
+                last_budget_err: BudgetExceededError | None = None
+                for cand in ("systemone", "decisions", "chat"):
+                    try:
+                        res = self._call_proto_sync(cand, state, questions, _allow_pool)
+                        self._refresh_caps(cand)
+                        self.active_protocol = cand
+                        return res
+                    except _EndpointUnsupported:
+                        if cand == "chat":
+                            raise
+                    except BudgetExceededError as exc:
+                        if self.max_requests == 0:
+                            last_budget_err = exc
+                            continue
                         raise
-                except BudgetExceededError as exc:
-                    if self.max_requests == 0:
-                        last_budget_err = exc
-                        continue
-                    raise
-            if last_budget_err is not None:
-                raise last_budget_err
-            raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+                if last_budget_err is not None:
+                    raise last_budget_err
+                raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+        return self._call_proto_sync(proto, state, questions, _allow_pool)
 
     def system_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
             return [self.system_one(s, q) for s, q in requests]
-        # Negotiate protocol on the first request before fanning out concurrently.
+        if self.active_protocol is not None and self._model_resolved:
+            proto = self.active_protocol
+            delegate = self._delegates[proto]
+            delegate.max_cost_usd = self.max_cost_usd
+            delegate.max_requests = self.max_requests
+            prep = [self._prepare_for_chat(s, q) for s, q in requests] if proto == "chat" else requests
+            try:
+                return delegate.system_one_many(prep)
+            finally:
+                self._sync_usage(proto)
+        # Cold start: negotiate protocol / discover model on the first request before fanning out concurrently.
         first = self.system_one(*requests[0])
         rest = requests[1:]
         proto = self.active_protocol or "systemone"
@@ -915,30 +933,41 @@ class VLLMJudge(JudgeBackend):
             return await self._call_proto_async(proto, state, questions, _sem)
         async with self._get_aproto_lock():
             await self._discover_model_async()
-            if self.active_protocol is not None:
-                return await self._call_proto_async(self.active_protocol, state, questions, _sem)
-            last_budget_err: BudgetExceededError | None = None
-            for cand in ("systemone", "decisions", "chat"):
-                try:
-                    res = await self._call_proto_async(cand, state, questions, _sem)
-                    self.active_protocol = cand
-                    self._refresh_caps()
-                    return res
-                except _EndpointUnsupported:
-                    if cand == "chat":
+            proto = self.active_protocol
+            if proto is None:
+                last_budget_err: BudgetExceededError | None = None
+                for cand in ("systemone", "decisions", "chat"):
+                    try:
+                        res = await self._call_proto_async(cand, state, questions, _sem)
+                        self._refresh_caps(cand)
+                        self.active_protocol = cand
+                        return res
+                    except _EndpointUnsupported:
+                        if cand == "chat":
+                            raise
+                    except BudgetExceededError as exc:
+                        if self.max_requests == 0:
+                            last_budget_err = exc
+                            continue
                         raise
-                except BudgetExceededError as exc:
-                    if self.max_requests == 0:
-                        last_budget_err = exc
-                        continue
-                    raise
-            if last_budget_err is not None:
-                raise last_budget_err
-            raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+                if last_budget_err is not None:
+                    raise last_budget_err
+                raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+        return await self._call_proto_async(proto, state, questions, _sem)
 
     async def asystem_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
             return [await self.asystem_one(s, q) for s, q in requests]
+        if self.active_protocol is not None and self._model_resolved:
+            proto = self.active_protocol
+            delegate = self._delegates[proto]
+            delegate.max_cost_usd = self.max_cost_usd
+            delegate.max_requests = self.max_requests
+            prep = [self._prepare_for_chat(s, q) for s, q in requests] if proto == "chat" else requests
+            try:
+                return await delegate.asystem_one_many(prep)
+            finally:
+                self._sync_usage(proto)
         first = await self.asystem_one(*requests[0])
         rest = requests[1:]
         proto = self.active_protocol or "systemone"

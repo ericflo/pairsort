@@ -488,6 +488,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 118 — `parse_answer()` Complementary Mass & Null Fallback, `CloudflareClefJudge`/`DecisionsJudge` & Preset/Mode Normalization**:
   - `backends/jev.py`: recovered complementary probability mass `1 - sum(specified)` for genuinely omitted options in `_extract_dict_probs()` (preserving zero-sanitization on present negative/bool keys), used `is not None` fallback for `"choice"`/`"selected"` and `"confidence"`/`"probability"` in `parse_answer()`, stripped whitespace-only args/env vars before `or` in `CloudflareClefJudge`, and validated non-empty string `base_url` in `DecisionsJudge`.
   - `backends/providers.py`: normalized whitespace/casing and raised actionable `ValueError` on unknown/blank presets in `make_preset_judge()`, and normalized `mode` casing/whitespace in `OpenAICompatJudge` and `GeminiJudge` (`558` tests passing).
+- **Cycle 119 — Multi-Judge `max_requests` Slot Accounting, `VLLMJudge` Discovery Lock & Warm Parallel Fan-Out, Open-Model Factory Budget Parity**:
+  - `backends/base.py`, `backends/jury.py`, `backends/jev.py` & `backends/openrouter.py`: introduced `_requests_per_call` and integer-slot `_BUDGET_SLOT_CUR` atomic reservation/handoff (plus `contextvars.copy_context().run` propagation in `JuryJudge._answer()`), eliminating $M\times$ `max_requests` circuit-breaker overshoot on `JuryJudge` and `BudgetedJudge(jury)` under concurrent fan-out.
+  - `backends/jev.py` & `backends/openrouter.py`: fixed a double-checked locking race in `VLLMJudge` where `_model_resolved = True` was set before `GET /v1/models` returned, published `_refresh_caps()` before `active_protocol`, and skipped redundant serial `requests[0]` stalls on warm `VLLMJudge` and `FallbackJudge` `system_one_many()` / `asystem_one_many()` batches (preserving mid-run failover).
+  - `backends/open_models.py`, `backends/__init__.py` & `docs/usage.md`: added `max_cost_usd` / `max_requests` to all 8 in-process open-model factory functions (preventing `d3_judge`/`hf_systemone_judge` from leaking budget kwargs into `AutoModel.from_pretrained`), routed `VerdictJudge._answer()` through `parse_answer()`, added fail-fast validation to `InProcessSystemOne`/`hf_systemone_judge`/`HFCausalChoiceJudge`, and updated `docs/usage.md` (`562` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -495,4 +499,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 118).
+Last commit: see `git log -1` (Audit cycle 119).
