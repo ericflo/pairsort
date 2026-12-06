@@ -59,7 +59,7 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                 "questions": {
                     "description": (
                         "One pairwise question string (e.g. 'Which is clearer?'), a list of question strings, "
-                        "or a mapping of {name: question} or {name: [question, weight]}."
+                        "or a mapping of {name: question} or {name: [question, weight]} (negative weights penalize a criterion, e.g. cost/latency)."
                     ),
                 },
                 "objective": {

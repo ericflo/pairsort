@@ -24,6 +24,4 @@ section (`docs/data/agreement.json`, `docs/figures/agreement.png`).
 
 ---
 
----
-
 ← [Evaluation](evaluation.md) · [Summary Showdown](https://ericflo.github.io/pairsort/summary-showdown.html) → · [All docs](guide.md)

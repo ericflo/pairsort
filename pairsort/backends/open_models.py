@@ -94,8 +94,13 @@ def fetch_decision_index(
             break
         for row in rows:
             params = row.get("params_b")
-            if max_params_b is not None and (params is None or float(params) > max_params_b):
-                continue
+            if max_params_b is not None:
+                try:
+                    p_val = float(params) if params is not None else float("inf")
+                except (TypeError, ValueError):
+                    continue
+                if p_val > max_params_b:
+                    continue
             out.append({
                 "rank": row.get("rank"),
                 "model": row.get("model"),

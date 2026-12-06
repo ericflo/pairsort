@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 242 passing (`pytest`, offline, ~5.5 s).
+- **Tests**: 246 passing (`pytest`, offline, ~5.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -204,6 +204,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`: pre-serialized `cache_id` and `state` once per `system_one()` / `asystem_one()` call via `_cache_key_pre()`, achieving a **6.8× speedup** on shared-state batches (55.3 ms → 8.2 ms for 400 questions × 50 KB state) while remaining **100% byte-for-byte SHA-256 compatible** with existing disk caches; enforced `allow_nan=False` in `_cache_put()`.
   - `sorter.py` & `pairwise.py`: added fail-fast validation for all numerical `PairSorter` and `insert` hyperparameters (`max_pairs >= 1`, `batch_size >= 1`, `patience >= 1`, `min_pairs >= 0`, `refine_rounds >= 0`, `meta_top_m >= 1`, `referee_candidates >= 1`, `meta_alpha ∈ [0, 1]`, `close_margin ∈ [0, 0.5]`, `tau`/`delta ∈ [0, 1]`, `tau_threshold ∈ [-1, 1]`, `eps ∈ (0, 0.5)`, `max_round_robin >= 0`, `pairs_per_item >= 1`) and `pairwise.clip(..., eps ∈ [0, 0.5))`, eliminating silent math inversions and post-spend validation crashes.
   - `result.py`, `cli.py`, `docs/judges.md`: added descriptive `ValueError` validation on corrupt JSON inputs to `SortResult.from_dict()`, enforced `allow_nan=False` in `cmd_judge`, and updated `docs/judges.md` for unified `mean_label_mass` observability (`242` tests passing).
+- **Cycle 30 — JSON-RPC 2.0 / MCP Batch & Notification Compliance, Self-Hosted `*_BASE_URL` Overrides & Leaderboard Safety**:
+  - `mcp.py` & `tools.py`: enforced JSON-RPC 2.0 Section 4.1 notification semantics (`"id" not in msg` never emits a reply, fixing older MCP clients sending `initialized` / `$/cancelRequest`); added full JSON-RPC 2.0 / MCP 2025-03-26 batch array handling (`[...]`) and clean truncated `Content-Length` EOF termination; documented negative penalty weights (`[question, -1]`) in `pairsort_sort` schema.
+  - `backends/providers.py`, `backends/open_models.py`, `docs/humans-vs-judges.md`: honored `LITELLM_BASE_URL`, `SGLANG_BASE_URL`, `LMSTUDIO_BASE_URL`, and `VLLM_BASE_URL` with `/v1` normalization in `make_preset_judge()`; guarded `fetch_decision_index()` against non-numeric `params_b` rows when filtering by `--max-params`; removed duplicate `---` separator in `docs/humans-vs-judges.md` (`246` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -212,4 +215,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 29).
+Last commit: see `git log -1` (Audit cycle 30).

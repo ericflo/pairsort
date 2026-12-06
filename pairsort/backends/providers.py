@@ -608,6 +608,14 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
 
+_LOCAL_BASE_URL_ENV: dict[str, str] = {
+    "vllm": "VLLM_BASE_URL",
+    "sglang": "SGLANG_BASE_URL",
+    "litellm": "LITELLM_BASE_URL",
+    "lmstudio": "LMSTUDIO_BASE_URL",
+}
+
+
 def make_preset_judge(
     preset_key: str,
     model: str | None = None,
@@ -629,6 +637,11 @@ def make_preset_judge(
             url = host if host.endswith("/v1") else f"{host}/v1"
         elif preset_key == "openai" and os.environ.get("OPENAI_BASE_URL"):
             url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
+        elif preset_key in _LOCAL_BASE_URL_ENV and os.environ.get(_LOCAL_BASE_URL_ENV[preset_key]):
+            raw_host = os.environ[_LOCAL_BASE_URL_ENV[preset_key]].strip().rstrip("/")
+            if "://" not in raw_host:
+                raw_host = f"http://{raw_host}"
+            url = raw_host if raw_host.endswith(("/v1", "/chat/completions")) else f"{raw_host}/v1"
         else:
             url = preset.base_url
     key = api_key or (os.environ.get(preset.env_key) if preset.env_key else None)

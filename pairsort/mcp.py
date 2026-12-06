@@ -35,13 +35,12 @@ def handle_rpc_message(
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request"}}
 
     method = msg.get("method")
+    # Per JSON-RPC 2.0 Section 4.1, any request omitting "id" is a notification and receives no response.
+    if "id" not in msg:
+        return None
     req_id = msg.get("id")
     params = msg.get("params") or {}
-
-    # Notifications carry no id and expect no response.
     if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
-        return None
-    if req_id is None and method is None:
         return None
 
     def ok(result: dict[str, Any]) -> dict[str, Any]:
@@ -105,8 +104,8 @@ def handle_rpc_message(
     return err(-32601, f"Method not found: {method!r}")
 
 
-def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
-    """Read one JSON-RPC message; auto-detects newline-delimited vs Content-Length framing."""
+def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
+    """Read one JSON-RPC message (object or batch array); auto-detects newline vs Content-Length framing."""
     while True:
         line = stream.readline()
         if not line:
@@ -114,7 +113,7 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith(b"{"):
+        if stripped.startswith((b"{", b"[")):
             return json.loads(stripped.decode("utf-8")), "line"
         # Content-Length header framing
         headers: dict[str, str] = {}
@@ -131,12 +130,12 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
         if length > MAX_MESSAGE_BYTES:
             raise ValueError(f"Content-Length {length} exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")
         payload = stream.read(length)
-        if not payload:
+        if not payload or len(payload) < length:
             return None, "framed"
         return json.loads(payload.decode("utf-8")), "framed"
 
 
-def _write_message(stream: BinaryIO, obj: dict[str, Any], framing: str) -> None:
+def _write_message(stream: BinaryIO, obj: dict[str, Any] | list[dict[str, Any]], framing: str) -> None:
     raw = json.dumps(_sanitize_json(obj), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if framing == "framed":
         header = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii")
@@ -171,10 +170,32 @@ def serve_stdio(
         # Guard real stdio JSON-RPC framing from stray print() calls in custom judges/plugins.
         guard = contextlib.redirect_stdout(sys.stderr) if stdout is None else contextlib.nullcontext()
         with guard:
-            resp = handle_rpc_message(
-                msg,
-                default_judge=default_judge,
-                default_max_cost_usd=default_max_cost_usd,
-            )
+            if isinstance(msg, list):
+                if not msg:
+                    resp: Any = {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": -32600, "message": "Invalid Request: empty batch"},
+                    }
+                else:
+                    batch_out = [
+                        r
+                        for item in msg
+                        if (
+                            r := handle_rpc_message(
+                                item,
+                                default_judge=default_judge,
+                                default_max_cost_usd=default_max_cost_usd,
+                            )
+                        )
+                        is not None
+                    ]
+                    resp = batch_out if batch_out else None
+            else:
+                resp = handle_rpc_message(
+                    msg,
+                    default_judge=default_judge,
+                    default_max_cost_usd=default_max_cost_usd,
+                )
         if resp is not None:
             _write_message(out_stream, resp, framing)
