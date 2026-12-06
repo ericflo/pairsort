@@ -107,7 +107,12 @@ def load_items(path) -> tuple[list[Item], dict]:
                         raise ValueError(f"{p}: 'items' must be a JSON list, got {type(rows).__name__}")
                     extra = {k: v for k, v in data.items() if k != "items"}
                 elif data and all(isinstance(v, str) for v in data.values()):
-                    rows = [{"id": str(k), "text": v} for k, v in data.items()]
+                    rows = []
+                    for k, v in data.items():
+                        ks = str(k).strip()
+                        if not ks:
+                            raise ValueError(f"{p}: JSON item mapping contains a blank item id key")
+                        rows.append({"id": ks, "text": v})
                 else:
                     raise ValueError(f"{p}: JSON object must contain an 'items' list or map item ids to strings")
             elif isinstance(data, list):

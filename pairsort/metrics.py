@@ -156,7 +156,10 @@ def spearman(a, b) -> float:
 def pairwise_accuracy(P, truth) -> float:
     """Fraction of strictly-ordered true pairs where P[i, j] agrees (exact 0.5 ties earn 0.5 credit)."""
     P = np.asarray(P, dtype=float)
-    truth = np.asarray(truth, dtype=float).ravel()
+    truth_arr = np.asarray(truth, dtype=float)
+    if truth_arr.ndim != 1:
+        raise ValueError(f"truth must be 1D, got shape {truth_arr.shape}")
+    truth = truth_arr
     n = len(truth)
     if P.ndim != 2 or P.shape != (n, n):
         raise ValueError(f"shape mismatch: P {P.shape} does not match truth length {n}")
@@ -183,7 +186,10 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
     we alternate orientation to balance classes.
     """
     P = np.asarray(P, dtype=float)
-    truth = np.asarray(truth, dtype=float).ravel()
+    truth_arr = np.asarray(truth, dtype=float)
+    if truth_arr.ndim != 1:
+        raise ValueError(f"truth must be 1D, got shape {truth_arr.shape}")
+    truth = truth_arr
     n_items = len(truth)
     if P.ndim != 2 or P.shape != (n_items, n_items):
         raise ValueError(f"shape mismatch: P {P.shape} does not match truth length {n_items}")

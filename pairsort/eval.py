@@ -67,8 +67,15 @@ def pair_records(result, dim: str) -> list[tuple[int, int, float, float, float]]
     idx = {it.id: n for n, it in enumerate(result.items)}
     out = []
     for a in result.audit:
-        if a.get("stage") == "pair" and a["dim"] == dim:
-            out.append((idx[a["a"]], idx[a["b"]], a["q_ab"], a["q_ba"], a["p_sym"]))
+        if not isinstance(a, dict):
+            continue
+        if a.get("stage") == "pair" and a.get("dim") == dim:
+            ia = idx.get(a.get("a"))
+            ib = idx.get(a.get("b"))
+            p_sym = a.get("p_sym")
+            if ia is None or ib is None or ia == ib or p_sym is None or isinstance(p_sym, bool):
+                continue
+            out.append((ia, ib, a.get("q_ab"), a.get("q_ba"), p_sym))
     return out
 
 
@@ -494,9 +501,12 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
 
 
 def _fmt_num(val, fmt: str = ".3f", width: int = 0) -> str:
-    if val is None:
+    if val is None or isinstance(val, bool):
         return f"{'n/a':>{width}}" if width else "n/a"
-    fv = float(val)
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return f"{'n/a':>{width}}" if width else "n/a"
     if not np.isfinite(fv):
         return f"{'n/a':>{width}}" if width else "n/a"
     s = format(fv, fmt)
@@ -559,6 +569,38 @@ _AUDIT_TRUTH = {"A_best": 3.0, "B_good": 2.0, "C_weak": 1.0, "D_wrong": 0.0}
 _AUDIT_QUESTION = "Which explanation of binary search is more accurate and helpful?"
 
 
+def _parse_audit_truth(truth, audit_items: list[Item]) -> np.ndarray:
+    from .io import _try_float
+
+    if isinstance(truth, dict):
+        vals = []
+        for it in audit_items:
+            raw_v = truth.get(it.id)
+            if isinstance(raw_v, bool):
+                vals.append(1.0 if raw_v else 0.0)
+            else:
+                fv = _try_float(raw_v)
+                vals.append(float("nan") if fv is None else fv)
+        return np.array(vals, dtype=float)
+    if isinstance(truth, (str, bytes)):
+        raise ValueError(f"truth must be a 1D sequence of length {len(audit_items)} or dict, got {type(truth).__name__}")
+    raw_arr = np.asarray(truth, dtype=object)
+    if raw_arr.ndim != 1 or len(raw_arr) != len(audit_items):
+        raise ValueError(f"truth must be a 1D sequence of length {len(audit_items)}, got shape {raw_arr.shape}")
+    parsed = []
+    for raw_v in raw_arr.tolist():
+        if isinstance(raw_v, bool):
+            parsed.append(1.0 if raw_v else 0.0)
+        elif raw_v is None or (isinstance(raw_v, str) and not raw_v.strip()):
+            parsed.append(float("nan"))
+        else:
+            try:
+                parsed.append(float(raw_v))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"truth contains non-numeric value {raw_v!r}") from exc
+    return np.array(parsed, dtype=float)
+
+
 def audit_judge(
     judge=None,
     *,
@@ -578,7 +620,6 @@ def audit_judge(
     """
     from .api import as_items, as_judge
     from .backends.base import JudgeBackend
-    from .io import _try_float
     from .sorter import Dimension, _sanitize_json
 
     if question is not None and not isinstance(question, str):
@@ -591,28 +632,16 @@ def audit_judge(
     if items is None:
         audit_items = list(_AUDIT_ITEMS)
         q = q_clean or _AUDIT_QUESTION
-        truth_arr: np.ndarray | None = np.array([_AUDIT_TRUTH[it.id] for it in audit_items], dtype=float)
+        if truth is None:
+            truth_arr: np.ndarray | None = np.array([_AUDIT_TRUTH[it.id] for it in audit_items], dtype=float)
+        else:
+            truth_arr = _parse_audit_truth(truth, audit_items)
     else:
         audit_items, _, _ = as_items(items)
         if len(audit_items) < 2:
             raise ValueError("audit_judge requires at least 2 items")
         q = q_clean or "Which is better?"
-        if truth is None:
-            truth_arr = None
-        elif isinstance(truth, dict):
-            vals = []
-            for it in audit_items:
-                raw_v = truth.get(it.id)
-                if isinstance(raw_v, bool):
-                    vals.append(1.0 if raw_v else 0.0)
-                else:
-                    fv = _try_float(raw_v)
-                    vals.append(float("nan") if fv is None else fv)
-            truth_arr = np.array(vals, dtype=float)
-        else:
-            truth_arr = np.asarray(truth, dtype=float)
-            if truth_arr.ndim != 1 or len(truth_arr) != len(audit_items):
-                raise ValueError(f"truth must be a 1D sequence of length {len(audit_items)}, got shape {truth_arr.shape}")
+        truth_arr = None if truth is None else _parse_audit_truth(truth, audit_items)
 
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
@@ -635,11 +664,16 @@ def audit_judge(
     pb = diag["position_bias"]
     raw_probs: list[float] = []
     for row in res.audit:
-        if row.get("stage") == "pair":
+        if isinstance(row, dict) and row.get("stage") == "pair":
             for key in ("q_ab", "q_ba"):
                 v = row.get(key)
-                if v is not None and np.isfinite(float(v)):
-                    raw_probs.append(float(v))
+                if v is not None and not isinstance(v, bool):
+                    try:
+                        fv = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if np.isfinite(fv):
+                        raw_probs.append(fv)
 
     if raw_probs:
         rp = np.clip(np.asarray(raw_probs, dtype=float), 1e-12, 1.0 - 1e-12)
@@ -712,45 +746,53 @@ def audit_judge(
 
 def format_audit(report: dict) -> str:
     """Plain-English diagnostic summary rendered from :func:`audit_judge`."""
+    verdict_s = str(report.get("verdict") or "unknown").upper()
+    elapsed_s = _fmt_num(report.get("elapsed_ms"), ".1f")
+    ms_q_s = _fmt_num(report.get("ms_per_question"), ".1f")
     lines = [
-        f"Judge audit: {report['backend']}  [{report['verdict'].upper()}]",
-        f"  latency: {report['elapsed_ms']:.1f} ms total ({report['ms_per_question']:.1f} ms/judgment, {report['n_pairs']} pairs)",
+        f"Judge audit: {report.get('backend', '?')}  [{verdict_s}]",
+        f"  latency: {elapsed_s} ms total ({ms_q_s} ms/judgment, {report.get('n_pairs', 0)} pairs)",
     ]
-    tau_v = report.get("kendall_tau")
-    pw_v = report.get("pairwise_accuracy")
-    if tau_v is not None or pw_v is not None:
-        tau_s = f"{tau_v:.3f}" if tau_v is not None else "n/a"
-        pw_s = f"{pw_v:.1%}" if pw_v is not None else "n/a"
+    tau_s = _fmt_num(report.get("kendall_tau"), ".3f")
+    pw_s = _fmt_num(report.get("pairwise_accuracy"), ".1%")
+    if tau_s != "n/a" or pw_s != "n/a":
         lines.append(f"  accuracy: Kendall tau={tau_s}  pairwise={pw_s}")
-    pb = report.get("position_bias") or {}
-    if pb.get("mean") is not None:
-        std_s = f"{float(pb['std']):.3f}" if pb.get("std") is not None else "n/a"
-        flip_s = f"{float(pb['order_flip_rate']):.1%}" if pb.get("order_flip_rate") is not None else "n/a"
+    pb = report.get("position_bias") if isinstance(report.get("position_bias"), dict) else {}
+    mean_s = _fmt_num(pb.get("mean"), "+.3f")
+    if mean_s != "n/a":
+        std_s = _fmt_num(pb.get("std"), ".3f")
+        flip_s = _fmt_num(pb.get("order_flip_rate"), ".1%")
         lines.append(
-            f"  position bias: mean={float(pb['mean']):+.3f} (std={std_s}, order-flip={flip_s})"
+            f"  position bias: mean={mean_s} (std={std_s}, order-flip={flip_s})"
         )
-    conf = report.get("confidence") or {}
-    if conf.get("mean_margin") is not None:
-        ext_s = f"{float(conf['extreme_rate']):.0%}" if conf.get("extreme_rate") is not None else "n/a"
-        ent_s = f"{float(conf['mean_entropy_bits']):.2f} bits" if conf.get("mean_entropy_bits") is not None else "n/a"
+    conf = report.get("confidence") if isinstance(report.get("confidence"), dict) else {}
+    margin_s = _fmt_num(conf.get("mean_margin"), ".3f")
+    if margin_s != "n/a":
+        ext_s = _fmt_num(conf.get("extreme_rate"), ".0%")
+        ent_raw = _fmt_num(conf.get("mean_entropy_bits"), ".2f")
+        ent_s = f"{ent_raw} bits" if ent_raw != "n/a" else "n/a"
         lines.append(
-            f"  calibration spread: mean |p-0.5|={float(conf['mean_margin']):.3f}, "
+            f"  calibration spread: mean |p-0.5|={margin_s}, "
             f"extreme(>=0.99)={ext_s}, entropy={ent_s}"
         )
-    intr = report.get("intransitivity_rate")
-    ag = report.get("coupling_agreement")
-    if intr is not None or ag is not None:
-        intr_s = f"{intr:.1%}" if intr is not None else "n/a"
-        ag_s = f"{ag:.1%}" if ag is not None else "n/a"
+    intr_s = _fmt_num(report.get("intransitivity_rate"), ".1%")
+    ag_s = _fmt_num(report.get("coupling_agreement"), ".1%")
+    if intr_s != "n/a" or ag_s != "n/a":
         lines.append(f"  consistency: intransitivity={intr_s}, coupling agreement={ag_s}")
-    if report.get("label_mass") is not None:
+    lm_s = _fmt_num(report.get("label_mass"), ".1%")
+    if lm_s != "n/a":
         lm = float(report["label_mass"])
         warn_s = " (low: mass leaking outside valid labels)" if lm < 0.90 else ""
-        lines.append(f"  label mass: {lm:.1%}{warn_s}")
-    u = report.get("usage") or {}
-    cost = float(u.get("cost_usd") or 0.0)
-    if cost > 0:
-        lines.append(f"  usage: {u.get('requests', 0)} requests, ${cost:.5f}")
+        lines.append(f"  label mass: {lm_s}{warn_s}")
+    u = report.get("usage") if isinstance(report.get("usage"), dict) else {}
+    raw_cost = u.get("cost_usd")
+    if raw_cost is not None and not isinstance(raw_cost, bool):
+        try:
+            cost = float(raw_cost)
+        except (TypeError, ValueError):
+            cost = 0.0
+        if np.isfinite(cost) and cost > 0:
+            lines.append(f"  usage: {u.get('requests', 0)} requests, ${cost:.5f}")
     if report.get("warnings"):
         lines.append("  notes:")
         for w in report["warnings"]:
