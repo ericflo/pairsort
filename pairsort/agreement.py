@@ -121,9 +121,14 @@ def ballots_from_github(repo: str, label: str = "human-ballot", limit: int = 100
         raise ValueError(f"label must be a non-empty string, got {label!r}")
     repo = repo.strip()
     label = label.strip()
-    if isinstance(limit, (bool, float)) or int(limit) < 1:
+    if limit is None or isinstance(limit, (bool, float)):
         raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
-    limit = int(limit)
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}") from exc
+    if limit < 1:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
     raw = subprocess.run(
         ["gh", "issue", "list", "--repo", repo, "--label", label, "--state", "all", "--limit", str(limit),
          "--json", "number,body,author,createdAt"],
@@ -194,10 +199,13 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    if isinstance(k, (bool, float)) or isinstance(n, (bool, float)) or isinstance(z, bool):
+    if k is None or n is None or z is None or isinstance(k, (bool, float)) or isinstance(n, (bool, float)) or isinstance(z, bool):
         raise ValueError(f"wilson requires integer k, n and numeric z (not booleans), got k={k!r}, n={n!r}, z={z!r}")
-    n_i, k_i = int(n), int(k)
-    zf = float(z)
+    try:
+        n_i, k_i = int(n), int(k)
+        zf = float(z)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"wilson requires integer k, n and numeric z, got k={k!r}, n={n!r}, z={z!r}") from exc
     if n_i < 0 or k_i < 0 or k_i > n_i:
         raise ValueError(f"wilson requires 0 <= k <= n, got k={k!r}, n={n!r}")
     if not math.isfinite(zf) or zf < 0.0:
@@ -314,9 +322,14 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
     """
     if not isinstance(judges, dict):
         raise TypeError(f"judges must be a dict, got {type(judges).__name__}")
-    if isinstance(min_votes_for_rank, (bool, float)) or int(min_votes_for_rank) < 1:
+    if min_votes_for_rank is None or isinstance(min_votes_for_rank, (bool, float)):
         raise ValueError(f"min_votes_for_rank must be an integer >= 1, got {min_votes_for_rank!r}")
-    min_votes_for_rank = int(min_votes_for_rank)
+    try:
+        min_votes_for_rank = int(min_votes_for_rank)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"min_votes_for_rank must be an integer >= 1, got {min_votes_for_rank!r}") from exc
+    if min_votes_for_rank < 1:
+        raise ValueError(f"min_votes_for_rank must be an integer >= 1, got {min_votes_for_rank!r}")
     out = {"n_votes": len(votes), "n_ballots": len({v.ballot for v in votes}), "judges": {}, "by_dim": {},
            "judge_vs_judge": {}}
     dims = sorted({v.dim for v in votes})

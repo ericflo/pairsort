@@ -142,13 +142,30 @@ def _matrix(records, k, T=1.0):
 
 def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 0.2), prefix: str = "s") -> tuple[list[Item], dict, dict, np.ndarray, np.ndarray]:
     """K items with 3 correlated latent dimensions; overall = w_true . latent."""
-    if isinstance(k, (bool, float)) or int(k) < 2:
+    if k is None or isinstance(k, (bool, float)):
         raise ValueError(f"k must be an integer >= 2, got {k!r}")
-    if isinstance(seed, (bool, float)) or int(seed) < 0:
+    try:
+        k = int(k)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}") from exc
+    if k < 2:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}")
+    if seed is None or isinstance(seed, (bool, float)):
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
-    if isinstance(rho, bool) or not np.isfinite(float(rho)) or abs(float(rho)) > 1.0:
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}") from exc
+    if seed < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    if rho is None or isinstance(rho, bool):
         raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
-    k, rho, seed = int(k), float(rho), int(seed)
+    try:
+        rho = float(rho)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}") from exc
+    if not np.isfinite(rho) or abs(rho) > 1.0:
+        raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
     raw_w = list(w_true)
     if any(isinstance(x, bool) for x in raw_w):
         raise ValueError(f"w_true entries must be finite numbers, not booleans: {w_true!r}")
@@ -169,7 +186,13 @@ def sampled_outcomes(lat, seed: int = 0) -> np.ndarray:
     """Stochastic 'human preference' labels per dimension: for each pair,
     y_ij ~ Bernoulli(sigmoid(x_i - x_j)). Calibration is measured against these
     (a perfectly calibrated judge reports exactly sigmoid(x_i - x_j))."""
-    if isinstance(seed, (bool, float)) or int(seed) < 0:
+    if seed is None or isinstance(seed, (bool, float)):
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}") from exc
+    if seed < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
     lat_arr = np.asarray(lat, dtype=float)
     if lat_arr.ndim != 2:
@@ -244,15 +267,32 @@ def _roc_suite(test_res, test_truth, test_overall, calib_res, calib_truth, calib
 
 def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict | None = None, quick: bool = False) -> dict:
     """Everything the figures need, offline. ~1 minute on a laptop."""
-    if isinstance(k, (bool, float)) or int(k) < 2:
+    if k is None or isinstance(k, (bool, float)):
         raise ValueError(f"k must be an integer >= 2, got {k!r}")
-    if isinstance(n_seeds, (bool, float)) or int(n_seeds) < 1:
+    try:
+        k = int(k)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}") from exc
+    if k < 2:
+        raise ValueError(f"k must be an integer >= 2, got {k!r}")
+    if n_seeds is None or isinstance(n_seeds, (bool, float)):
         raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}")
-    if isinstance(seed, (bool, float)) or int(seed) < 0:
+    try:
+        n_seeds = int(n_seeds)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}") from exc
+    if n_seeds < 1:
+        raise ValueError(f"n_seeds must be an integer >= 1, got {n_seeds!r}")
+    if seed is None or isinstance(seed, (bool, float)):
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}") from exc
+    if seed < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
     if not isinstance(quick, bool):
         raise ValueError(f"quick must be a bool, got {quick!r}")
-    k, n_seeds, seed = int(k), int(n_seeds), int(seed)
     t0 = time.time()
     # a realistically noisy judge: 3x overconfident, position-biased, with
     # persistent per-pair errors (intransitivity) and per-call noise
@@ -388,6 +428,8 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
     from .io import labels_of
 
     t0 = time.time()
+    if objective is None:
+        objective = ""
     if not isinstance(meta, bool):
         raise ValueError(f"meta must be a bool, got {meta!r}")
     if not isinstance(referee, bool):

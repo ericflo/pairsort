@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 654 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.1 s).
+- **Tests**: 657 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -580,6 +580,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/{base,jev,jury,open_models,providers}.py`: replaced immutable chunk-wide `_SKIP_CACHE_CUR` tracking with a thread-safe parent-chained `_SkipCacheBox` + `_mark_skip_cache(key)` (bridging legacy `_SKIP_CACHE_CUR.set(True)` across `asyncio.to_thread()`) so corrupt/unparseable answers never poison async `to_thread` or enclosing `JuryJudge` caches, failed `FallbackJudge` primaries never taint fallback/jury caches, and 1 corrupt answer in a 64-question System One batch only skips that key while preserving all 63 valid sibling entries; copied `ContextVar`s per worker in `_map_fail_fast()`.
   - `backends/open_models.py`: switched `InProcessSystemOne` and `VerdictJudge` to `parse_answer_checked()` + per-question `_mark_skip_cache(k)`, guarded non-finite logits and validated `device` in `HFCausalChoiceJudge`, and normalized `fetch_decision_index()` invalid numeric inputs to `ValueError`.
   - `cli.py`, `tools.py`, `mcp.py` & `docs/usage.md`: implemented machine-readable JSON output for `pairsort backends --json` (without `--leaderboard`) and `pairsort cache clear --json`, sanitized `cmd_diff --json` via `_sanitize_json()`, normalized non-numeric cap/int inputs to `ValueError` in `tools.py`, and stripped UTF-8 BOM before framed `Content-Length:` headers in `mcp._read_message()` (`654` tests passing).
+- **Cycle 149 — Zero Item/Component Starvation in `active_pairs()` (`K > 128`) & `_active_pairs_large()` (`K > 800`), Plus `ValueError` Parity**:
+  - `schedule.py`: augmented the medium-scale (`128 < K <= 800`) Sherman–Morrison shortlist with a guaranteed $O(K \log K)$ dyadic stride cover, per-node best incident pair, lowest-variance anchor edges, and component-representative bridges — fixing flat-tie `np.argpartition` starvation so `K=200` empty start (`n=100`) improves from `114/200` → `200/200` coverage (exact perfect matching) and `50 obs + 150 isolated` under default `prior=1e-4` improves from `59` disconnected components → `1` single connected component.
+  - `schedule.py`: added $O(K + |E|)$ Union-Find connected-component inference in `_active_pairs_large()` (`K > 800`) when `comp_ids` is `None` and high-uncertainty/unanchored nodes exist, fixing `K=900` (`50 obs + 850 isolated`) fragmentation under default `prior=1e-4` from `213` disconnected islands → `1` single connected component.
+  - `schedule.py`, `agreement.py`, `eval.py` & `backends/mock.py`: normalized `None`/non-numeric parameter validation to clean `ValueError` (instead of `TypeError`) and coerced `objective=None` to `""` in `real_suite()` (`657` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -587,4 +591,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 148).
+Last commit: see `git log -1` (Audit cycle 149).

@@ -62,6 +62,7 @@ class SyntheticJudge(JudgeBackend):
             raise TypeError(f"latent must be a dict, got {type(latent).__name__}")
         if overall is not None and not isinstance(overall, dict):
             raise TypeError(f"overall must be a dict or None, got {type(overall).__name__}")
+        parsed_params: dict[str, float] = {}
         for pname, pval in (
             ("beta", beta),
             ("overconfidence", overconfidence),
@@ -69,22 +70,35 @@ class SyntheticJudge(JudgeBackend):
             ("opinion_noise", opinion_noise),
             ("call_noise", call_noise),
         ):
-            if isinstance(pval, bool) or not math.isfinite(float(pval)):
+            if pval is None or isinstance(pval, bool):
                 raise ValueError(f"{pname} must be a finite number, got {pval!r}")
-        if float(opinion_noise) < 0.0:
+            try:
+                fv = float(pval)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{pname} must be a finite number, got {pval!r}") from exc
+            if not math.isfinite(fv):
+                raise ValueError(f"{pname} must be a finite number, got {pval!r}")
+            parsed_params[pname] = fv
+        if parsed_params["opinion_noise"] < 0.0:
             raise ValueError(f"opinion_noise must be >= 0, got {opinion_noise!r}")
-        if float(call_noise) < 0.0:
+        if parsed_params["call_noise"] < 0.0:
             raise ValueError(f"call_noise must be >= 0, got {call_noise!r}")
-        if isinstance(seed, (bool, float)) or int(seed) < 0:
+        if seed is None or isinstance(seed, (bool, float)):
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+        try:
+            seed_i = int(seed)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}") from exc
+        if seed_i < 0:
             raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
         self.latent = latent
         self.questions = questions or {}
-        self.beta = float(beta)
-        self.overconfidence = float(overconfidence)
-        self.position_bias = float(position_bias)
-        self.opinion_noise = float(opinion_noise)
-        self.call_noise = float(call_noise)
-        self.seed = int(seed)
+        self.beta = parsed_params["beta"]
+        self.overconfidence = parsed_params["overconfidence"]
+        self.position_bias = parsed_params["position_bias"]
+        self.opinion_noise = parsed_params["opinion_noise"]
+        self.call_noise = parsed_params["call_noise"]
+        self.seed = seed_i
         self.overall = overall
         self._rng = np.random.default_rng(self.seed)
         self._rng_lock = threading.Lock()
@@ -116,31 +130,32 @@ class SyntheticJudge(JudgeBackend):
                 return d
         return None
 
+    @staticmethod
+    def _finite_scalar(val, label: str) -> float:
+        if val is None or isinstance(val, bool):
+            raise ValueError(f"{label} must be a finite number, got {val!r}")
+        try:
+            fv = float(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} must be a finite number, got {val!r}") from exc
+        if not math.isfinite(fv):
+            raise ValueError(f"{label} must be a finite number, got {val!r}")
+        return fv
+
     def _value(self, item: str, dim: str | None) -> float:
         if dim is None:
             if self.overall is not None:
-                val = self.overall[item]
-                if isinstance(val, bool) or not math.isfinite(float(val)):
-                    raise ValueError(f"synthetic judge overall[{item!r}] must be a finite number, got {val!r}")
-                return float(val)
+                return self._finite_scalar(self.overall[item], f"synthetic judge overall[{item!r}]")
             entry = self.latent[item]
             if isinstance(entry, dict):
                 if not entry:
                     raise ValueError(f"synthetic judge latent[{item!r}] has no dimensions")
-                vals: list[float] = []
-                for dv in entry.values():
-                    if isinstance(dv, bool) or not math.isfinite(float(dv)):
-                        raise ValueError(f"synthetic judge latent[{item!r}] contains non-finite value {dv!r}")
-                    vals.append(float(dv))
+                vals = [self._finite_scalar(dv, f"synthetic judge latent[{item!r}]") for dv in entry.values()]
                 return float(sum(vals) / len(vals))
-            if isinstance(entry, bool) or not math.isfinite(float(entry)):
-                raise ValueError(f"synthetic judge latent[{item!r}] must be a finite number or dict, got {entry!r}")
-            return float(entry)
+            return self._finite_scalar(entry, f"synthetic judge latent[{item!r}]")
         entry = self.latent[item]
         val = entry[dim] if isinstance(entry, dict) else entry
-        if isinstance(val, bool) or not math.isfinite(float(val)):
-            raise ValueError(f"synthetic judge latent[{item!r}][{dim!r}] must be a finite number, got {val!r}")
-        return float(val)
+        return self._finite_scalar(val, f"synthetic judge latent[{item!r}][{dim!r}]")
 
     def _opinion(self, a: str, b: str, dim) -> float:
         """Persistent antisymmetric per-pair error."""

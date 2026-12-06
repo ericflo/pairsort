@@ -31,10 +31,47 @@ import numpy as np
 from .calibrate import sigmoid
 
 
+def _as_int(val, name: str, *, min_val: int | None = None) -> int:
+    if val is None or isinstance(val, (bool, float)):
+        raise ValueError(f"{name} must be an integer, got {val!r}")
+    try:
+        iv = int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer, got {val!r}") from exc
+    if min_val is not None and iv < min_val:
+        if min_val == 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {val!r}")
+        raise ValueError(f"{name} must be an integer >= {min_val}, got {val!r}")
+    return iv
+
+
+def _graph_components(k: int, edges: set[tuple[int, int]]) -> np.ndarray:
+    """Compute connected-component ids in O(K + |E|) via Union-Find with path compression."""
+    parent = list(range(k))
+    for a, b in edges:
+        if 0 <= a < k and 0 <= b < k:
+            ra, rb = a, b
+            while parent[ra] != ra:
+                parent[ra] = parent[parent[ra]]
+                ra = parent[ra]
+            while parent[rb] != rb:
+                parent[rb] = parent[parent[rb]]
+                rb = parent[rb]
+            if ra != rb:
+                parent[rb] = ra
+    out = np.empty(k, dtype=int)
+    for i in range(k):
+        r = i
+        while parent[r] != r:
+            parent[r] = parent[parent[r]]
+            r = parent[r]
+        out[i] = r
+    return out
+
+
 def round_robin(k: int) -> list[tuple[int, int]]:
-    if isinstance(k, (bool, float)) or int(k) < 0:
-        raise ValueError(f"k must be a non-negative integer, got {k!r}")
-    return list(itertools.combinations(range(int(k)), 2))
+    k_i = _as_int(k, "k", min_val=0)
+    return list(itertools.combinations(range(k_i), 2))
 
 
 def _norm(i: int, j: int) -> tuple[int, int]:
@@ -53,13 +90,10 @@ def _valid_pair_set(pairs, k: int) -> set[tuple[int, int]]:
 
 def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int, int]]:
     """Balanced random pairs: repeated random perfect matchings, no repeats."""
-    if isinstance(k, (bool, float)) or isinstance(n_pairs, (bool, float)):
-        raise ValueError(f"k and n_pairs must be integers, got k={k!r}, n_pairs={n_pairs!r}")
+    k = _as_int(k, "k", min_val=0)
+    n_pairs = _as_int(n_pairs, "n_pairs")
     if seed is not None and isinstance(seed, (bool, float)):
         raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
-    k, n_pairs = int(k), int(n_pairs)
-    if k < 0:
-        raise ValueError(f"k must be non-negative, got {k}")
     if k < 2 or n_pairs <= 0:
         return []
     rng = np.random.default_rng(seed)
@@ -93,9 +127,7 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
     """One Swiss round: sort by strength, pair each item with its nearest
     not-yet-met neighbour below it."""
     if n_pairs is not None:
-        if isinstance(n_pairs, (bool, float)):
-            raise ValueError(f"n_pairs must be an integer or None, got {n_pairs!r}")
-        n_pairs = int(n_pairs)
+        n_pairs = _as_int(n_pairs, "n_pairs")
     if seed is not None and isinstance(seed, (bool, float)):
         raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
     rng = np.random.default_rng(seed)
@@ -173,6 +205,12 @@ def _active_pairs_large(
                     cands_set.add(p)
 
     # Disconnected-component bridge seeding (O(C) pairs for large C, full reps for small C <= 32).
+    # When prior > 0 (comp_ids is None), infer disconnected graph components from asked_set if
+    # high-uncertainty/unanchored nodes exist so floating islands are bridged into one graph.
+    if comp_ids is None and m > 1 and (asked_set or float(np.max(se_fin[order])) >= 10.0):
+        inferred = _graph_components(len(ls), asked_set)
+        if len({int(inferred[idx]) for idx in order}) > 1:
+            comp_ids = inferred
     comp_cur: np.ndarray | None = None
     n_rem_comps = 1
     if comp_ids is not None and len(comp_ids) == len(ls):
@@ -275,14 +313,11 @@ def active_pairs(
     """
     ls = np.asarray(coupled.log_strength, dtype=float)
     k = len(ls)
-    if isinstance(n_pairs, (bool, float)):
-        raise ValueError(f"n_pairs must be an integer, got {n_pairs!r}")
-    if top_m is not None and isinstance(top_m, (bool, float)):
-        raise ValueError(f"top_m must be an integer or None, got {top_m!r}")
+    n_pairs = _as_int(n_pairs, "n_pairs")
+    if top_m is not None:
+        top_m = _as_int(top_m, "top_m")
     if focus_top_k is not None:
-        if isinstance(focus_top_k, (bool, float)) or int(focus_top_k) < 1:
-            raise ValueError(f"focus_top_k must be an integer >= 1, got {focus_top_k!r}")
-        focus_top_k = int(focus_top_k)
+        focus_top_k = _as_int(focus_top_k, "focus_top_k", min_val=1)
     if k < 2 or n_pairs <= 0:
         return []
     asked_set = _valid_pair_set(asked, k)
@@ -416,9 +451,49 @@ def active_pairs(
             top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
         else:
             top_idx = np.arange(len(s_all), dtype=int)
-        top_idx.sort()
-        ci = ci_all[top_idx]
-        cj = cj_all[top_idx]
+        # Augment global top-m_keep shortlist with a guaranteed O(K log K) per-item dyadic cover
+        # + per-node best incident pair + anchor bridges so flat/tied high-variance scores never
+        # starve untouched items or leave floating components unbridged.
+        keep_mask = np.zeros((k, k), dtype=bool)
+        keep_mask[ci_all[top_idx], cj_all[top_idx]] = True
+        ord_p = np.array(
+            sorted(pool, key=lambda idx: (-float(diag0[idx]), -float(ls[idx]), idx)),
+            dtype=int,
+        )
+        m_p = len(ord_p)
+        step = 1
+        while step < m_p:
+            v_arr = np.roll(ord_p, -step)
+            keep_mask[np.minimum(ord_p, v_arr), np.maximum(ord_p, v_arr)] = True
+            step <<= 1
+        if m_p > 1:
+            anchor = int(ord_p[-1])
+            others_arr = ord_p[:-1]
+            keep_mask[np.minimum(others_arr, anchor), np.maximum(others_arr, anchor)] = True
+        sym_score = np.where(avail | avail.T, np.maximum(init_score, init_score.T), -1.0)
+        best_nb = np.argmax(sym_score, axis=1)
+        row_idx = np.arange(k, dtype=int)
+        valid_nb = sym_score[row_idx, best_nb] >= 0.0
+        if np.any(valid_nb):
+            u_nb = row_idx[valid_nb]
+            v_nb = best_nb[valid_nb]
+            keep_mask[np.minimum(u_nb, v_nb), np.maximum(u_nb, v_nb)] = True
+        if comp_cur is not None and n_rem_comps > 1:
+            comp_reps: dict[int, int] = {}
+            for idx in ord_p.tolist():
+                cid = int(comp_cur[idx])
+                if cid not in comp_reps:
+                    comp_reps[cid] = idx
+            reps = list(comp_reps.values())
+            n_r = len(reps)
+            if n_r > 1:
+                for c_pos in range(n_r):
+                    for target in (reps[(c_pos + 1) % n_r], reps[0]):
+                        if reps[c_pos] != target:
+                            a_r, b_r = _norm(reps[c_pos], target)
+                            keep_mask[a_r, b_r] = True
+        keep_mask &= avail
+        ci, cj = np.nonzero(keep_mask)
         w_cand = W[ci, cj]
         r_cand = R[ci, cj] if R is not None else None
         var_cand = var0[ci, cj].copy()
@@ -497,14 +572,12 @@ STRATEGIES = ("round_robin", "random", "swiss", "active", "referee")
 
 def default_budget(k: int, strategy: str) -> int:
     """Unique-pair budget used when the caller does not pass one."""
-    if isinstance(k, (bool, float)) or int(k) < 0:
-        raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    k = _as_int(k, "k", min_val=0)
     if not isinstance(strategy, str):
         raise ValueError(f"unknown pair strategy {strategy!r}")
     strat = strategy.strip().replace("-", "_")
     if strat not in ("auto",) + STRATEGIES:
         raise ValueError(f"unknown pair strategy {strategy!r}")
-    k = int(k)
     if k < 2:
         return 0
     total = k * (k - 1) // 2
