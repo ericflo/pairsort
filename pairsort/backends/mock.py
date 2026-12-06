@@ -160,8 +160,20 @@ class SyntheticJudge(JudgeBackend):
         """Simulated referee: prefers high-information pairs; says STOP once the
         ranking has been stable (Kendall tau vs previous >= 0.97 twice)."""
         stab = state.get("stability") if isinstance(state, dict) else None
-        taus = [h.get("kendall_tau_vs_previous") for h in (stab or []) if isinstance(h, dict)]
-        taus = [t for t in taus if t is not None]
+        taus: list[float] = []
+        if isinstance(stab, (list, tuple)):
+            for h in stab:
+                if not isinstance(h, dict):
+                    continue
+                raw_t = h.get("kendall_tau_vs_previous")
+                if raw_t is None or isinstance(raw_t, bool):
+                    continue
+                try:
+                    ft = float(raw_t)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(ft):
+                    taus.append(ft)
         stable = len(taus) >= 2 and min(taus[-2:]) >= 0.97
         infos: dict[str, float] = {}
         bridge_keys: list[str] = []
@@ -172,7 +184,10 @@ class SyntheticJudge(JudgeBackend):
                 continue
             m = re.search(r"info=([0-9.eE+-]+)", sv)
             if m:
-                val = float(m.group(1))
+                try:
+                    val = float(m.group(1))
+                except ValueError:
+                    continue
                 if math.isfinite(val) and val >= 0.0:
                     infos[k] = val
         if bridge_keys:

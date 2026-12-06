@@ -37,6 +37,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -128,14 +129,31 @@ def ballots_from_github(repo: str, label: str = "human-ballot", limit: int = 100
          "--json", "number,body,author,createdAt"],
         check=True, capture_output=True, text=True,
     ).stdout
+    try:
+        issues = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid JSON from gh issue list: {exc}") from None
+    if not isinstance(issues, list):
+        raise ValueError(f"expected JSON list from gh issue list, got {type(issues).__name__}")
     out = []
-    for issue in json.loads(raw):
-        b = parse_ballot(issue.get("body") or "")
+    for idx, issue in enumerate(issues):
+        if not isinstance(issue, dict):
+            continue
+        body = issue.get("body")
+        b = parse_ballot(body if isinstance(body, str) else "")
         if b:
-            b.setdefault("ballot_id", f"issue-{issue['number']}")
-            b["source"] = f"{repo}#{issue['number']}"
+            num = issue.get("number")
+            valid_num = num is not None and not isinstance(num, (bool, dict, list, tuple, set))
+            b.setdefault("ballot_id", f"issue-{num}" if valid_num else f"issue-idx-{idx}")
+            b["source"] = f"{repo}#{num}" if valid_num else repo
             out.append(b)
     return out
+
+
+def _clean_vote_field(val) -> str:
+    if val is None or isinstance(val, (bool, dict, list, tuple, set)):
+        return ""
+    return str(val).strip()
 
 
 def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, dims: set[str] | None = None) -> list[Vote]:
@@ -144,7 +162,7 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
     for b in ballots:
         if not isinstance(b, dict):
             continue
-        bid = str(b.get("ballot_id") or id(b))
+        bid = _clean_vote_field(b.get("ballot_id")) or str(id(b))
         if bid in seen:
             continue
         seen.add(bid)
@@ -154,13 +172,15 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
         for v in raw_votes:
             if not isinstance(v, dict):
                 continue
-            pick = str(v.get("pick", "")).strip().upper()
+            raw_pick = v.get("pick")
+            if not isinstance(raw_pick, str):
+                continue
+            pick = raw_pick.strip().upper()
             if pick not in ("A", "B"):
                 continue
-            raw_a, raw_b, raw_d = v.get("a"), v.get("b"), v.get("dim")
-            if raw_a is None or raw_b is None or raw_d is None:
-                continue
-            a, bb, d = str(raw_a), str(raw_b), str(raw_d)
+            a = _clean_vote_field(v.get("a"))
+            bb = _clean_vote_field(v.get("b"))
+            d = _clean_vote_field(v.get("dim"))
             if not a or not bb or not d or a == bb:
                 continue
             if (valid_ids is not None and (a not in valid_ids or bb not in valid_ids)) or (dims is not None and d not in dims):
@@ -372,7 +392,12 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
 
 def plot_agreement(report: dict, path) -> None:
     """Bar chart of per-judge agreement with humans (95% Wilson CI) + kappa labels."""
-    import matplotlib
+    try:
+        import matplotlib
+    except ImportError as exc:
+        raise ImportError(
+            "matplotlib is required to plot agreement figures — install with 'pip install pairsort[plots]'"
+        ) from exc
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -424,7 +449,11 @@ def main(argv=None) -> int:
     ap.add_argument("--ballots", nargs="*", default=[], help="ballot JSON files / globs")
     ap.add_argument("--github", help="owner/repo to read `human-ballot` issues from (needs gh)")
     ap.add_argument("--out", default="docs/data/agreement.json")
-    ap.add_argument("--figure", default="docs/figures/agreement.png")
+    ap.add_argument(
+        "--figure",
+        default="docs/figures/agreement.png",
+        help="output plot path (requires pairsort[plots]; pass '' to skip plotting)",
+    )
     args = ap.parse_args(argv)
     judges_path = Path(args.judges)
     if not judges_path.exists():
@@ -432,8 +461,8 @@ def main(argv=None) -> int:
     if judges_path.is_dir():
         raise SystemExit(f"error: judges path is a directory, not a file: {judges_path}")
     try:
-        site = json.loads(judges_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        site = json.loads(judges_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise SystemExit(f"error: could not read judges file {judges_path}: {exc}") from None
     if not isinstance(site, dict) or not isinstance(site.get("judges"), dict):
         raise SystemExit(f"error: {judges_path} must be a JSON object with a 'judges' mapping")
@@ -463,9 +492,16 @@ def main(argv=None) -> int:
 
     rep = agreement_report(judges, votes)
     _atomic_write_text(Path(args.out), json.dumps(_finite(rep), indent=1, allow_nan=False) + "\n")
-    if rep["n_votes"]:
-        Path(args.figure).parent.mkdir(parents=True, exist_ok=True)
-        plot_agreement(rep, args.figure)
+    fig_arg = args.figure.strip() if isinstance(args.figure, str) else ""
+    if rep["n_votes"] and fig_arg:
+        try:
+            Path(fig_arg).parent.mkdir(parents=True, exist_ok=True)
+            plot_agreement(rep, fig_arg)
+        except ImportError:
+            print(
+                "note: skipping agreement figure (install matplotlib via 'pip install pairsort[plots]' to render plots)",
+                file=sys.stderr,
+            )
     print(f"{rep['n_ballots']} ballots, {rep['n_votes']} decisive votes")
     for r in rep["leaderboard"]:
         if r["votes"]:

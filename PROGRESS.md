@@ -532,6 +532,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `cli.py`: guarded `_iter_cache_entries()`, `cache stats`, and `cache clear` (`missing_ok=True`) against concurrent `OSError`/vanishing entries, stripped leading UTF-8 BOM `\ufeff` from piped stdin in `_read_items("-")`, and rejected blank `--question` before backend construction in `cmd_judge()` (`599` tests passing).
 - **Cycle 131 — First-Call Low-Mass Logprobs Preservation & IPv6 `OLLAMA_HOST` Normalization**:
   - `backends/providers.py`: preserved the `supported` signal during the initial `_logprobs_ok is None` probe in `OpenAICompatJudge` and `GeminiJudge` (sync + async) so a single low-mass first question falls back to verbal for that question only (with zero duplicate request) instead of permanently disabling logprobs calibration across the rest of the run; bracketed IPv6 hostnames (`[::1]`, `[2001:db8::1]`) in `_normalize_ollama_host()` to prevent invalid `http://::1:11434/v1` URLs (`602` tests passing).
+- **Cycle 132 — Minimal-Install `agreement` CLI Degradation, BOM/GitHub/Vote Hardening & `SyntheticJudge._referee` Resilience**:
+  - `agreement.py`: degraded gracefully when optional `matplotlib` (`pairsort[plots]`) is absent (raising an actionable `ImportError` in `plot_agreement()` and logging a stderr note while exiting 0 in `main()`) and skipped plotting on `--figure ""`; read `--judges` with `utf-8-sig` + `UnicodeDecodeError` handling; validated `gh` JSON list/issue shapes in `ballots_from_github()` and rejected boolean/container/blank vote fields in `votes_from_ballots()`.
+  - `backends/mock.py`: hardened `SyntheticJudge._referee()` against non-list `stability`, boolean/non-finite `kendall_tau_vs_previous`, and malformed `info=` float tokens (`605` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -539,4 +542,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 131).
+Last commit: see `git log -1` (Audit cycle 132).
