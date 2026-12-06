@@ -44,6 +44,16 @@ SYSTEM_VERBAL = (
 # we never hardcode provider price tables that would silently go stale).
 
 
+def _safe_nonneg_int(val, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        f = float(val)
+        return int(f) if (math.isfinite(f) and f >= 0.0) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def estimate_token_cost(
     input_tokens: int,
     output_tokens: int,
@@ -54,13 +64,18 @@ def estimate_token_cost(
     cached_discount: float = 0.1,
 ) -> float:
     """Compute USD cost from token counts and caller-supplied per-1M rates."""
-    cached = max(0, min(int(cached_input_tokens), int(input_tokens)))
-    uncached = max(0, int(input_tokens) - cached)
-    return (
-        uncached * float(input_usd_per_1m)
-        + cached * float(input_usd_per_1m) * float(cached_discount)
-        + max(0, int(output_tokens)) * float(output_usd_per_1m)
-    ) / 1_000_000.0
+    r_in = float(input_usd_per_1m)
+    r_out = float(output_usd_per_1m)
+    disc = float(cached_discount)
+    if not (math.isfinite(r_in) and r_in >= 0.0 and math.isfinite(r_out) and r_out >= 0.0):
+        raise ValueError(f"token pricing rates must be finite and >= 0, got ({input_usd_per_1m!r}, {output_usd_per_1m!r})")
+    if not (math.isfinite(disc) and 0.0 <= disc <= 1.0):
+        raise ValueError(f"cached_discount must be finite and in [0, 1], got {cached_discount!r}")
+    in_tok = max(0, int(input_tokens))
+    out_tok = max(0, int(output_tokens))
+    cached = max(0, min(int(cached_input_tokens), in_tok))
+    uncached = max(0, in_tok - cached)
+    return (uncached * r_in + cached * r_in * disc + out_tok * r_out) / 1_000_000.0
 
 
 # ----------------------------------------------------------------------------
@@ -479,11 +494,15 @@ class OpenAICompatJudge(_HTTPJudgeBase):
 
     def _record_usage(self, data: dict) -> None:
         self.usage.add(requests=1)
-        u = data.get("usage") or {}
-        in_tok = int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
-        out_tok = int(u.get("completion_tokens") or u.get("output_tokens") or 0)
-        details = u.get("prompt_tokens_details") or {}
-        cached_tok = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or 0)
+        raw_u = data.get("usage")
+        u = raw_u if isinstance(raw_u, dict) else {}
+        in_tok = _safe_nonneg_int(u.get("prompt_tokens") if u.get("prompt_tokens") is not None else u.get("input_tokens"))
+        out_tok = _safe_nonneg_int(u.get("completion_tokens") if u.get("completion_tokens") is not None else u.get("output_tokens"))
+        raw_details = u.get("prompt_tokens_details")
+        details = raw_details if isinstance(raw_details, dict) else {}
+        cached_tok = _safe_nonneg_int(
+            details.get("cached_tokens") if details.get("cached_tokens") is not None else u.get("prompt_cache_hit_tokens")
+        )
         raw_cost = u.get("cost")
         if raw_cost is not None:
             try:
@@ -873,11 +892,12 @@ class AnthropicJudge(_HTTPJudgeBase):
 
     def _record_and_parse(self, data: dict, keys: list[str], letters: str) -> dict[str, float]:
         self.usage.add(requests=1)
-        u = data.get("usage") or {}
-        in_tok = int(u.get("input_tokens") or 0)
-        cache_read = int(u.get("cache_read_input_tokens") or 0)
-        cache_create = int(u.get("cache_creation_input_tokens") or 0)
-        out_tok = int(u.get("output_tokens") or 0)
+        raw_u = data.get("usage")
+        u = raw_u if isinstance(raw_u, dict) else {}
+        in_tok = _safe_nonneg_int(u.get("input_tokens"))
+        cache_read = _safe_nonneg_int(u.get("cache_read_input_tokens"))
+        cache_create = _safe_nonneg_int(u.get("cache_creation_input_tokens"))
+        out_tok = _safe_nonneg_int(u.get("output_tokens"))
         total_in = in_tok + cache_read + cache_create
         cost = (
             estimate_token_cost(
@@ -892,7 +912,11 @@ class AnthropicJudge(_HTTPJudgeBase):
         # Extract structured tool_use output first, falling back to text parsing.
         dist: dict[str, float] | None = None
         text_parts: list[str] = []
-        for block in data.get("content") or []:
+        raw_content = data.get("content")
+        blocks = raw_content if isinstance(raw_content, list) else []
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
                 raw_probs = block["input"].get("probabilities") or block["input"]
                 if isinstance(raw_probs, dict):
@@ -1052,10 +1076,11 @@ class GeminiJudge(_HTTPJudgeBase):
 
     def _record_usage(self, data: dict) -> None:
         self.usage.add(requests=1)
-        u = data.get("usageMetadata") or {}
-        in_tok = int(u.get("promptTokenCount") or 0)
-        out_tok = int(u.get("candidatesTokenCount") or 0) + int(u.get("thoughtsTokenCount") or 0)
-        cached = int(u.get("cachedContentTokenCount") or 0)
+        raw_u = data.get("usageMetadata")
+        u = raw_u if isinstance(raw_u, dict) else {}
+        in_tok = _safe_nonneg_int(u.get("promptTokenCount"))
+        out_tok = _safe_nonneg_int(u.get("candidatesTokenCount")) + _safe_nonneg_int(u.get("thoughtsTokenCount"))
+        cached = _safe_nonneg_int(u.get("cachedContentTokenCount"))
         cost = (
             estimate_token_cost(
                 in_tok, out_tok, input_usd_per_1m=self.pricing[0], output_usd_per_1m=self.pricing[1],

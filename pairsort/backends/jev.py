@@ -44,7 +44,20 @@ class _EndpointUnsupported(BackendUnavailable):
 
 def _strip_v1_suffix(url: str) -> str:
     u = url.rstrip("/")
-    return u[:-3] if u.endswith("/v1") else u
+    for suffix in ("/v1/systemone", "/v1/decisions", "/v1/chat/completions", "/v1"):
+        if u.endswith(suffix):
+            return u[: -len(suffix)]
+    return u
+
+
+def _safe_int(v, default: int = 0) -> int:
+    if v is None or isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+        return int(f) if math.isfinite(f) and f >= 0.0 else default
+    except (TypeError, ValueError):
+        return default
 
 
 class JevWireJudge(_HTTPJudgeBase):
@@ -76,7 +89,12 @@ class JevWireJudge(_HTTPJudgeBase):
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
-        self.base_url = base_url.rstrip("/")
+        raw_base = base_url.rstrip("/")
+        if path and raw_base.endswith(path):
+            raw_base = raw_base[: -len(path)]
+        elif path.startswith("/v1/") and raw_base.endswith("/v1"):
+            raw_base = raw_base[:-3]
+        self.base_url = raw_base
         self.path = path
         self.model = model
         self._key = api_key
@@ -132,9 +150,12 @@ class JevWireJudge(_HTTPJudgeBase):
             payload = data["result"]
 
         self.usage.add(requests=1)
-        u = payload.get("usage") or data.get("usage") or {}
-        in_tok = int(u.get("input_tokens") if u.get("input_tokens") is not None else (u.get("prompt_tokens") or 0))
-        out_tok = int(u.get("output_tokens") if u.get("output_tokens") is not None else (u.get("completion_tokens") or 0))
+        raw_u = payload.get("usage") if isinstance(payload.get("usage"), dict) else data.get("usage")
+        u = raw_u if isinstance(raw_u, dict) else {}
+        raw_in = u.get("input_tokens") if u.get("input_tokens") is not None else u.get("prompt_tokens")
+        raw_out = u.get("output_tokens") if u.get("output_tokens") is not None else u.get("completion_tokens")
+        in_tok = _safe_int(raw_in, 0)
+        out_tok = _safe_int(raw_out, 0)
         self.usage.add(
             input_tokens=in_tok,
             output_tokens=out_tok,
@@ -519,7 +540,7 @@ class VLLMJudge(JudgeBackend):
         raw_url = (base_url or os.environ.get("VLLM_BASE_URL") or "http://127.0.0.1:8000/v1").rstrip("/")
         self.base_url = raw_url
         self._root_url = _strip_v1_suffix(raw_url)
-        self._chat_url = raw_url if raw_url.endswith("/v1") else f"{raw_url}/v1"
+        self._chat_url = f"{self._root_url}/v1"
         self._model_resolved = bool(model or os.environ.get("VLLM_MODEL"))
         self.model = model or os.environ.get("VLLM_MODEL") or "default"
         self._key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")

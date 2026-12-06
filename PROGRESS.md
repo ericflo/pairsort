@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 320 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 324 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -278,6 +278,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py` & `calibrate.py`: replaced in-place writes in `SortResult.save()` and `Profile.save()` with atomic sibling temp-file write + `os.replace()` (preserving existing persisted files on crashes/interrupts); validated item dict shape, unique IDs, duplicate dims, and finite `fused_log_strength` in `SortResult.from_dict()`.
   - `backends/providers.py`: updated `OpenAICompatJudge._extract_chat_text()` to parse list-shaped typed `message.content` blocks while stripping thinking/reasoning blocks.
   - `serve.py` & `api.py`: required list-typed `criteria` for `score` questions in `handle_systemone()`, rejected duplicate question names in list-shaped `handle_decisions()`, allowed `max_requests=0` (cache-only) while rejecting booleans/negatives in `_per_request_caps()`, and validated columns against the union of keys across sparse `list[dict]` inputs in `sort_dataframe()` (`320` tests passing).
+- **Cycle 49 — GitHub Pages `v1.0.0` Site Overhaul, Endpoint URL Normalization & Pricing/Usage Guards**:
+  - `docs/index.html`: updated `https://ericflo.github.io/pairsort/` for `v1.0.0` — added resolved `2026-09-24` weather eval rows (Jev 86.4% high / 68.3% rain for 2.2¢ vs 5.2–9.9¢ for others), added the "Built for production & agents (`v1.0`)" section covering 20+ judges & `/v1/decisions`, async/`insert`/DataFrames, MCP server, and `pairsort serve`, replaced the stale "Weather resolves Friday" roadmap bullet, and linked `v1.0.0` release.
+  - `backends/jev.py`: normalized full endpoint suffixes (`/v1/systemone`, `/v1/decisions`, `/v1/chat/completions`, `/v1`) in `JevWireJudge`, `DecisionsJudge`, and `VLLMJudge` so full URLs never double-append path segments; hardened `_record_and_parse` against non-dict `usage` and non-numeric token counts.
+  - `backends/_http.py` & `backends/providers.py`: validated finite non-negative `pricing` rates in `_HTTPJudgeBase.__init__` and `estimate_token_cost()` (plus `cached_discount ∈ [0, 1]`), and guarded OpenAI/Anthropic/Gemini usage & Anthropic content block parsers against malformed third-party proxy payloads (`324` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -285,4 +289,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 48).
+Last commit: see `git log -1` (Audit cycle 49).

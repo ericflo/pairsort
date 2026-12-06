@@ -38,7 +38,15 @@ class _HTTPJudgeBase(JudgeBackend):
         self.max_concurrency = int(max_concurrency)
         self.timeout = tf
         self.max_retries = int(max_retries)
-        self.pricing = pricing
+        if pricing is not None:
+            if not isinstance(pricing, (tuple, list)) or len(pricing) != 2:
+                raise ValueError(f"pricing must be a (input_usd_per_1m, output_usd_per_1m) pair, got {pricing!r}")
+            p_in, p_out = float(pricing[0]), float(pricing[1])
+            if not (math.isfinite(p_in) and p_in >= 0.0 and math.isfinite(p_out) and p_out >= 0.0):
+                raise ValueError(f"pricing rates must be finite and >= 0, got {pricing!r}")
+            self.pricing: tuple[float, float] | None = (p_in, p_out)
+        else:
+            self.pricing = None
         self._client: httpx.Client | None = None
         self._aclient: httpx.AsyncClient | None = None
         self._aclient_loop = None

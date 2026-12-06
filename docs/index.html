@@ -6,10 +6,10 @@ layout: null
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>pairsort · sort anything with Jev</title>
-<meta name="description" content="pairsort turns Jev's cheap, calibrated pairwise judgments into one ranking with probabilities. Python library + CLI, MIT.">
-<meta property="og:title" content="pairsort: sort anything with Jev">
-<meta property="og:description" content="Jev judges pairs; pairsort couples them into one ranking with probabilities. 30 judgments for a hundredth of a cent. Python library + CLI, MIT.">
+<title>pairsort · sort anything with Jev &amp; AI judges</title>
+<meta name="description" content="pairsort turns cheap, calibrated pairwise AI judgments (Jev, vLLM /v1/decisions, Cloudflare Clef, Fastino, OpenAI, Anthropic, Gemini) into one ranking with honest probabilities. Python library + CLI + MCP server, MIT.">
+<meta property="og:title" content="pairsort v1.0: sort anything with Jev &amp; AI judges">
+<meta property="og:description" content="Pairwise AI judges coupled into one calibrated ranking with probabilities, confidence intervals, async/insert, MCP server, and /v1/decisions support. Python library + CLI, MIT.">
 <meta property="og:image" content="https://ericflo.github.io/pairsort/figures/verifiable_eval.png">
 <link rel="stylesheet" href="style.css">
 <script>
@@ -33,9 +33,10 @@ layout: null
 
 <main>
 <section class="hero hero-home">
+  <p class="eyebrow">v1.0.0 · Python library · CLI · MCP server · /v1/decisions</p>
   <h1>Sort anything with <span class="accent">Jev</span>.</h1>
-  <p class="lede">Jev judges “which of these two is better?” for a fraction of a cent. pairsort turns its answers into
-    one ranking with honest probabilities.</p>
+  <p class="lede">Jev judges “which of these two is better?” for a fraction of a cent. pairsort turns pairwise answers from
+    Jev — or 20+ decision APIs and LLM judges — into one ranking with honest probabilities and confidence intervals.</p>
 
   <div class="qs" role="tablist">
     <div class="qs-tabs">
@@ -65,7 +66,8 @@ A local-first notes app
 A tweeting fridge magnet
 EOF</code></pre>
   </div>
-  <p class="hero-proof">Jev is the default judge: set <code>OPENROUTER_API_KEY</code>. Ranking six ideas took
+  <p class="hero-proof">Jev is the default judge (<code>OPENROUTER_API_KEY</code>), or auto-detects Fastino, Cloudflare Clef,
+    OpenAI, Anthropic, Gemini, and local vLLM/Ollama. Ranking six ideas took
     <b>30 Jev judgments, 0.52 s and $0.0001</b> (<a href="#demo">watch it</a>).
     <a href="#blend">Several questions? ↓</a></p>
 </section>
@@ -136,13 +138,18 @@ print(r)   <span class="c"># this table:</span></code></pre>
       <tr><td data-label="eval"><a href="verifiable.html">Exact error counts</a></td><td data-label="Jev">96.4%</td><td data-label="best other">97.2% Gemma 4 31B</td><td data-label="Jev cost" class="cost">2.2¢</td><td data-label="others">6.8–9.7¢</td></tr>
       <tr><td data-label="eval"><a href="runtime.html">Which code runs faster</a></td><td data-label="Jev">97.3%</td><td data-label="best other">97.9% DeepSeek V4.1 Flash</td><td data-label="Jev cost" class="cost">1.2¢</td><td data-label="others">3.2–6.7¢</td></tr>
       <tr><td data-label="eval"><a href="ladder.html">Damage ladder</a></td><td data-label="Jev">94.4%</td><td data-label="best other">96.7% Gemma 4 31B</td><td data-label="Jev cost" class="cost">1.6¢</td><td data-label="others">6.3–32¢</td></tr>
+      <tr><td data-label="eval"><a href="weather.html">Tomorrow's high (35 cities)</a></td><td data-label="Jev">86.4%</td><td data-label="best other">86.9% Gemma 4 31B</td><td data-label="Jev cost" class="cost">2.2¢</td><td data-label="others">5.2–9.9¢</td></tr>
+      <tr><td data-label="eval"><a href="weather.html">Tomorrow's rain (35 cities)</a></td><td data-label="Jev">68.3%</td><td data-label="best other">69.5% Gemma 4 31B</td><td data-label="Jev cost" class="cost">incl.</td><td data-label="others">incl.</td></tr>
       <tr><td data-label="eval"><a href="market.html">Next-day stock returns, Tue</a></td><td data-label="Jev">τ +0.06</td><td data-label="best other">+0.08 Gemma 4 31B</td><td data-label="Jev cost" class="cost">—</td><td data-label="others">—</td></tr>
     </tbody>
   </table>
   </div>
-  <p class="fine">Percentages are pairs ordered correctly (cross-lingual: identical answer in EN/ES/DE/JA). Market rows are
-    Kendall τ against realized returns; neither day is strong evidence yet. Costs are what each judge actually billed for its
-    whole eval (Tuesday re-used cached answers, so its cost is not comparable). On the 100-model Summary Showdown, Jev's 4,800 judgments cost <strong>11¢</strong>; the other judges cost $0.37–$1.55 for the same pairs.</p>
+  <p class="fine">Percentages are pairs ordered correctly (cross-lingual: identical answer in EN/ES/DE/JA). Weather rows
+    resolved on 2026-09-25 against airport METAR reports (all four judges beat the persistence baseline on rain, 64.0%,
+    and Jev ran both high &amp; rain in 38 batched requests for 2.2¢ total). Market rows are Kendall τ against realized
+    returns; neither day is strong evidence yet. Costs are what each judge actually billed for its whole eval (Tuesday
+    re-used cached answers, so its cost is not comparable). On the 100-model Summary Showdown, Jev's 4,800 judgments cost
+    <strong>11¢</strong>; the other judges cost $0.37–$1.55 for the same pairs.</p>
 </section>
 
 <section id="showdown-taste">
@@ -158,15 +165,15 @@ print(r)   <span class="c"># this table:</span></code></pre>
     <p>One hard question (“rank these 100 things”) becomes many easy ones (“which of these two?”), put back together
       with the pairwise-coupling rule of Price, Knerr, Personnaz &amp; Dreyfus (NeurIPS 1994).</p></div>
   <ol class="flow">
-    <li><span class="flow-n">1</span><div><b>Pick informative pairs</b><p>An active schedule asks about the pairs the
-      ranking is least sure of, and stops when it settles. No all-vs-all.</p></div></li>
+    <li><span class="flow-n">1</span><div><b>Pick informative pairs</b><p>Batch D-optimal active selection asks about
+      the pairs the ranking is least sure of, with <code>focus_top_k</code> and <code>stop_confidence</code> early stopping.</p></div></li>
     <li><span class="flow-n">2</span><div><b>Ask both orders</b><p>A-first and B-first are averaged:
       <code class="blk">P<sub>ij</sub> = (q(i,j) + 1 − q(j,i)) / 2</code> which cancels position bias exactly.</p></div></li>
-    <li><span class="flow-n">3</span><div><b>Couple into one ranking</b><p>PKPD Eq. 7 turns pairwise probabilities into
-      a probability per item, even when the judge contradicts itself. Bradley–Terry takes over for large or sparse sets.</p>
+    <li><span class="flow-n">3</span><div><b>Couple with uncertainty</b><p>PKPD Eq. 7, damped-Newton Bradley–Terry
+      (with Laplace covariance &amp; rank intervals), or Wu–Lin–Weng turn noisy votes into calibrated posteriors.</p>
       <p class="eq">P<sub>i</sub> = 1 / ( Σ<sub>j≠i</sub> 1/P<sub>ij</sub> − (K − 2) )</p></div></li>
-    <li><span class="flow-n">4</span><div><b>Blend questions, abstain when unsure</b><p>Each question is coupled
-      separately, then fused. When the top two are too close to call, pairsort says so.</p></div></li>
+    <li><span class="flow-n">4</span><div><b>Blend, tier &amp; abstain</b><p>Each question is coupled separately,
+      fused, and grouped into statistically-separated <code>tiers()</code>. Too close to call? pairsort says so.</p></div></li>
   </ol>
   <details class="worked">
     <summary>Worked example: a judge that goes in circles</summary>
@@ -191,7 +198,34 @@ print(r)   <span class="c"># this table:</span></code></pre>
       </div>
     </div>
   </details>
-  <p class="btn-row"><a class="btn" href="how-it-works.html">The full pipeline</a> <a class="btn" href="judges.html">Other judges: any OpenRouter LLM, open Jev models, your own function</a></p>
+  <p class="btn-row"><a class="btn" href="how-it-works.html">The full pipeline</a> <a class="btn" href="judges.html">20+ judges: Jev, vLLM /v1/decisions, Clef, Fastino, Anthropic, Gemini, juries</a></p>
+</section>
+
+<section id="v1">
+  <div class="section-head"><h2>Built for production &amp; agents (v1.0)</h2>
+    <p>Minimal core (only <code>numpy</code> + <code>httpx</code>), zero-config provider auto-detection, and first-class tooling for pipelines and AI agents.</p></div>
+  <div class="evals">
+    <a class="eval-card" href="judges.html#structured-decisions-apis-vllm-openai-litellm">
+      <span class="eval-kicker">Protocols</span>
+      <b>20+ judges &amp; /v1/decisions</b>
+      <p>Auto-negotiating vLLM (<code>/v1/systemone</code> → <code>/v1/decisions</code> → logprobs), OpenAI Decisions, Cloudflare Clef, Fastino GLiDE, Anthropic, Gemini, 17 OpenAI-compat presets, open models &amp; juries.</p>
+      <span class="eval-link">All judges →</span></a>
+    <a class="eval-card" href="usage.html#python-api">
+      <span class="eval-kicker">Ergonomics</span>
+      <b>Async, insert &amp; DataFrames</b>
+      <p>Native <code>asort</code>/<code>ainsert</code>, atomic <code>save</code>/<code>load</code> to insert new items without re-ranking, Pandas/Polars <code>sort_dataframe()</code>, <code>explain()</code>, and <code>rank_intervals()</code>.</p>
+      <span class="eval-link">Python API →</span></a>
+    <a class="eval-card" href="usage.html#agent--mcp-setup--environment-variables">
+      <span class="eval-kicker">Agents</span>
+      <b>MCP server &amp; tool schemas</b>
+      <p>Built-in stdio MCP server (<code>pairsort mcp</code>), OpenAI/Anthropic/Gemini schemas (<code>pairsort.tools</code>), pre-flight <code>estimate()</code>, and hard <code>max_cost_usd</code> circuit breakers.</p>
+      <span class="eval-link">Agent setup →</span></a>
+    <a class="eval-card" href="judges.html">
+      <span class="eval-kicker">Self-hosted</span>
+      <b>HTTP server &amp; Decision Index</b>
+      <p><code>pairsort serve</code> exposes <code>/v1/decisions</code>, <code>/v1/systemone</code>, <code>/v1/models</code>, and <code>/v1/sort</code> over any backend, plus live Jev Decision Index tracking.</p>
+      <span class="eval-link">Serving &amp; models →</span></a>
+  </div>
 </section>
 
 <section id="explore">
@@ -200,7 +234,7 @@ print(r)   <span class="c"># this table:</span></code></pre>
     <a class="eval-card feature" href="evals.html">
       <span class="eval-kicker">Evidence</span>
       <b>Eight evals, ground truth first</b>
-      <p>Exact counts, stock returns, sandboxed code timings, tomorrow's weather, a damage ladder, four languages, synthetic data.</p>
+      <p>Exact counts, stock returns, sandboxed code timings, resolved METAR weather, a damage ladder, four languages, synthetic data.</p>
       <span class="eval-link">See the results →</span></a>
     <a class="eval-card" href="summary-showdown.html">
       <span class="eval-kicker">Play</span>
@@ -215,19 +249,21 @@ print(r)   <span class="c"># this table:</span></code></pre>
     <a class="eval-card" href="usage.html">
       <span class="eval-kicker">Docs</span>
       <b>Usage &amp; API</b>
-      <p>Budgets, active and referee schedules, meta-judges, calibration, every backend, the full CLI.</p>
+      <p>CLI, async Python API, incremental insert, calibration, active &amp; referee budgets, MCP server, HTTP API.</p>
       <span class="eval-link">Read the docs →</span></a>
   </div>
 </section>
 
 <section id="roadmap">
-  <div class="section-head"><h2>What's next</h2></div>
+  <div class="section-head"><h2>What's ongoing</h2></div>
   <ul class="roadmap">
-    <li><b>Weather resolves Friday.</b> 35 cities ranked by tomorrow's heat and rain, committed before the day starts,
-      scored against airport sensors from 2026-09-25.</li>
+    <li><b>Resolved weather &amp; daily rounds.</b> The 2026-09-24 35-city forecast resolved against airport METAR reports
+      (<a href="weather.html">all judges beat persistence on rain</a>); new forecast/resolve rounds run via GitHub Actions.</li>
     <li><b>More market sessions.</b> Two days is not evidence. Each new session gets added as it resolves.</li>
     <li><b>Humans vs judges.</b> Every submitted <a href="summary-showdown.html">showdown</a> ballot grows the agreement study.</li>
-    <li><b>Open Jev models, locally.</b> Running the in-process adapters (Laya, Decider, NanoJev, Verdict) against real checkpoints.</li>
+    <li><b>Open decision-model benchmarks.</b> v1.0 ships the Jev Decision Index registry + live leaderboard
+      (<code>pairsort backends --live</code>), native vLLM <code>/v1/decisions</code>, and local adapters (Laya, Decider,
+      NanoJev, Verdict) — next up is publishing reproducible local-checkpoint benchmarks.</li>
   </ul>
   <p class="fine">Ideas and PRs welcome on <a href="https://github.com/ericflo/pairsort/issues">GitHub</a>.</p>
 </section>
@@ -238,7 +274,8 @@ print(r)   <span class="c"># this table:</span></code></pre>
     <a href="https://proceedings.neurips.cc/paper_files/paper/1994/file/210f760a89db30aa72ca258a3483cc7f-Paper.pdf">PDF</a></p>
   <p><a href="quickstart.html">Quickstart</a> · <a href="usage.html">Usage</a> · <a href="how-it-works.html">How it works</a> ·
     <a href="judges.html">Judges</a> · <a href="evals.html">Evals</a> · <a href="summary-showdown.html">Summary Showdown</a> ·
-    MIT · <a href="https://github.com/ericflo/pairsort">GitHub</a> · <a href="https://pypi.org/project/pairsort/">PyPI</a></p>
+    <a href="https://github.com/ericflo/pairsort/releases/tag/v1.0.0">v1.0.0</a> · MIT ·
+    <a href="https://github.com/ericflo/pairsort">GitHub</a> · <a href="https://pypi.org/project/pairsort/">PyPI</a></p>
 </footer>
 <script src="home.js"></script>
 </body>
