@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 454 passing (`pytest`, offline, ~10.0 s).
+- **Tests**: 458 passing (`pytest`, offline, ~10.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -399,6 +399,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `eval.py` & `sorter.py`: used a dedicated `kept` counter in `_oriented()` and `real_suite()` for exact 50/50 class balance even across strided ties/NaNs; rejected 2D `truth` arrays, handled dirty dict `truth` values, and broadened `cache` annotation in `audit_judge()`; rejected float/bool params in `synthetic_world()` and `synthetic_suite()`; replaced the codebase's last `pr * (1 - pr)` with `exp(-|d|) / (1 + exp(-|d|))^2` and aligned non-finite `se` fallback (`100.0`) in `_insert_active_pairs()` (`450` tests passing).
 - **Cycle 88 — Multi-Dim Fused `component_ids`, Tail-Exact Meta Blending, Underflow-Free `_logreg` & Honest Referee Info**:
   - `blend.py`: added `_fuse_component_ids()` and `_merge_component_ids()` union-find helpers so multi-dimension `LinearBlend.fuse()`, `_meta_judge_post()`, and `_pairwise_meta_post()` preserve exact cross-component unidentifiability; updated `_meta_judge_post()` directly in log-strength space (`logsumexp`) so tail items keep exact relative ordering even under softmax underflow; upgraded `_logreg()` and `_pairwise_meta_post()` to cancellation-/underflow-free `exp(-|z|)` derivatives and rejected float `iters` and 2D `truth`/`labels`; formatted infinite `pair_stderr` explicitly as `info=high (unobserved/bridge)` in `_referee_prep()` (`454` tests passing).
+- **Cycle 89 — `PairSorter` Lifecycle & Guard Parity, Clean CLI Errors/Audit Recovery & Whitespace-Only Key Hardening**:
+  - `sorter.py`: emitted balanced `"start"`/`"stop"`/`"done"` `on_event` lifecycles on `K == 1` and mid-loop `BudgetExceededError` recovery in `sort()`/`asort()`; reported `"fixed pairs (N) judged"` for explicit `pairs=` instead of `"max_pairs budget (N) reached"`; validated `seed`, `both_orders`, `adaptive`, `progress`, `on_round`, and `on_event` at construction time.
+  - `cli.py`, `backends/{jev,openrouter,providers}.py`, `examples/sort_papers.py` & `docs/usage.md`: caught `(ValueError, OSError)` cleanly in `cli.main()` (exit code 1 without tracebacks); expanded `_validate_run_args()` to validate all numeric/fusion flags before `--dry-run` or backend init; saved `--audit` JSONL alongside `--json`/`--out` on mid-run `BudgetExceededError`; accepted both `round-robin` and `round_robin` across `sort`/`estimate`/`demo` (plus `--budget` and strategy validation on `demo`); stripped whitespace-only API keys & `OPENROUTER_BASE_URL` across all network backends so `available()`, `pairsort backends`, and `pairsort demo` never hang on blank keys or shadow fallback env vars; synced `--pairs-per-item` help text and test count in `docs/usage.md` (`458` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -406,4 +409,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 88).
+Last commit: see `git log -1` (Audit cycle 89).

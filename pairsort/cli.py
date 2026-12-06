@@ -213,8 +213,21 @@ def _common(p, backend=True):
 
 
 # ----------------------------------------------------------------------------
+def _write_audit_jsonl(path: str | Path, audit: list[dict]) -> None:
+    from .result import _atomic_write_text, _sanitize_json
+
+    lines = [json.dumps(_sanitize_json(row), ensure_ascii=False, allow_nan=False) for row in audit]
+    _atomic_write_text(Path(path), ("\n".join(lines) + "\n") if lines else "")
+
+
+def _cli_strategy(val: str) -> str:
+    return val.strip().replace("_", "-")
+
+
 def _validate_run_args(args) -> None:
-    """Fail fast on invalid CLI numeric flags BEFORE constructing a backend or paying for API calls."""
+    """Fail fast on invalid CLI numeric/fusion flags BEFORE constructing a backend or paying for API calls."""
+    from .result import VALID_FUSIONS
+
     top = getattr(args, "top", None)
     if top is not None and top < 1:
         raise SystemExit(f"error: --top must be >= 1, got {top}")
@@ -233,16 +246,48 @@ def _validate_run_args(args) -> None:
     cv_folds = getattr(args, "cv_folds", None)
     if cv_folds is not None and cv_folds < 1:
         raise SystemExit(f"error: --cv-folds must be >= 1, got {cv_folds}")
+    focus_top_k = getattr(args, "focus_top_k", None)
+    if focus_top_k is not None and focus_top_k < 1:
+        raise SystemExit(f"error: --focus-top-k must be >= 1, got {focus_top_k}")
+    stop_conf = getattr(args, "stop_confidence", None)
+    if stop_conf is not None and (not math.isfinite(stop_conf) or not (0.5 < stop_conf < 1.0)):
+        raise SystemExit(f"error: --stop-confidence must be in (0.5, 1.0), got {stop_conf}")
+    tau_thresh = getattr(args, "tau_threshold", None)
+    if tau_thresh is not None and (not math.isfinite(tau_thresh) or not (-1.0 <= tau_thresh <= 1.0)):
+        raise SystemExit(f"error: --tau-threshold must be in [-1, 1], got {tau_thresh}")
+    patience = getattr(args, "patience", None)
+    if patience is not None and patience < 1:
+        raise SystemExit(f"error: --patience must be >= 1, got {patience}")
+    batch_size = getattr(args, "batch_size", None)
+    if batch_size is not None and batch_size < 1:
+        raise SystemExit(f"error: --batch-size must be >= 1, got {batch_size}")
+    top_m = getattr(args, "top_m", None)
+    if top_m is not None and top_m < 1:
+        raise SystemExit(f"error: --top-m must be >= 1, got {top_m}")
+    tau = getattr(args, "tau", None)
+    if tau is not None and (not math.isfinite(tau) or not (0.0 <= tau <= 1.0)):
+        raise SystemExit(f"error: --tau must be in [0, 1], got {tau}")
+    delta = getattr(args, "delta", None)
+    if delta is not None and (not math.isfinite(delta) or not (0.0 <= delta <= 1.0)):
+        raise SystemExit(f"error: --delta must be in [0, 1], got {delta}")
+    seed = getattr(args, "seed", None)
+    if seed is not None and seed < 0:
+        raise SystemExit(f"error: --seed must be >= 0, got {seed}")
+    fusion = getattr(args, "fusion", None)
+    if fusion is not None:
+        tokens = {t.strip().lower() for t in str(fusion).replace(",", "+").split("+") if t.strip()}
+        unknown = tokens - VALID_FUSIONS
+        if unknown:
+            raise SystemExit(f"error: unknown --fusion stage(s) {sorted(unknown)!r}; valid: {sorted(VALID_FUSIONS)}")
 
 
 def _render_result(res, args, objective: str = "") -> int:
-    from .result import _atomic_write_text, _sanitize_json
+    from .result import _sanitize_json
 
     if getattr(args, "json", None):
         res.save(args.json)
     if getattr(args, "audit", None):
-        lines = [json.dumps(_sanitize_json(row), ensure_ascii=False, allow_nan=False) for row in res.audit]
-        _atomic_write_text(Path(args.audit), ("\n".join(lines) + "\n") if lines else "")
+        _write_audit_jsonl(args.audit, res.audit)
     fmt = getattr(args, "format", "table")
     top = getattr(args, "top", None)
     if top is not None and top < 1:
@@ -355,12 +400,19 @@ def cmd_sort(args) -> int:
         )
         res = sorter.sort(items)
     except BudgetExceededError as exc:
-        if exc.partial_result is not None and getattr(args, "json", None):
-            exc.partial_result.save(args.json)
-            print(
-                f"{_c('33', 'warning:', sys.stderr)} saved partial ranking ({exc.partial_result.usage.get('pairs', 0)} pairs) to {args.json}",
-                file=sys.stderr,
-            )
+        if exc.partial_result is not None:
+            if getattr(args, "json", None):
+                exc.partial_result.save(args.json)
+                print(
+                    f"{_c('33', 'warning:', sys.stderr)} saved partial ranking ({exc.partial_result.usage.get('pairs', 0)} pairs) to {args.json}",
+                    file=sys.stderr,
+                )
+            if getattr(args, "audit", None):
+                _write_audit_jsonl(args.audit, exc.partial_result.audit)
+                print(
+                    f"{_c('33', 'warning:', sys.stderr)} saved partial audit log ({len(exc.partial_result.audit)} rows) to {args.audit}",
+                    file=sys.stderr,
+                )
         raise
     finally:
         backend.close()
@@ -411,12 +463,19 @@ def cmd_insert(args) -> int:
         )
         res = sorter.insert(existing, new_items, pairs_per_item=args.pairs_per_item)
     except BudgetExceededError as exc:
-        if exc.partial_result is not None and getattr(args, "out", None):
-            exc.partial_result.save(args.out)
-            print(
-                f"{_c('33', 'warning:', sys.stderr)} saved partial insertion ({exc.partial_result.usage.get('new_pairs', 0)} new pairs) to {args.out}",
-                file=sys.stderr,
-            )
+        if exc.partial_result is not None:
+            if getattr(args, "out", None):
+                exc.partial_result.save(args.out)
+                print(
+                    f"{_c('33', 'warning:', sys.stderr)} saved partial insertion ({exc.partial_result.usage.get('new_pairs', 0)} new pairs) to {args.out}",
+                    file=sys.stderr,
+                )
+            if getattr(args, "audit", None):
+                _write_audit_jsonl(args.audit, exc.partial_result.audit)
+                print(
+                    f"{_c('33', 'warning:', sys.stderr)} saved partial audit log ({len(exc.partial_result.audit)} rows) to {args.audit}",
+                    file=sys.stderr,
+                )
         raise
     finally:
         backend.close()
@@ -664,7 +723,7 @@ def cmd_backends(args) -> int:
     gem = GeminiJudge()
     print(f"{'gemini[:MODEL]':<34}{('ready' if gem.available() else 'no key'):<14}{gem.DEFAULT_MODEL} (native responseLogprobs + JSON fallback)")
     for key, p in PROVIDER_PRESETS.items():
-        st = "local" if p.is_local else ("ready" if (p.env_key and os.environ.get(p.env_key)) else "no key")
+        st = "local" if p.is_local else ("ready" if (p.env_key and (os.environ.get(p.env_key) or "").strip()) else "no key")
         print(f"{f'{key}[:MODEL]':<34}{st:<14}{p.default_model} — {p.notes}")
     print(f"{'openai-compat:URL[#MODEL]':<34}{'-':<14}any custom OpenAI-compatible Chat Completions endpoint")
     print(f"{'jury:SPEC1+SPEC2[+...]':<34}{'-':<14}parallel multi-judge ensemble (calibrated log-odds pooling)")
@@ -949,7 +1008,7 @@ def cmd_demo(args) -> int:
         _err("bundled papers.json not found")
         return 1
     items, extra = load_items(data)
-    if os.environ.get("OPENROUTER_API_KEY") and not args.offline:
+    if (os.environ.get("OPENROUTER_API_KEY") or "").strip() and not args.offline:
         args.backend, args.no_cache = "openrouter", False
         backend = _backend(args)
         print(f"judge: {backend.describe()}", file=sys.stderr)
@@ -959,7 +1018,8 @@ def cmd_demo(args) -> int:
         backend = synthetic_judge(lat, ov, seed=1, beta=0.8)
         print("no OPENROUTER_API_KEY (or --offline): using the synthetic judge on the ground-truth labels", file=sys.stderr)
     try:
-        res = PairSorter(backend, "papers", extra["objective"], pair_strategy=args.pair_strategy, max_pairs=args.max_pairs,
+        strat = args.pair_strategy.replace("-", "_")
+        res = PairSorter(backend, "papers", extra["objective"], pair_strategy=strat, max_pairs=args.max_pairs,
                         fusion=args.fusion, progress=_progress(args.quiet)).sort(items)
     finally:
         backend.close()
@@ -1005,7 +1065,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dim", action="append", metavar='[NAME=]QUESTION', help=argparse.SUPPRESS)
     s.add_argument("--top", type=int, default=None, help="only show the best N")
     g = s.add_argument_group("pair budget + adaptive stopping")
-    g.add_argument("--pair-strategy", default="auto", choices=["auto", "round-robin", "random", "swiss", "active", "referee"],
+    g.add_argument("--pair-strategy", default="auto", type=_cli_strategy, choices=["auto", "round-robin", "random", "swiss", "active", "referee"],
                    help="auto = round-robin for K<=12 without a budget, else active")
     g.add_argument("--budget", "--max-pairs", dest="max_pairs", type=int, default=None,
                    help="max pairs to compare (default: all if K<=12, else ~K log2 K, stopping early when stable)")
@@ -1052,7 +1112,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--objective", default=None, help="override task objective (default: from RESULT)")
     ins.add_argument("--preset", default=None, choices=sorted(PRESETS), help="built-in question preset")
     ins.add_argument("--dim", action="append", metavar='[NAME=]QUESTION', help=argparse.SUPPRESS)
-    ins.add_argument("--pairs-per-item", type=int, default=None, help="comparisons per new item (default ~ceil(log2 K)+2)")
+    ins.add_argument("--pairs-per-item", type=int, default=None, help="comparisons per new item (default ~ceil(2*log2 K), min 4)")
     ins.add_argument("--coupling", default=None, choices=["auto", "pkpd", "bt", "wlw"])
     ins.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"])
     ins.add_argument("--profile", help="optional calibration profile JSON")
@@ -1120,7 +1180,7 @@ def build_parser() -> argparse.ArgumentParser:
     est_p.add_argument("n_items", nargs="?", type=int, default=None, help="number of items to rank")
     est_p.add_argument("--items", default=None, help="alternatively, inspect an items file to measure count and length")
     est_p.add_argument("--dims", type=int, default=1, help="number of questions / dimensions")
-    est_p.add_argument("--pair-strategy", default="auto", choices=["auto", "round-robin", "random", "swiss", "active", "referee"])
+    est_p.add_argument("--pair-strategy", default="auto", type=_cli_strategy, choices=["auto", "round-robin", "random", "swiss", "active", "referee"])
     est_p.add_argument("--budget", "--max-pairs", dest="max_pairs", type=int, default=None)
     est_p.add_argument("--one-order", action="store_true")
     est_p.add_argument("--model", default=None, help="model id (controls shared-state batching assumption; default: Jev)")
@@ -1213,8 +1273,9 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--offline", action="store_true", help="use the synthetic judge even if a key is set")
     d.add_argument("--model", default=None)
     d.add_argument("--no-fallback", action="store_true")
-    d.add_argument("--pair-strategy", default="round_robin")
-    d.add_argument("--max-pairs", type=int, default=None)
+    d.add_argument("--pair-strategy", default="round-robin", type=_cli_strategy,
+                   choices=["auto", "round-robin", "random", "swiss", "active", "referee"])
+    d.add_argument("--budget", "--max-pairs", dest="max_pairs", type=int, default=None)
     d.add_argument("--fusion", default="linear+meta")
     d.add_argument("--cache-dir", default=None, help="judgment cache directory (default: PAIRSORT_CACHE or .pairsort_cache)")
     d.add_argument("-q", "--quiet", action="store_true")
@@ -1243,6 +1304,9 @@ def main(argv=None) -> int:
     except BudgetExceededError as e:
         _err(str(e))
         return 3
+    except (ValueError, OSError) as e:
+        _err(str(e))
+        return 1
     except KeyboardInterrupt:
         return 130
 

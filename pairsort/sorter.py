@@ -156,6 +156,8 @@ class PairSorter:
             self.stop_confidence: float | None = sc
         else:
             self.stop_confidence = None
+        if adaptive is not None and not isinstance(adaptive, bool):
+            raise ValueError(f"adaptive must be a bool or None, got {adaptive!r}")
         self.adaptive = adaptive
         tt = _nonbool_float(tau_threshold, "tau_threshold")
         if not (-1.0 <= tt <= 1.0):
@@ -165,6 +167,8 @@ class PairSorter:
         self.batch_size = _nonbool_int(batch_size, "batch_size", 1) if batch_size is not None else None
         self.referee_candidates = _nonbool_int(referee_candidates, "referee_candidates", 1)
         self.min_pairs = _nonbool_int(min_pairs, "min_pairs", 0) if min_pairs is not None else None
+        if not isinstance(both_orders, bool):
+            raise ValueError(f"both_orders must be a bool, got {both_orders!r}")
         self.both_orders = both_orders
         if state_mode not in ("auto", "pair", "shared"):
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
@@ -223,7 +227,13 @@ class PairSorter:
         if not (0.0 < ev < 0.5):
             raise ValueError(f"eps must be finite and in (0, 0.5), got {eps!r}")
         self.eps = ev
-        self.seed = seed
+        self.seed = _nonbool_int(seed, "seed", 0)
+        if progress is not None and not callable(progress):
+            raise TypeError(f"progress must be callable or None, got {type(progress).__name__}")
+        if on_round is not None and not callable(on_round):
+            raise TypeError(f"on_round must be callable or None, got {type(on_round).__name__}")
+        if on_event is not None and not callable(on_event):
+            raise TypeError(f"on_event must be callable or None, got {type(on_event).__name__}")
         self.progress = progress or (lambda msg: None)
         self.on_round = on_round  # callback(pairs_used, fused Coupled) after every batch
         self.on_event = on_event  # structured observability callback(event_dict)
@@ -592,9 +602,12 @@ class PairSorter:
         return res
 
     def _single_item_result(self, items, originals, mats, pairs, usage_before) -> SortResult:
+        strategy = "fixed" if pairs is not None else self._strategy(1)
+        self._emit("start", k=1, dims=self.dims, strategy=strategy, budget=0, total_pairs=0, adaptive=False)
         per_dim = self._couple_all(mats)
         fused, Z, w = self._fuse(per_dim)
         audit = [{"stage": "stop", "reason": "single item", "pairs_used": 0, "pairs_possible": 0}]
+        self._emit("stop", reason="single item", pairs_used=0, pairs_possible=0)
         return self._build_result(
             items=items,
             originals=originals,
@@ -609,7 +622,7 @@ class PairSorter:
             metas=[],
             asked=set(),
             total=0,
-            strategy="fixed" if pairs is not None else self._strategy(1),
+            strategy=strategy,
             budget=0,
             adaptive=False,
             stop_reason="single item",
@@ -871,6 +884,7 @@ class PairSorter:
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached: {exc}"
                 audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                self._emit("stop", reason=sr_p, pairs_used=len(asked), pairs_possible=total)
                 exc.partial_result = self._build_result(
                     items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
                     abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
@@ -880,7 +894,12 @@ class PairSorter:
             raise
 
         if stop_reason is None:
-            stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
+            if len(asked) >= total and total > 0:
+                stop_reason = "all pairs judged"
+            elif strategy == "fixed":
+                stop_reason = f"fixed pairs ({len(asked)}) judged"
+            else:
+                stop_reason = f"max_pairs budget ({budget}) reached"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
         self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
@@ -1012,6 +1031,7 @@ class PairSorter:
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached: {exc}"
                 audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                self._emit("stop", reason=sr_p, pairs_used=len(asked), pairs_possible=total)
                 exc.partial_result = self._build_result(
                     items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
                     abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
@@ -1021,7 +1041,12 @@ class PairSorter:
             raise
 
         if stop_reason is None:
-            stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
+            if len(asked) >= total and total > 0:
+                stop_reason = "all pairs judged"
+            elif strategy == "fixed":
+                stop_reason = f"fixed pairs ({len(asked)}) judged"
+            else:
+                stop_reason = f"max_pairs budget ({budget}) reached"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
         self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")

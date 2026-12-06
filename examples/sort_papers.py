@@ -42,7 +42,7 @@ def main():
     items, extra = load_items(HERE / "data" / "papers.json")
     objective = extra["objective"]
 
-    if args.offline or not os.environ.get("OPENROUTER_API_KEY"):
+    if args.offline or not (os.environ.get("OPENROUTER_API_KEY") or "").strip():
         lat = {it.id: {d: float(v) for d, v in it.meta["labels"].items()} for it in items}
         backend = synthetic_judge(lat, {k: sum(v.values()) / 3 for k, v in lat.items()}, seed=1, beta=0.8)
         print(f"{D}judge: synthetic (offline){R}")

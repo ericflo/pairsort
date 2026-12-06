@@ -514,7 +514,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self.model = model
         self.base_url = base_url.rstrip("/")
         self._endpoint = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
-        self._key = api_key
+        self._key = (api_key.strip() or None) if isinstance(api_key, str) else api_key
         self.provider_name = provider_name
         self.name = provider_name
         self._require_api_key = require_api_key
@@ -929,7 +929,7 @@ class AnthropicJudge(_HTTPJudgeBase):
             max_requests=max_requests,
         )
         self.model = model or os.environ.get("ANTHROPIC_MODEL") or self.DEFAULT_MODEL
-        self._key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        self._key = (api_key or "").strip() or (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
         raw_base = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
         if raw_base:
             if raw_base.endswith("/messages"):
@@ -1207,7 +1207,12 @@ class GeminiJudge(_HTTPJudgeBase):
         if raw_model.startswith("models/"):
             raw_model = raw_model[len("models/") :]
         self.model = raw_model or self.DEFAULT_MODEL
-        self._key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        self._key = (
+            (api_key or "").strip()
+            or (os.environ.get("GEMINI_API_KEY") or "").strip()
+            or (os.environ.get("GOOGLE_API_KEY") or "").strip()
+            or None
+        )
         env_base = (os.environ.get("GEMINI_BASE_URL") or "").strip() or (
             os.environ.get("GOOGLE_GEMINI_BASE_URL") or ""
         ).strip()

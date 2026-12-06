@@ -99,7 +99,7 @@ class JevWireJudge(_HTTPJudgeBase):
         self.base_url = raw_base
         self.path = path
         self.model = model
-        self._key = api_key
+        self._key = (api_key.strip() or None) if isinstance(api_key, str) else api_key
         self.max_questions_per_request = max_questions_per_request
 
     @property
@@ -369,7 +369,12 @@ class CloudflareClefJudge(JevWireJudge):
         raw_model = (model or os.environ.get("CLOUDFLARE_CLEF_MODEL") or self.DEFAULT_MODEL).strip()
         resolved_model = CLOUDFLARE_CLEF_MODELS.get(raw_model.lower(), raw_model)
         self.account_id = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
-        key = api_key or os.environ.get("CLOUDFLARE_API_TOKEN") or os.environ.get("CLOUDFLARE_AUTH_TOKEN")
+        key = (
+            (api_key or "").strip()
+            or (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
+            or (os.environ.get("CLOUDFLARE_AUTH_TOKEN") or "").strip()
+            or None
+        )
         root = (base_url or os.environ.get("CLOUDFLARE_BASE_URL") or CLOUDFLARE_API_URL).strip().rstrip("/")
         acct = self.account_id or "{account_id}"
         super().__init__(
@@ -562,7 +567,8 @@ class VLLMJudge(JudgeBackend):
         self._chat_url = f"{self._root_url}/v1"
         self._model_resolved = bool(model or os.environ.get("VLLM_MODEL"))
         self.model = model or os.environ.get("VLLM_MODEL") or "default"
-        self._key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")
+        raw_key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")
+        self._key = (raw_key.strip() or None) if isinstance(raw_key, str) else raw_key
         self.protocol = protocol
         self.active_protocol: str | None = None if protocol == "auto" else protocol
         self._proto_lock = threading.Lock()

@@ -123,7 +123,7 @@ class OpenRouterJevJudge(JevWireJudge):
         surface = surface or os.environ.get("PAIRSORT_JEV_SURFACE", "decisions")
         if surface not in self.SURFACES:
             raise ValueError(f"unknown Jev surface {surface!r}; use {sorted(self.SURFACES)}")
-        raw_base = _strip_v1_suffix((os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").strip())
+        raw_base = _strip_v1_suffix((os.environ.get("OPENROUTER_BASE_URL") or "").strip() or "https://openrouter.ai/api")
         super().__init__(
             base_url=raw_base,
             model=model or os.environ.get("PAIRSORT_MODEL") or JEV_MODEL,
