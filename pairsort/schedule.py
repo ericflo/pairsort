@@ -32,7 +32,9 @@ from .calibrate import sigmoid
 
 
 def round_robin(k: int) -> list[tuple[int, int]]:
-    return list(itertools.combinations(range(k), 2))
+    if isinstance(k, (bool, float)) or int(k) < 0:
+        raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    return list(itertools.combinations(range(int(k)), 2))
 
 
 def _norm(i: int, j: int) -> tuple[int, int]:
@@ -51,6 +53,9 @@ def _valid_pair_set(pairs, k: int) -> set[tuple[int, int]]:
 
 def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int, int]]:
     """Balanced random pairs: repeated random perfect matchings, no repeats."""
+    if isinstance(k, (bool, float)) or isinstance(n_pairs, (bool, float)):
+        raise ValueError(f"k and n_pairs must be integers, got k={k!r}, n_pairs={n_pairs!r}")
+    k, n_pairs = int(k), int(n_pairs)
     if k < 2 or n_pairs <= 0:
         return []
     rng = np.random.default_rng(seed)
@@ -83,6 +88,10 @@ def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int,
 def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[tuple[int, int]]:
     """One Swiss round: sort by strength, pair each item with its nearest
     not-yet-met neighbour below it."""
+    if n_pairs is not None:
+        if isinstance(n_pairs, (bool, float)):
+            raise ValueError(f"n_pairs must be an integer or None, got {n_pairs!r}")
+        n_pairs = int(n_pairs)
     rng = np.random.default_rng(seed)
     strength = np.asarray(strength, dtype=float)
     k = len(strength)
@@ -127,8 +136,14 @@ def _active_pairs_large(
     n_pairs: int,
     pool: list[int],
     focus_top_k: int | None,
+    comp_ids: np.ndarray | None = None,
 ) -> list[tuple[int, int]]:
-    """O(K log K) candidate-pool fallback for very large K (> 800)."""
+    """O(K log K) candidate-pool fallback for large K (> 800 or without full covariance).
+
+    When ``comp_ids`` indicates disconnected components (e.g. ``prior=0.0``), seeds
+    O(C) representative bridge candidates and tracks component merges via Union-Find
+    so C disconnected components are bridged in C - 1 picks.
+    """
     order = sorted(pool, key=lambda idx: -ls[idx])
     m = len(order)
     window = min(m - 1, max(16, int(np.ceil(2.0 * n_pairs / max(m, 1))) + 12))
@@ -148,6 +163,34 @@ def _active_pairs_large(
                 p = _norm(i, j)
                 if p not in asked_set:
                     cands_set.add(p)
+
+    # Disconnected-component bridge seeding (O(C) pairs for large C, full reps for small C <= 32).
+    uf_parent: dict[int, int] | None = None
+    n_rem_comps = 1
+    if comp_ids is not None and len(comp_ids) == len(ls):
+        comp_members: dict[int, list[int]] = {}
+        for idx in order:
+            comp_members.setdefault(int(comp_ids[idx]), []).append(idx)
+        if len(comp_members) > 1:
+            comps = sorted(comp_members)
+            reps = [comp_members[c][len(comp_members[c]) // 2] for c in comps]
+            n_c = len(reps)
+            if n_c <= 32:
+                for a_pos in range(n_c):
+                    for b_pos in range(a_pos + 1, n_c):
+                        p = _norm(reps[a_pos], reps[b_pos])
+                        if p not in asked_set:
+                            cands_set.add(p)
+            else:
+                for c_pos in range(n_c):
+                    for target in (reps[(c_pos + 1) % n_c], reps[0]):
+                        if reps[c_pos] != target:
+                            p = _norm(reps[c_pos], target)
+                            if p not in asked_set:
+                                cands_set.add(p)
+            uf_parent = {c: c for c in comps}
+            n_rem_comps = n_c
+
     # If the narrow neighbor window + anchors ran dry (e.g. dense budget), widen outward progressively.
     target_cands = max(n_pairs, min(2 * n_pairs, m * (m - 1) // 2))
     if len(cands_set) < n_pairs:
@@ -166,16 +209,33 @@ def _active_pairs_large(
     cands = list(cands_set)
     ci = np.array([p[0] for p in cands], dtype=int)
     cj = np.array([p[1] for p in cands], dtype=int)
-    pr = sigmoid(ls[ci] - ls[cj])
-    w_edge = pr * (1.0 - pr)
+    e_edge = np.exp(-np.abs(ls[ci] - ls[cj]))
+    w_edge = e_edge / ((1.0 + e_edge) ** 2)
     var_item = se_fin.copy() ** 2
     r_item = _top_k_weights(ls, se_fin, focus_top_k) if focus_top_k is not None else None
     r_pair = (r_item[ci] * r_item[cj]) if r_item is not None else None
+
+    def _uf_find(c: int) -> int:
+        assert uf_parent is not None
+        while uf_parent[c] != c:
+            uf_parent[c] = uf_parent[uf_parent[c]]
+            c = uf_parent[c]
+        return c
+
+    cross_comp: np.ndarray | None = None
+    if uf_parent is not None and comp_ids is not None:
+        ci_c = [int(comp_ids[a]) for a in ci.tolist()]
+        cj_c = [int(comp_ids[b]) for b in cj.tolist()]
+        cross_comp = np.array([_uf_find(a) != _uf_find(b) for a, b in zip(ci_c, cj_c)], dtype=bool)
+    else:
+        ci_c, cj_c = [], []
 
     out: list[tuple[int, int]] = []
     chosen = np.zeros(len(cands), dtype=bool)
     for _ in range(min(n_pairs, len(cands))):
         var_diff = var_item[ci] + var_item[cj]
+        if cross_comp is not None and n_rem_comps > 1:
+            var_diff = var_diff + np.where(cross_comp, 2e4, 0.0)
         scores = np.log1p(w_edge * var_diff)
         if r_pair is not None:
             scores = scores * r_pair
@@ -186,6 +246,15 @@ def _active_pairs_large(
         chosen[best] = True
         a, b = int(ci[best]), int(cj[best])
         out.append((a, b))
+        if uf_parent is not None and comp_ids is not None and n_rem_comps > 1:
+            ra, rb = _uf_find(int(comp_ids[a])), _uf_find(int(comp_ids[b]))
+            if ra != rb:
+                uf_parent[rb] = ra
+                n_rem_comps -= 1
+                if n_rem_comps > 1:
+                    cross_comp = np.array([_uf_find(x) != _uf_find(y) for x, y in zip(ci_c, cj_c)], dtype=bool)
+                else:
+                    cross_comp = None
         wb = float(w_edge[best])
         if wb > 0.0:
             var_item[a] = var_item[a] / (1.0 + wb * var_item[a])
@@ -209,13 +278,13 @@ def active_pairs(
     """
     ls = np.asarray(coupled.log_strength, dtype=float)
     k = len(ls)
-    if isinstance(n_pairs, bool):
+    if isinstance(n_pairs, (bool, float)):
         raise ValueError(f"n_pairs must be an integer, got {n_pairs!r}")
-    if top_m is not None and isinstance(top_m, bool):
+    if top_m is not None and isinstance(top_m, (bool, float)):
         raise ValueError(f"top_m must be an integer or None, got {top_m!r}")
     if focus_top_k is not None:
-        if isinstance(focus_top_k, bool) or int(focus_top_k) < 1:
-            raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
+        if isinstance(focus_top_k, (bool, float)) or int(focus_top_k) < 1:
+            raise ValueError(f"focus_top_k must be an integer >= 1, got {focus_top_k!r}")
         focus_top_k = int(focus_top_k)
     if k < 2 or n_pairs <= 0:
         return []
@@ -232,13 +301,13 @@ def active_pairs(
     cov = getattr(coupled, "cov", None)
     se = np.asarray(coupled.stderr, dtype=float) if coupled.stderr is not None else np.ones(k, dtype=float)
     has_full_cov = cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov))
+    comp_ids = getattr(coupled, "component_ids", None)
     if k > 800 or (k > 128 and not has_full_cov):
-        return _active_pairs_large(ls, se, asked_set, int(n_pairs), pool, focus_top_k)
+        return _active_pairs_large(ls, se, asked_set, int(n_pairs), pool, focus_top_k, comp_ids=comp_ids)
 
     # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
     if has_full_cov:
         C = np.array(cov, dtype=float, copy=True)
-        comp_ids = getattr(coupled, "component_ids", None)
         if comp_ids is not None and len(comp_ids) == k:
             # Lift each disconnected component independently by 1e4 * (1_c 1_c^T): preserves
             # within-component variances identically while prioritizing bridge edges between components.
@@ -257,8 +326,8 @@ def active_pairs(
     else:
         C = np.diag(np.where(np.isfinite(se), se, 100.0) ** 2)
 
-    P = sigmoid(ls[:, None] - ls[None, :])
-    W = P * (1.0 - P)
+    e_mat = np.exp(-np.abs(ls[:, None] - ls[None, :]))
+    W = e_mat / ((1.0 + e_mat) ** 2)
 
     avail = np.zeros((k, k), dtype=bool)
     if top_m is None:

@@ -115,8 +115,8 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
     lo_f, hi_f = float(lo), float(hi)
     if isinstance(lo, bool) or isinstance(hi, bool) or not (math.isfinite(lo_f) and math.isfinite(hi_f) and 0.0 < lo_f < hi_f):
         raise ValueError(f"require finite 0 < lo < hi, got lo={lo!r}, hi={hi!r}")
-    if isinstance(iters, bool) or int(iters) < 1:
-        raise ValueError(f"iters must be >= 1, got {iters!r}")
+    if isinstance(iters, (bool, float)) or int(iters) < 1:
+        raise ValueError(f"iters must be an integer >= 1, got {iters!r}")
     lo, hi, iters = lo_f, hi_f, int(iters)
     p = np.asarray(p, dtype=float).ravel()
     y = np.asarray(y, dtype=float).ravel()
@@ -141,9 +141,13 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
 
     best_b, best_loss = beta, obj(beta)
     for _ in range(30):
-        pr = sigmoid(z * beta)
-        grad = float(np.mean((pr - y) * z))
-        hess = float(np.mean(pr * (1.0 - pr) * z * z))
+        zb = z * beta
+        e = np.exp(-np.abs(zb))
+        inv = 1.0 / (1.0 + e)
+        # Cancellation-free (sigmoid(zb) - y) and overflow-free sigmoid(zb) * sigmoid(-zb).
+        pr_minus_y = np.where(zb >= 0.0, (1.0 - y) - y * e, (1.0 - y) * e - y) * inv
+        grad = float(np.mean(pr_minus_y * z))
+        hess = float(np.mean((e * inv * inv) * z * z))
         if hess < 1e-15:
             break
         # Check boundary optimality
@@ -176,8 +180,10 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
             best_b, best_loss = edge, el
 
     # Fallback polish with golden section only if gradient is still non-negligible in interior.
-    pr = sigmoid(z * best_b)
-    grad = float(np.mean((pr - y) * z))
+    zb = z * best_b
+    e = np.exp(-np.abs(zb))
+    inv = 1.0 / (1.0 + e)
+    grad = float(np.mean(np.where(zb >= 0.0, (1.0 - y) - y * e, (1.0 - y) * e - y) * inv * z))
     if b_lo + 1e-9 < best_b < b_hi - 1e-9 and abs(grad) > 1e-6:
         a, b = math.log(lo), math.log(hi)
         g = (math.sqrt(5) - 1) / 2
@@ -214,8 +220,8 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
     """Reliability bins + ECE (count-weighted |acc - conf|).
 
     ``strategy="uniform"`` uses equal-width bins in ``[0, 1]``;
-    ``strategy="quantile"`` uses equal-mass adaptive bins (more robust when
-    probabilities cluster near 0 and 1).
+    ``strategy="quantile"`` uses equal-mass adaptive bins with tie-averaged
+    outcomes across identical probabilities so results are permutation-invariant.
     """
     p = np.asarray(p, dtype=float).ravel()
     y = np.asarray(y, dtype=float).ravel()
@@ -223,8 +229,8 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
         raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
     valid = np.isfinite(p) & np.isfinite(y)
     p, y = p[valid], y[valid]
-    if isinstance(n_bins, bool) or int(n_bins) < 1:
-        raise ValueError(f"n_bins must be >= 1, got {n_bins!r}")
+    if isinstance(n_bins, (bool, float)) or int(n_bins) < 1:
+        raise ValueError(f"n_bins must be an integer >= 1, got {n_bins!r}")
     n_bins = int(n_bins)
 
     if strategy == "uniform":
@@ -240,15 +246,27 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
 
     if strategy == "quantile" and len(p) > 0:
         order = np.argsort(p, kind="stable")
-        splits = np.array_split(order, min(n_bins, len(p)))
+        p_s = p[order]
+        y_s = y[order].astype(float, copy=True)
+        # Average outcomes across tied probabilities so quantile ECE is strictly permutation-invariant.
+        n_pts = len(p_s)
+        i = 0
+        while i < n_pts:
+            j = i
+            while j + 1 < n_pts and p_s[j + 1] == p_s[i]:
+                j += 1
+            if j > i:
+                y_s[i : j + 1] = float(np.mean(y_s[i : j + 1]))
+            i = j + 1
+        splits = np.array_split(np.arange(n_pts), min(n_bins, n_pts))
         mean_pred = np.full(n_bins, np.nan)
         frac_pos = np.full(n_bins, np.nan)
         counts = np.zeros(n_bins, dtype=int)
         for b, sel in enumerate(splits):
             counts[b] = len(sel)
             if counts[b]:
-                mean_pred[b] = p[sel].mean()
-                frac_pos[b] = y[sel].mean()
+                mean_pred[b] = p_s[sel].mean()
+                frac_pos[b] = y_s[sel].mean()
     else:
         idx = np.clip(np.digitize(p, edges[1:-1]), 0, n_bins - 1)
         mean_pred = np.full(n_bins, np.nan)
@@ -360,8 +378,8 @@ def calibrate_profile(
     from .couple import couple
     from .pairwise import PairwiseMatrix
 
-    if isinstance(cv_folds, bool) or int(cv_folds) < 1:
-        raise ValueError(f"cv_folds must be >= 1, got {cv_folds!r}")
+    if isinstance(cv_folds, (bool, float)) or int(cv_folds) < 1:
+        raise ValueError(f"cv_folds must be an integer >= 1, got {cv_folds!r}")
     K = len(result.items)
     idx_map = {it.id: n for n, it in enumerate(result.items)}
     rng = np.random.default_rng(seed)

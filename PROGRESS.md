@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 437 passing (`pytest`, offline, ~10.7 s).
+- **Tests**: 441 passing (`pytest`, offline, ~10.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -387,6 +387,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 83 — MCP Bounded Line/Header Framing, HTTP Decisions Score Precision & Per-Request Caps**:
   - `mcp.py`: bounded newline-delimited JSON-RPC reads to `MAX_MESSAGE_BYTES + 1` (draining oversized remainders to keep stream framing synchronized) and bounded `Content-Length` headers (`<= 64` lines × `64 KiB`), preventing unbounded memory growth on hostile/corrupt stdio streams.
   - `serve.py` & `tools.py`: upgraded `handle_decisions()` `score` min/max grid formatting from `:.4g` to `:.12g` (fixing grid collapse on offset ranges like `[10000, 10001]`); enforced monotonic per-request `max_cost_usd` / `max_requests` (including `0` for cache-only replay) via `BudgetedJudge` on `handle_systemone()` and `handle_decisions()`; rejected floats for integer parameters in `tools._reject_bool_int()`, `serve.handle_estimate()`, and `serve()`; added `Content-Length: 0` and broken-pipe protection in `do_OPTIONS()` (`437` tests passing).
+- **Cycle 84 — Permutation-Invariant Quantile ECE, Cancellation-Free Temperature Newton & Large-K Component Bridging**:
+  - `calibrate.py`: made `reliability(..., strategy="quantile")` / `adaptive_ece()` strictly permutation-invariant by averaging outcomes across equal-probability tie groups before equal-mass binning (fixing a bug where a perfectly calibrated constant predictor reported `0.50` ECE instead of `0.0`); upgraded `fit_temperature()`'s Newton gradient & Hessian to cancellation-/underflow-free `exp(-|zb|)` identities; rejected non-integer floats on `iters`, `n_bins`, and `cv_folds`.
+  - `schedule.py`: added O(C) representative bridge seeding + Union-Find `+2e4` cross-component variance lift in `_active_pairs_large()` so large-`K` (`compute_cov=False`) disconnected `prior=0.0` graphs bridge `C` components in `C - 1` picks; replaced `P * (1 - P)` with `exp(-|diff|) / (1 + exp(-|diff|))^2` in `active_pairs()` and `_active_pairs_large()`; rejected bools/floats on integer count args across `round_robin()`, `random_pairs()`, `swiss_pairs()`, and `active_pairs()` (`441` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -394,4 +397,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 83).
+Last commit: see `git log -1` (Audit cycle 84).
