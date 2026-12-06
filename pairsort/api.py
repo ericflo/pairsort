@@ -389,6 +389,8 @@ def as_judge(
     """None/'auto' -> PAIRSORT_JUDGE, else Jev via OpenRouter, else any configured provider key; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
     from .backends.base import BudgetedJudge, default_cache_dir
 
+    if cache is not None and not isinstance(cache, (bool, str, os.PathLike)):
+        raise TypeError(f"cache must be bool, path, or None, got {type(cache).__name__}")
     cache_dir = default_cache_dir() if cache is True else (cache or None)
     if isinstance(judge, JudgeBackend):
         if max_cost_usd is not None or max_requests is not None:
@@ -451,7 +453,13 @@ def _split_kwargs(kwargs: dict) -> tuple[dict, dict]:
         elif (
             isinstance(v, (str, Dimension))
             or (isinstance(v, dict) and "question" in v)
-            or (isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)))
+            or (
+                isinstance(v, tuple)
+                and len(v) == 2
+                and isinstance(v[0], str)
+                and isinstance(v[1], (int, float))
+                and not isinstance(v[1], bool)
+            )
         ):
             questions[k] = v
         else:

@@ -103,6 +103,7 @@ def _backend(args):
         fallback=not getattr(args, "no_fallback", False),
         warn=warn,
         max_cost_usd=getattr(args, "max_cost", None),
+        max_requests=getattr(args, "max_requests", None),
     )
     if not b.available():
         kind = spec.split(":")[0].strip().lower()
@@ -143,7 +144,12 @@ def _dims(args, extra=None) -> list[Dimension]:
             name, sep, q = spec.partition("=")
             m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::([+-]?(?:\d+(?:\.\d+)?|\.\d+)))?", name.strip()) if sep else None
             if m and q.strip():  # name="Which ...?"  or  name:WEIGHT="Which ...?"
-                out.append(Dimension(m[1], q.strip().strip('"'), weight=float(m[2] or 1)))
+                qs = q.strip()
+                if len(qs) >= 2 and qs[0] == qs[-1] and qs[0] in ('"', "'"):
+                    qs = qs[1:-1].strip()
+                if not qs:
+                    raise SystemExit(f"error: empty question for dimension {m[1]!r}")
+                out.append(Dimension(m[1], qs, weight=float(m[2] or 1)))
             elif not sep and not re.search(r"\s|\?", spec.strip()):
                 raise SystemExit(f"error: {spec!r} doesn't look like a question (did the shell split your quotes?). "
                                  f'Quote each one:  pairsort sort ideas.txt useful="Which is more useful?" easy="Which is easier?"')
@@ -151,7 +157,7 @@ def _dims(args, extra=None) -> list[Dimension]:
                 out += as_dimensions(spec)
         return as_dimensions(out)
     if getattr(args, "preset", None):
-        return PRESETS[args.preset]
+        return as_dimensions(args.preset)
     extra = extra or {}
     by = extra.get("questions") or extra.get("dimensions") or extra.get("preset")
     if by:
@@ -167,9 +173,12 @@ def _read_items(path):
     if path == "-":
         lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
         return [Item(f"item{n + 1}", t) for n, t in enumerate(lines)], {}
-    if not Path(path).exists():
+    p = Path(path)
+    if not p.exists():
         raise SystemExit(f"error: no such file: {path}  (use '-' to read items from stdin, one per line)")
-    return load_items(path)
+    if p.is_dir():
+        raise SystemExit(f"error: {path} is a directory, not an items file")
+    return load_items(p)
 
 
 def _common(p, backend=True):
@@ -189,6 +198,8 @@ def _common(p, backend=True):
         g.add_argument("--no-cache", action="store_true", help="disable the judgment cache")
         g.add_argument("--max-cost", type=float, default=None, metavar="USD",
                        help="hard spend circuit breaker in USD (aborts before exceeding)")
+        g.add_argument("--max-requests", type=int, default=None, metavar="N",
+                       help="hard judge request circuit breaker (0 = cache-only replay)")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
 
 
@@ -207,6 +218,9 @@ def _validate_run_args(args) -> None:
     max_cost = getattr(args, "max_cost", None)
     if max_cost is not None and (not math.isfinite(max_cost) or max_cost < 0):
         raise SystemExit(f"error: --max-cost must be finite and >= 0, got {max_cost}")
+    max_req = getattr(args, "max_requests", None)
+    if max_req is not None and max_req < 0:
+        raise SystemExit(f"error: --max-requests must be >= 0, got {max_req}")
     cv_folds = getattr(args, "cv_folds", None)
     if cv_folds is not None and cv_folds < 1:
         raise SystemExit(f"error: --cv-folds must be >= 1, got {cv_folds}")

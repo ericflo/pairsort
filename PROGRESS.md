@@ -326,6 +326,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 62 — Adversarial `SortResult.from_dict()` Hardening & `handle_decisions` Score-Bound Guards**:
   - `result.py`: hardened `SortResult.from_dict()` (used by `POST /v1/insert` and `SortResult.load()`) to reject non-dict/non-list top-level fields and non-finite/bool `blend_weights` with clean `ValueError` (eliminating HTTP-500 `AttributeError`s), enforced strict permutation uniqueness on `ranking` rows (preventing duplicate-ID `order` corruption), and filtered unknown fields on `MetaResult` dicts for forward compatibility.
   - `serve.py`: rejected boolean `min`/`max` values on continuous `score` questions in `handle_decisions()` (`368` tests passing).
+- **Cycle 63 — CLI `--max-requests` Parity, Quote/Preset/Directory Fixes & `api.py` Validation**:
+  - `cli.py`: added `--max-requests N` (`0` = cache-only replay) across CLI subcommands with upfront `>= 0` validation and forwarding into `make_backend()`; fixed `_dims()` to unwrap only matching outer quotes (preserving internal quotes and rejecting empty quoted strings) and return fresh `as_dimensions(preset)` copies instead of live `PRESETS` lists; failed cleanly with `SystemExit` when `_read_items()` is passed a directory path (while preserving FIFOs/process substitution).
+  - `api.py`: validated `cache` type upfront in `as_judge()` and rejected boolean weights in `(question, weight)` tuples inside `_split_kwargs()` (`372` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -333,4 +336,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 62).
+Last commit: see `git log -1` (Audit cycle 63).
