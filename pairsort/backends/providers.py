@@ -703,7 +703,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             if r.status_code >= 400:
                 raise RuntimeError(f"{self.provider_name} HTTP {r.status_code}: {str(data)[:300]}")
             raise ValueError(f"{self.provider_name}: expected JSON object, got {type(data).__name__}")
-        if r.status_code >= 400 or ("error" in data and not data.get("choices")):
+        if r.status_code >= 400 or (data.get("error") is not None and not data.get("choices")):
             err = data.get("error", {})
             raw_code = err.get("code") if isinstance(err, dict) else None
             try:
@@ -713,7 +713,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             err_str = str(err)[:300]
             if _is_quota_exhausted(err_str):
                 raise BackendUnavailable(f"{self.provider_name} HTTP {code or r.status_code} (quota exhausted): {err_str}")
-            if code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529) and attempt < self.max_retries - 1:
+            if code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529) and attempt < self.max_retries - 1:
                 return None, err_str[:200], parse_retry_after(r.headers.get("Retry-After"))
             if code in (401, 402, 403, 404) or any(p in err_str.lower() for p in _INVALID_KEY_PATTERNS):
                 raise BackendUnavailable(f"{self.provider_name} HTTP {code or r.status_code}: {err_str}")
@@ -1173,7 +1173,7 @@ class AnthropicJudge(_HTTPJudgeBase):
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
         if r.status_code == 429 and _is_quota_exhausted(r.text):
             raise BackendUnavailable(f"anthropic HTTP 429 (quota exhausted): {r.text[:300]}")
-        if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
+        if r.status_code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):
             raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
@@ -1186,6 +1186,28 @@ class AnthropicJudge(_HTTPJudgeBase):
         data = r.json()
         if not isinstance(data, dict):
             raise ValueError(f"anthropic: expected JSON object, got {type(data).__name__}")
+        if (data.get("error") is not None or data.get("type") == "error") and not data.get("content"):
+            err = data.get("error")
+            msg = str(err.get("message") if isinstance(err, dict) and err.get("message") is not None else err or data)[:300]
+            err_type = str(err.get("type") or "").lower() if isinstance(err, dict) else ""
+            raw_code = err.get("code") if isinstance(err, dict) else None
+            try:
+                code = int(raw_code) if (raw_code is not None and not isinstance(raw_code, bool)) else None
+            except (TypeError, ValueError):
+                code = None
+            if _is_quota_exhausted(msg) or any(p in msg.lower() for p in _INVALID_KEY_PATTERNS):
+                raise BackendUnavailable(f"anthropic error: {msg}")
+            if (
+                code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529)
+                or err_type in ("rate_limit_error", "overloaded_error", "api_error")
+            ):
+                return None, f"anthropic {err_type or code}: {msg[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+            if (
+                code in (401, 402, 403, 404)
+                or err_type in ("authentication_error", "permission_error", "not_found_error")
+            ):
+                raise BackendUnavailable(f"anthropic error: {msg}")
+            raise RuntimeError(f"anthropic error: {msg}")
         return data, None, None
 
     def _post(self, body: dict) -> dict:
@@ -1338,6 +1360,8 @@ class GeminiJudge(_HTTPJudgeBase):
         self._base_url = ((base_url or "").strip() or env_base or self.BASE_URL).rstrip("/")
         if self._base_url.endswith("/models"):
             self._base_url = self._base_url[: -len("/models")]
+        if not self._base_url:
+            raise ValueError(f"base_url must include a host/root URL, got {base_url!r}")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
         if not isinstance(mode, str):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
@@ -1387,7 +1411,7 @@ class GeminiJudge(_HTTPJudgeBase):
     def _handle_gemini_response(self, r: httpx.Response, body: dict, attempt: int):
         if r.status_code == 429 and _is_quota_exhausted(r.text):
             raise BackendUnavailable(f"gemini HTTP 429 (quota exhausted): {r.text[:300]}")
-        if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
+        if r.status_code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):
             raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
@@ -1407,6 +1431,28 @@ class GeminiJudge(_HTTPJudgeBase):
         data = r.json()
         if not isinstance(data, dict):
             raise ValueError(f"gemini: expected JSON object, got {type(data).__name__}")
+        if data.get("error") is not None and not data.get("candidates"):
+            err = data["error"]
+            msg = str(err.get("message") if isinstance(err, dict) and err.get("message") is not None else err)[:300]
+            status_s = str(err.get("status") or "").upper() if isinstance(err, dict) else ""
+            raw_code = err.get("code") if isinstance(err, dict) else None
+            try:
+                code = int(raw_code) if (raw_code is not None and not isinstance(raw_code, bool)) else None
+            except (TypeError, ValueError):
+                code = None
+            low = msg.lower()
+            if _is_quota_exhausted(msg) or any(p in low for p in _INVALID_KEY_PATTERNS):
+                raise BackendUnavailable(f"gemini error: {msg}")
+            if (
+                code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529)
+                or status_s in ("RESOURCE_EXHAUSTED", "UNAVAILABLE", "INTERNAL", "DEADLINE_EXCEEDED")
+            ):
+                return None, f"gemini {status_s or code}: {msg[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+            if code in (401, 402, 403, 404) or status_s in ("UNAUTHENTICATED", "PERMISSION_DENIED", "NOT_FOUND"):
+                raise BackendUnavailable(f"gemini error: {msg}")
+            if code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
+                raise _LogprobsRejected(msg[:200])
+            raise RuntimeError(f"gemini error: {msg}")
         self._record_usage(data)
         return data, None, None
 
