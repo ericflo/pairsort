@@ -360,6 +360,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 73 — `"Option A"` JSON Key Normalization, Case-Insensitive `parse_answer()` & Clean CLI File Checks**:
   - `backends/providers.py` & `backends/jev.py`: fixed a second verbal verdict-inversion trap where `{"Option A": 0.8, "Option B": 0.2}` or `{"choice": "Option A"}` fell through to the last `"Option B"` mention (also normalizing `"Option A"` and percentages inside `AnthropicJudge._record_and_parse()`); added case-insensitive dict-key fallback in `jev.parse_answer()`.
   - `cli.py`: centralized `_check_input_file()` across `sort --profile`, `insert`, `explain`, `diff`, `merge`, `calibrate`, `eval --data`, and `audit --items` so missing files and directory paths fail cleanly with `error:` instead of raw Python tracebacks (`405` tests passing).
+- **Cycle 74 — SentencePiece/BPE Logprob Piece Tokens, Qwen3 HF Thinking Disable & Filename-Annotated JSON Load Errors**:
+  - `backends/providers.py`: supported SentencePiece (`▁`, `\u2581`) and byte-level BPE (`Ġ`, `\u0120`; `Ċ`, `\u010a`) whitespace/newline piece tokens in `_match_option_letter()` and `_extract_logprob_mass_with_total()`, unlocking native calibrated logprobs on vLLM, SGLang, Together, Fireworks, HF-Router, and Gemini servers that return raw tokenizer pieces.
+  - `backends/open_models.py`, `result.py` & `calibrate.py`: passed `enable_thinking=False` (with `TypeError` fallback) to `apply_chat_template()` in `HFCausalChoiceJudge` for Qwen3-class checkpoints, and wrapped `JSONDecodeError` in filename-annotated `ValueError` inside `SortResult.load()` and `Profile.load()` (`407` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -367,4 +370,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 73).
+Last commit: see `git log -1` (Audit cycle 74).

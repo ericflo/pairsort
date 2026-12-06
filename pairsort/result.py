@@ -1287,7 +1287,12 @@ class SortResult:
     @classmethod
     def load(cls, path: str | Path) -> "SortResult":
         """Load a :class:`SortResult` saved by :meth:`save`."""
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        p = Path(path)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
+        return cls.from_dict(data)
 
 __all__ = [
     "VALID_FUSIONS",

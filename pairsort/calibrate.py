@@ -301,7 +301,11 @@ class Profile:
 
     @classmethod
     def load(cls, path) -> "Profile":
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        p = Path(path)
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
         if not isinstance(data, dict):
             raise ValueError(f"profile JSON must be an object, got {type(data).__name__}")
         known = {f.name for f in fields(cls)}

@@ -100,7 +100,8 @@ def _render(value) -> str:
 
 _PROMPT_CLOSE_TAG_RE = re.compile(r"</\s*(state|question|options|option)\b", re.IGNORECASE)
 _PROMPT_OPEN_TAG_RE = re.compile(r"<\s*(state|question|options|option)\b", re.IGNORECASE)
-_LP_TOK_RE = re.compile(r"""^[\s"'`(\[*]*([A-Za-z])[\s"'`)\]*.,:;!?]*$""")
+_LP_TOK_RE = re.compile(r"""^[\s\u2581\u0120\u010a"'`(\[*]*([A-Za-z])[\s\u2581\u0120\u010a"'`)\]*.,:;!?]*$""")
+_LP_WS_ONLY_RE = re.compile(r"^[\s\u2581\u0120\u010a]+$")
 
 
 def _escape_tag(text: str, tag: str = "") -> str:
@@ -192,7 +193,7 @@ def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple
             norm = sum(mass.values())
             return {L: v / norm for L, v in mass.items()}, False, min(total, 1.0)
         raw_tok = entry.get("token")
-        if isinstance(raw_tok, str) and raw_tok != "" and raw_tok.strip() == "":
+        if isinstance(raw_tok, str) and bool(_LP_WS_ONLY_RE.match(raw_tok)):
             if idx == len(content) - 1:
                 return None, True, None
             continue

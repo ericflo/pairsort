@@ -449,7 +449,12 @@ class HFCausalChoiceJudge(JudgeBackend):
             prompt, keys = render_prompt(state, q)
             if getattr(self.tok, "chat_template", None):
                 msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
-                text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                try:
+                    text = self.tok.apply_chat_template(
+                        msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                    )
+                except TypeError:
+                    text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
             else:
                 text = f"{SYSTEM}\n\n{prompt}\n"
             with self._infer_lock:
