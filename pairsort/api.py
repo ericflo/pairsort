@@ -72,6 +72,8 @@ def as_dimensions(by) -> list[Dimension]:
     if isinstance(by, Dimension):
         by = [by]
     elif isinstance(by, str):
+        if not by.strip():
+            raise ValueError('question must be a non-empty string, e.g. pairsort.sort(items, "Which is clearer?")')
         if by in PRESETS:
             return [dataclasses.replace(d) for d in PRESETS[by]]
         by = [by]
@@ -82,8 +84,12 @@ def as_dimensions(by) -> list[Dimension]:
     out: list[Dimension] = []
     for d in by:
         if isinstance(d, Dimension):
+            if not isinstance(d.question, str) or not d.question.strip():
+                raise ValueError(f"dimension {d.name!r} question must be a non-empty string")
             out.append(dataclasses.replace(d))
         elif isinstance(d, str):
+            if not d.strip():
+                raise ValueError("question must be a non-empty string")
             out.append(Dimension(_slug(d), d))
         elif isinstance(d, dict):
             out.append(_dim_from_dict(d))
@@ -105,9 +111,12 @@ def as_dimensions(by) -> list[Dimension]:
 
 def _dim_from_dict(d: dict) -> Dimension:
     q = d.get("question") or d.get("q")
-    if not q:
-        raise ValueError(f"dimension dict needs a 'question': {d!r}")
-    return Dimension(d.get("name") or _slug(q), q, d.get("guidance", ""), d.get("context"), float(d.get("weight", 1.0)))
+    if not isinstance(q, str) or not q.strip():
+        raise ValueError(f"dimension dict needs a non-empty string 'question': {d!r}")
+    raw_w = d.get("weight", 1.0)
+    if isinstance(raw_w, bool):
+        raise ValueError(f"dimension weight must be a finite number, got {raw_w!r}")
+    return Dimension(d.get("name") or _slug(q), q, d.get("guidance", ""), d.get("context"), float(raw_w))
 
 
 def _dim_from_value(name: str, q) -> Dimension:
@@ -115,8 +124,18 @@ def _dim_from_value(name: str, q) -> Dimension:
     if isinstance(q, Dimension):
         return dataclasses.replace(q, name=name) if q.name != name else dataclasses.replace(q)
     if isinstance(q, str):
+        if not q.strip():
+            raise ValueError(f"question for {name!r} must be a non-empty string")
         return Dimension(name, q)
-    if isinstance(q, tuple) and len(q) == 2 and isinstance(q[0], str) and isinstance(q[1], (int, float)):
+    if (
+        isinstance(q, tuple)
+        and len(q) == 2
+        and isinstance(q[0], str)
+        and isinstance(q[1], (int, float))
+        and not isinstance(q[1], bool)
+    ):
+        if not q[0].strip():
+            raise ValueError(f"question for {name!r} must be a non-empty string")
         return Dimension(name, q[0], weight=float(q[1]))
     if isinstance(q, dict):
         return _dim_from_dict({"name": name, **q})
@@ -125,7 +144,7 @@ def _dim_from_value(name: str, q) -> Dimension:
 
 def _path_exists_safe(val: str | os.PathLike) -> bool:
     try:
-        return Path(val).exists()
+        return Path(val).is_file()
     except OSError:
         return False
 
@@ -144,6 +163,8 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
         p = Path(items)
         if not p.exists():
             raise FileNotFoundError(f"no such file: {p}")
+        if not p.is_file():
+            raise IsADirectoryError(f"expected a file path, got directory: {p}")
         its, extra = load_items(p)
         if key is not None:
             its = [Item(it.id, str(key(it)), meta=dict(it.meta)) for it in its]
@@ -218,41 +239,70 @@ class FunctionJudge(JudgeBackend):
         super().__init__(cache_dir=cache_dir, **kw)
         self.fn = fn
         self.name = name or f"function:{getattr(fn, '__name__', 'judge')}"
+        self._is_async = inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(getattr(fn, "__call__", None))
         try:
             self._ctx = "context" in inspect.signature(fn).parameters
         except (TypeError, ValueError):
             self._ctx = False
 
+    def _prep_pair(self, q: Choice) -> tuple[list[str], str, str, str]:
+        opts = list(q.options)
+        if len(opts) != 2:
+            raise NotImplementedError("function judges answer two-option questions; leave fusion='linear'")
+        a, b = (q.options[o] for o in opts)
+        a, b = (re.sub(r"^\[[^\]]+\]\s*", "", str(x)) for x in (a, b))  # drop the "[id] " tag
+        instr = q.instructions if isinstance(q.instructions, str) else str(q.instructions)
+        question = instr.split("\n")[0]
+        return opts, question, a, b
+
+    @staticmethod
+    def _coerce_return(r: Any) -> float:
+        if isinstance(r, str):
+            tok = r.strip().upper()
+            if tok in ("A", "1", "FIRST") or tok.startswith("A ") or tok.startswith("A:") or tok.startswith("A."):
+                p = 1.0
+            elif tok in ("B", "2", "SECOND") or tok.startswith("B ") or tok.startswith("B:") or tok.startswith("B."):
+                p = 0.0
+            elif tok in ("TIE", "DRAW", "EQUAL", "BOTH", "NEITHER"):
+                p = 0.5
+            else:
+                raise ValueError(
+                    f"function judge returned unrecognized string {r!r}; return a float in [0, 1], bool, 'A', 'B', or 'tie'"
+                )
+        elif isinstance(r, (bool, np.bool_)):
+            p = 1.0 if r else 0.0
+        else:
+            p = float(r)
+            if not math.isfinite(p):
+                raise ValueError(f"function judge returned non-finite probability {r!r}")
+        return min(max(p, 0.0), 1.0)
+
     def _answer(self, state, questions):
         out = {}
         for key, q in questions.items():
-            opts = list(q.options)
-            if len(opts) != 2:
-                raise NotImplementedError("function judges answer two-option questions; leave fusion='linear'")
-            a, b = (q.options[o] for o in opts)
-            a, b = (re.sub(r"^\[[^\]]+\]\s*", "", str(x)) for x in (a, b))  # drop the "[id] " tag
-            instr = q.instructions if isinstance(q.instructions, str) else str(q.instructions)
-            question = instr.split("\n")[0]
+            opts, question, a, b = self._prep_pair(q)
             r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
-            if isinstance(r, str):
-                tok = r.strip().upper()
-                if tok in ("A", "1", "FIRST") or tok.startswith("A ") or tok.startswith("A:") or tok.startswith("A."):
-                    p = 1.0
-                elif tok in ("B", "2", "SECOND") or tok.startswith("B ") or tok.startswith("B:") or tok.startswith("B."):
-                    p = 0.0
-                elif tok in ("TIE", "DRAW", "EQUAL", "BOTH", "NEITHER"):
-                    p = 0.5
-                else:
-                    raise ValueError(
-                        f"function judge returned unrecognized string {r!r}; return a float in [0, 1], bool, 'A', 'B', or 'tie'"
-                    )
-            elif isinstance(r, (bool, np.bool_)):
-                p = 1.0 if r else 0.0
-            else:
-                p = float(r)
-                if not math.isfinite(p):
-                    raise ValueError(f"function judge returned non-finite probability {r!r}")
-            p = min(max(p, 0.0), 1.0)
+            if inspect.isawaitable(r):
+                if inspect.iscoroutine(r):
+                    r.close()
+                raise TypeError(
+                    "async judge function cannot be used synchronously; use `await pairsort.asort(...)` / `acompare(...)`"
+                )
+            p = self._coerce_return(r)
+            out[key] = {opts[0]: p, opts[1]: 1.0 - p}
+            self.usage.add(requests=1)
+        return out
+
+    async def _aanswer(self, state, questions):
+        if not self._is_async:
+            return await super()._aanswer(state, questions)
+        out = {}
+        for key, q in questions.items():
+            opts, question, a, b = self._prep_pair(q)
+            r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
+            if inspect.isawaitable(r):
+                r = await r
+            p = self._coerce_return(r)
             out[key] = {opts[0]: p, opts[1]: 1.0 - p}
             self.usage.add(requests=1)
         return out
@@ -614,6 +664,17 @@ def estimate(
     from .backends.providers import estimate_token_cost
     from .schedule import default_budget
 
+    for pname, pval in (
+        ("n_items", n_items),
+        ("n_dims", n_dims),
+        ("max_pairs", max_pairs),
+        ("avg_item_chars", avg_item_chars),
+        ("context_chars", context_chars),
+        ("input_usd_per_1m", input_usd_per_1m),
+        ("output_usd_per_1m", output_usd_per_1m),
+    ):
+        if isinstance(pval, bool):
+            raise ValueError(f"{pname} must be numeric, got {pval!r}")
     k = int(n_items)
     d = int(n_dims)
     if k < 0:

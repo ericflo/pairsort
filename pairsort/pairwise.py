@@ -102,18 +102,18 @@ class PairwiseMatrix:
         iu, ju = iu[any_obs], ju[any_obs]
         obs_u, obs_l = obs_u[any_obs], obs_l[any_obs]
         pu = P[iu, ju]
-        pl = 1.0 - P[ju, iu]
+        raw_l = P[ju, iu]
+        if np.any((pu[obs_u] < 0.0) | (pu[obs_u] > 1.0)) or np.any((raw_l[obs_l] < 0.0) | (raw_l[obs_l] > 1.0)):
+            raise ValueError("probabilities must lie in [0, 1]")
+        pl = 1.0 - raw_l
 
         # If both sides are observed, average them unless lower triangle looks like
         # an unfilled zero placeholder while mask was omitted.
         both = obs_u & obs_l
-        if mask is None and np.any(both) and np.all(P[ju[both], iu[both]] == 0.0) and not np.all(pu[both] == 1.0):
+        if mask is None and np.any(both) and np.all(raw_l[both] == 0.0) and not np.all(pu[both] == 1.0):
             p_vals = np.where(obs_u, pu, pl)
         else:
             p_vals = np.where(both, 0.5 * (pu + pl), np.where(obs_u, pu, pl))
-
-        if np.any((p_vals < 0.0) | (p_vals > 1.0)):
-            raise ValueError("probabilities must lie in [0, 1]")
 
         m.wins[iu, ju] = p_vals
         m.wins[ju, iu] = 1.0 - p_vals
@@ -141,8 +141,11 @@ class PairwiseMatrix:
 
     def add_both_orders(self, i: int, j: int, q_ij: float, q_ji: float, weight: float = 1.0) -> float:
         """Record a symmetrized judgment; returns the debiased ``P_ij``."""
-        p = float(symmetrize(q_ij, q_ji))
-        p = float(np.clip(p, 0.0, 1.0)) if np.isfinite(p) else p
+        qa, qb = float(q_ij), float(q_ji)
+        if not (math.isfinite(qa) and 0.0 <= qa <= 1.0 and math.isfinite(qb) and 0.0 <= qb <= 1.0):
+            raise ValueError(f"q_ij and q_ji must be finite and in [0, 1], got ({q_ij!r}, {q_ji!r})")
+        p = float(symmetrize(qa, qb))
+        p = float(np.clip(p, 0.0, 1.0))
         self.add(i, j, p, weight)
         return p
 

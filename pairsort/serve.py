@@ -427,6 +427,9 @@ def handle_estimate(body: dict) -> dict:
 
     if not isinstance(body, dict) or body.get("n_items") is None:
         raise ValueError("'n_items' is required")
+    for key in ("n_items", "n_dims", "max_pairs", "avg_item_chars", "context_chars", "input_usd_per_1m", "output_usd_per_1m"):
+        if isinstance(body.get(key), bool):
+            raise ValueError(f"{key!r} must be numeric, got {body[key]!r}")
     return estimate(
         int(body["n_items"]),
         int(1 if body.get("n_dims") is None else body["n_dims"]),
@@ -449,6 +452,9 @@ def serve(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     cors: bool = False,
 ) -> None:
+    if isinstance(max_body_bytes, bool) or int(max_body_bytes) < 1:
+        raise ValueError(f"max_body_bytes must be >= 1, got {max_body_bytes!r}")
+    max_body_bytes = int(max_body_bytes)
     class Handler(BaseHTTPRequestHandler):
         timeout = 60
 

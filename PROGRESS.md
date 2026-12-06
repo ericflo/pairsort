@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 337 passing (`pytest`, offline, ~7.1 s).
+- **Tests**: 341 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -294,6 +294,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `blend.py` & `couple.py`: skipped zero-multiplier dimensions during covariance/stderr propagation in `LinearBlend.fuse()` (eliminating `0.0 * inf -> NaN` poisoning), rejected empty `dims` in `dimension_features()`, handled `K == 0` gracefully, and returned `0.0` for `Coupled.pair_stderr(i, i)` even on isolated items.
   - `backends/base.py` & `backends/__init__.py`: rejected `bool` values for `max_cost_usd`/`max_requests`, rejected non-string `spec`, stripped whitespace around URL/`#model` parts, and validated `http(s)://` URLs upfront on `jev-wire:`, `decisions:`, and `openai-compat:` specs.
   - `io.py`: preserved falsy non-`None` numeric titles (`{"title": 0}`) in `_item_from()` and wrapped invalid `.json` syntax errors with the filename (`337` tests passing).
+- **Cycle 53 — Native Async `FunctionJudge`, Strict `PairwiseMatrix` Range Validation & `as_dimensions`/`estimate`/`serve` Guards**:
+  - `api.py`: added native `async def` callable support (including callable classes with `async def __call__`) in `FunctionJudge._aanswer()`, closing unawaited coroutines and raising a helpful `TypeError` if invoked synchronously; rejected blank questions and boolean weights in `as_dimensions()`, checked `is_file()` in `_path_exists_safe()`/`as_items()`, and rejected boolean numeric inputs in `estimate()`.
+  - `pairwise.py`: validated raw observed probabilities in `[0, 1]` *before* averaging in `PairwiseMatrix.from_probabilities()` and `add_both_orders()` so out-of-range values like `(1.5, 0.8)` or `(5.0, 5.0)` can no longer cancel out silently.
+  - `serve.py`: rejected boolean numeric arguments in `handle_estimate()` and validated `max_body_bytes >= 1` in `serve()` (`341` tests passing, 0 deprecation/runtime warnings).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -301,4 +305,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 52).
+Last commit: see `git log -1` (Audit cycle 53).
