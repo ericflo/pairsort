@@ -355,7 +355,7 @@ def _effective_max_requests(arg_val: Any, default_cap: int | None) -> int | None
 
 
 def _reject_bool_int(val: Any, name: str) -> int:
-    if isinstance(val, bool):
+    if isinstance(val, (bool, float)):
         raise ValueError(f"{name} must be an integer, got {val!r}")
     return int(val)
 

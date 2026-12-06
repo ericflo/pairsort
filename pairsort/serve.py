@@ -137,9 +137,10 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         else:
             errors[key] = f"unsupported question type {qtype!r}"
 
-    u0 = backend.usage.as_dict()
-    ans = backend.system_one(body.get("state", ""), choices) if choices else {}
-    u1 = backend.usage.as_dict()
+    active_backend = _capped_backend(backend, body)
+    u0 = active_backend.usage.as_dict()
+    ans = active_backend.system_one(body.get("state", ""), choices) if choices else {}
+    u1 = active_backend.usage.as_dict()
 
     answers = {}
     for key, probs in ans.items():
@@ -248,15 +249,16 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
                 if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
                     errors[key] = f"score question requires finite min < max, got min={lo!r}, max={hi!r}"
                     continue
-                grid = [f"{lo + (hi - lo) * i / 4.0:.4g}" for i in range(5)]
+                grid = [f"{lo + (hi - lo) * i / 4.0:.12g}" for i in range(5)]
                 choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(grid)})
                 q_meta[key] = ("score_range", grid)
         else:
             errors[key] = f"unsupported question type {qtype!r}"
 
-    u0 = backend.usage.as_dict()
-    ans = backend.system_one(state, choices) if choices else {}
-    u1 = backend.usage.as_dict()
+    active_backend = _capped_backend(backend, body)
+    u0 = active_backend.usage.as_dict()
+    ans = active_backend.system_one(state, choices) if choices else {}
+    u1 = active_backend.usage.as_dict()
 
     results_map: dict[str, dict] = {}
     answers_list: list[dict] = []
@@ -337,6 +339,18 @@ def _per_request_caps(backend: JudgeBackend, body: dict) -> tuple[float | None, 
     max_cost = _effective_max_cost(body.get("max_cost_usd"), backend.max_cost_usd)
     max_req = _effective_max_requests(body.get("max_requests"), backend.max_requests)
     return max_cost, max_req
+
+
+def _capped_backend(backend: JudgeBackend, body: dict) -> JudgeBackend:
+    """Wrap ``backend`` in a non-mutating :class:`BudgetedJudge` when per-request caps are supplied."""
+    max_cost, max_req = _per_request_caps(backend, body)
+    if (body.get("max_cost_usd") is not None or body.get("max_requests") is not None) and (
+        max_cost is not None or max_req is not None
+    ):
+        from .backends.base import BudgetedJudge
+
+        return BudgetedJudge(backend, max_cost_usd=max_cost, max_requests=max_req)
+    return backend
 
 
 def handle_sort(backend: JudgeBackend, body: dict) -> dict:
@@ -439,7 +453,10 @@ def handle_estimate(body: dict) -> dict:
 
     if not isinstance(body, dict) or body.get("n_items") is None:
         raise ValueError("'n_items' is required")
-    for key in ("n_items", "n_dims", "max_pairs", "avg_item_chars", "context_chars", "input_usd_per_1m", "output_usd_per_1m"):
+    for key in ("n_items", "n_dims", "max_pairs", "avg_item_chars", "context_chars"):
+        if isinstance(body.get(key), (bool, float)):
+            raise ValueError(f"{key!r} must be an integer, got {body[key]!r}")
+    for key in ("input_usd_per_1m", "output_usd_per_1m"):
         if isinstance(body.get(key), bool):
             raise ValueError(f"{key!r} must be numeric, got {body[key]!r}")
     return estimate(
@@ -464,8 +481,11 @@ def serve(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     cors: bool = False,
 ) -> None:
-    if isinstance(max_body_bytes, bool) or int(max_body_bytes) < 1:
-        raise ValueError(f"max_body_bytes must be >= 1, got {max_body_bytes!r}")
+    if isinstance(port, (bool, float)) or not (0 <= int(port) <= 65535):
+        raise ValueError(f"port must be an integer in [0, 65535], got {port!r}")
+    port = int(port)
+    if isinstance(max_body_bytes, (bool, float)) or int(max_body_bytes) < 1:
+        raise ValueError(f"max_body_bytes must be an integer >= 1, got {max_body_bytes!r}")
     max_body_bytes = int(max_body_bytes)
     class Handler(BaseHTTPRequestHandler):
         timeout = 60
@@ -491,9 +511,13 @@ def serve(
         def do_OPTIONS(self):  # noqa: N802
             if not cors:
                 return self._send(405, {"error": "method not allowed"})
-            self.send_response(204)
-            self._cors_headers()
-            self.end_headers()
+            try:
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self._cors_headers()
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self):  # noqa: N802
             path = urlsplit(self.path).path.rstrip("/")

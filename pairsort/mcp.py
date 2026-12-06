@@ -129,9 +129,18 @@ def handle_rpc_message(
 def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
     """Read one JSON-RPC message (object or batch array); auto-detects newline vs Content-Length framing."""
     while True:
-        line = stream.readline()
+        line = stream.readline(MAX_MESSAGE_BYTES + 1)
         if not line:
             return None, "line"
+        if len(line) > MAX_MESSAGE_BYTES and not line.endswith(b"\n"):
+            # Drain remainder of oversized line so subsequent newline-delimited frames stay synchronized.
+            while True:
+                extra = stream.readline(65536)
+                if not extra or extra.endswith(b"\n"):
+                    break
+            raise ValueError(f"JSON-RPC line exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")
+        if len(line) > MAX_MESSAGE_BYTES:
+            raise ValueError(f"JSON-RPC line exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")
         stripped = line.strip()
         if not stripped:
             continue
@@ -139,15 +148,21 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             return json.loads(stripped.decode("utf-8")), "line"
         if b":" not in line:
             raise ValueError("expected JSON-RPC message or Content-Length header")
-        # Content-Length header framing
+        # Content-Length header framing (bounded header line length and count)
         headers: dict[str, str] = {}
         cur = line
+        header_count = 0
         while cur and cur.strip():
+            header_count += 1
+            if header_count > 64:
+                raise ValueError("too many JSON-RPC framing headers")
+            if len(cur) > 65536 or (not cur.endswith(b"\n") and len(cur) == 65536):
+                raise ValueError("oversized JSON-RPC framing header line")
             decoded = cur.decode("ascii", errors="replace")
             if ":" in decoded:
                 k, v = decoded.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
-            cur = stream.readline()
+            cur = stream.readline(65536)
         if "content-length" not in headers:
             raise ValueError("missing Content-Length header")
         length = int(headers["content-length"])

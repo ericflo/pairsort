@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 433 passing (`pytest`, offline, ~10.0 s).
+- **Tests**: 437 passing (`pytest`, offline, ~10.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -384,6 +384,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 82 — Human-Agreement Robustness, Decision-Index Filter Guards & Uniform Budget Kwargs**:
   - `agreement.py`: fixed empty-set filter inversion in `votes_from_ballots()` (`valid_ids is not None` / `dims is not None`), shared `_finite_float()` across `judge_prob()` and `agreement_report()` (preventing `ValueError` crashes / boolean coercion on malformed judge JSON), validated `min_votes_for_rank` and `ballots_from_github(limit=...)`, and added clean CLI error handling for missing/directory/corrupt `--judges` paths.
   - `backends/open_models.py`, `backends/mock.py`, `backends/base.py` & `backends/__init__.py`: filtered `NaN`/boolean `params_b` rows and raised the pagination cap (`2000`) in `fetch_decision_index()`, rejected boolean `label_mass` in `InProcessSystemOne`, forwarded `max_cost_usd` / `max_requests` (and `cache_dir`) in `VerdictJudge`, `HFCausalChoiceJudge`, and `SyntheticJudge`, rejected non-integer float `max_requests` uniformly, and normalized `LITELLM_BASE_URL` in `make_backend("litellm-decisions")` (`433` tests passing).
+- **Cycle 83 — MCP Bounded Line/Header Framing, HTTP Decisions Score Precision & Per-Request Caps**:
+  - `mcp.py`: bounded newline-delimited JSON-RPC reads to `MAX_MESSAGE_BYTES + 1` (draining oversized remainders to keep stream framing synchronized) and bounded `Content-Length` headers (`<= 64` lines × `64 KiB`), preventing unbounded memory growth on hostile/corrupt stdio streams.
+  - `serve.py` & `tools.py`: upgraded `handle_decisions()` `score` min/max grid formatting from `:.4g` to `:.12g` (fixing grid collapse on offset ranges like `[10000, 10001]`); enforced monotonic per-request `max_cost_usd` / `max_requests` (including `0` for cache-only replay) via `BudgetedJudge` on `handle_systemone()` and `handle_decisions()`; rejected floats for integer parameters in `tools._reject_bool_int()`, `serve.handle_estimate()`, and `serve()`; added `Content-Length: 0` and broken-pipe protection in `do_OPTIONS()` (`437` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -391,4 +394,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 82).
+Last commit: see `git log -1` (Audit cycle 83).
