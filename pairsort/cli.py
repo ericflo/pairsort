@@ -106,6 +106,7 @@ def _backend(args):
         max_requests=getattr(args, "max_requests", None),
     )
     if not b.available():
+        b.close()
         kind = spec.split(":")[0].strip().lower()
         from .backends import PROVIDER_PRESETS
 
@@ -143,7 +144,7 @@ def _dims(args, extra=None) -> list[Dimension]:
         for spec in specs:
             name, sep, q = spec.partition("=")
             m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::([+-]?(?:\d+(?:\.\d+)?|\.\d+)))?", name.strip()) if sep else None
-            if m and q.strip():  # name="Which ...?"  or  name:WEIGHT="Which ...?"
+            if m:  # name="Which ...?"  or  name:WEIGHT="Which ...?"
                 qs = q.strip()
                 if len(qs) >= 2 and qs[0] == qs[-1] and qs[0] in ('"', "'"):
                     qs = qs[1:-1].strip()
@@ -372,7 +373,7 @@ def cmd_sort(args) -> int:
     items, extra = _read_items(args.items)
     if not items:
         raise SystemExit(f"error: no items found in {args.items}")
-    objective = args.objective or extra.get("objective", "")
+    objective = args.objective or extra.get("objective") or ""
     dims = _dims(args, extra)
     profile = Profile.load(_check_input_file(args.profile, "profile file")) if args.profile else None
     budget = args.max_pairs
@@ -639,7 +640,7 @@ def cmd_calibrate(args) -> int:
         res = PairSorter(
             backend,
             dims,
-            args.objective or extra.get("objective", ""),
+            args.objective or extra.get("objective") or "",
             pair_strategy="round_robin",
             norm=getattr(args, "norm", "z"),
             progress=_progress(args.quiet),
@@ -691,7 +692,7 @@ def cmd_eval(args) -> int:
         try:
             res = real_suite(
                 items,
-                args.objective or extra.get("objective", ""),
+                args.objective or extra.get("objective") or "",
                 backend,
                 progress=_progress(args.quiet),
                 meta=not args.no_meta,
@@ -832,7 +833,7 @@ def cmd_estimate(args) -> int:
         its, _ = _read_items(args.items)
         n_items = len(its)
         if its:
-            avg_chars = int(sum(len(it.text) for it in its) / len(its))
+            avg_chars = max(1, int(sum(len(it.text) for it in its) / len(its)))
     if n_items is None:
         raise SystemExit("error: pass N_ITEMS or --items FILE")
     try:
@@ -1045,7 +1046,7 @@ def cmd_merge(args) -> int:
         merged = merged.merge(SortResult.load(p), weight=args.weight)
     if args.out:
         merged.save(args.out)
-    return _render_result(merged, args, objective=merged.config.get("objective", ""))
+    return _render_result(merged, args, objective=merged.config.get("objective") or "")
 
 
 def cmd_audit(args) -> int:
@@ -1409,6 +1410,9 @@ def main(argv=None) -> int:
             return agreement_main(argv[1:])
         except BrokenPipeError:
             return 0
+        except (ValueError, OSError) as e:
+            _err(str(e))
+            return 1
         except KeyboardInterrupt:
             return 130
     p = build_parser()

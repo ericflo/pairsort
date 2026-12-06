@@ -551,6 +551,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 138 — Shared `_index_list_answers()` for `InProcessSystemOne`, `open_models` Factory Hardening & Showdown Site `"Model"` Sort Fix**:
   - `backends/{jev,open_models}.py`: extracted shared `_index_list_answers()` across `JevWireJudge` and `InProcessSystemOne` (honoring explicit `name`/`question_id`/`key` strictly while falling back positionally only for opaque server `"id"` fields); validated boolean `trust_remote_code`, non-empty `device`, and whitespace-stripped `path`/`model` across `hf_systemone_judge()`, `meteor_judge()`, `karpo_judge()`, `strands_judge()`, `laya_judge()`, and `nanojev_judge()`.
   - `docs/app.js`: fixed a live `TypeError` crash when clicking the `"Model"` column header on Summary Showdown by adding alphabetical `name` sorting in `sorts`, excluded `<select>` elements from global arrow-key voting, and revoked download blob URLs (`624` tests passing).
+- **Cycle 139 — CLI Empty Named-Dimension Rejection, `estimate --items` Clamp, `null`-Objective Coalescing & `agreement` Error Parity**:
+  - `cli.py`: rejected empty named dimensions (`useful=""` / `useful="   "`) cleanly in `_dims()` instead of passing literal `"useful="` as a prompt question; clamped `avg_chars >= 1` in `cmd_estimate --items` so empty-text JSON items don't crash; coalesced explicit JSON `"objective": null` to `""` across `cmd_sort`, `cmd_calibrate`, `cmd_eval`, and `cmd_merge`; caught `(ValueError, OSError)` cleanly in `main()`'s `pairsort agreement` path; closed unavailable backends before raising `BackendUnavailable` in `_backend()` (`627` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -558,4 +560,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 138).
+Last commit: see `git log -1` (Audit cycle 139).
