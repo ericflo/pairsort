@@ -478,10 +478,14 @@ def _validate_meta_params(alpha: float, meta_temperature: float) -> tuple[float,
 def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Option B. Returns (new fused Coupled, MetaResult)."""
-    if isinstance(top_m, (bool, float)):
+    if top_m is None or isinstance(top_m, (bool, float)):
         raise ValueError(f"top_m must be an integer, got {top_m!r}")
+    try:
+        top_m_i = int(top_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"top_m must be an integer, got {top_m!r}") from exc
     a, t = _validate_meta_params(alpha, meta_temperature)
-    order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
+    order = list(fused.order[: min(max(0, top_m_i), len(items), 26)])
     if len(order) < 2:
         return fused, MetaResult("meta")
     state = {
@@ -498,10 +502,14 @@ def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: 
 async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                       meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Async counterpart to :func:`meta_judge`."""
-    if isinstance(top_m, (bool, float)):
+    if top_m is None or isinstance(top_m, (bool, float)):
         raise ValueError(f"top_m must be an integer, got {top_m!r}")
+    try:
+        top_m_i = int(top_m)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"top_m must be an integer, got {top_m!r}") from exc
     a, t = _validate_meta_params(alpha, meta_temperature)
-    order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
+    order = list(fused.order[: min(max(0, top_m_i), len(items), 26)])
     if len(order) < 2:
         return fused, MetaResult("meta")
     state = {
@@ -522,12 +530,18 @@ async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, 
 def close_pairs(fused: Coupled, top_n: int, margin: float) -> list[tuple[int, int]]:
     """Adjacent pairs in the fused ranking (within the top-n) whose implied
     probability is within ``margin`` of a coin flip."""
-    if isinstance(top_n, (bool, float)):
+    if top_n is None or isinstance(top_n, (bool, float)):
         raise ValueError(f"top_n must be an integer (not booleans or floats), got {top_n!r}")
-    if isinstance(margin, bool):
+    if margin is None or isinstance(margin, bool):
         raise ValueError(f"close_pairs margin must be numeric (not booleans), got {margin!r}")
-    n_top = max(0, int(top_n))
-    mf = float(margin)
+    try:
+        n_top = max(0, int(top_n))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"top_n must be an integer, got {top_n!r}") from exc
+    try:
+        mf = float(margin)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"close_pairs margin must be numeric, got {margin!r}") from exc
     if not math.isfinite(mf) or mf < 0.0:
         raise ValueError(f"margin must be finite and >= 0, got {margin!r}")
     if n_top < 2:
@@ -790,9 +804,12 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
 
 
 def _check_meta_weight(meta_weight: float) -> float:
-    if isinstance(meta_weight, bool):
+    if meta_weight is None or isinstance(meta_weight, bool):
         raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
-    w_meta = float(meta_weight)
+    try:
+        w_meta = float(meta_weight)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}") from exc
     if not math.isfinite(w_meta) or w_meta < 0.0:
         raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
     return w_meta

@@ -314,6 +314,14 @@ def _complete_partial_probs(
     return {L: 1.0 / len(letters) for L in letters}
 
 
+_A_PREDICATE_NEXT_RE = re.compile(
+    r"^\s+(?:is|was|has|wins?|won|beats?|seems?|looks?|appears?|outperforms?|prevails?|excels?|leads?|"
+    r"scores?|ranks?|provides?|offers?|gives?|shows?|makes?|sounds?|reads?|feels?|stands?|exceeds?|"
+    r"dominates?|remains?|would|should|does|can|could|may|might)\b"
+)
+_LOWER_WORD_NEXT_RE = re.compile(r"^\s+[a-z]{2,}\b")
+
+
 def _parse_verbal_response_checked(text: str, letters: str) -> tuple[dict[str, float], bool]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
@@ -350,12 +358,27 @@ def _parse_verbal_response_checked(text: str, letters: str) -> tuple[dict[str, f
             pos = brace + 1
             continue
         if isinstance(obj, dict):
-            # Support nested {"probabilities"|"scores"|"distribution": {...}} and {"choice": "A", "confidence": 0.85}
+            # Support nested {"probabilities"|"scores"|"distribution": {...}|[...]} and {"choice": "A", "confidence": 0.85}
             cand = None
+            list_matched = False
             for wrapper_key in ("probabilities", "probs", "scores", "distribution"):
-                if isinstance(obj.get(wrapper_key), dict):
-                    cand = obj[wrapper_key]
+                raw_wrap = obj.get(wrapper_key)
+                if isinstance(raw_wrap, dict):
+                    cand = raw_wrap
                     break
+                if isinstance(raw_wrap, list) and len(raw_wrap) == len(letters):
+                    parsed_list = [_parse_prob_scalar(x) for x in raw_wrap]
+                    if all(v is not None for v in parsed_list):
+                        vals_f = [float(v) for v in parsed_list if v is not None]
+                        if any(v > 0.0 for v in vals_f):
+                            best_dist = {L: v for L, v in zip(letters, vals_f)}
+                        else:
+                            best_dist = {L: 1.0 / len(letters) for L in letters}
+                        parsed_ok = True
+                        list_matched = True
+                        break
+            if list_matched:
+                continue
             if cand is None:
                 cand = obj
             parsed: dict[str, float] = {}
@@ -418,9 +441,15 @@ def _parse_verbal_response_checked(text: str, letters: str) -> tuple[dict[str, f
             if opts:
                 m = opts[-1]
                 chosen = (m.group(1) or m.group(2)).upper()
-        # 4) Last standalone uppercase option letter (avoids English sentence-initial article "A ... is B").
+        # 4) Last standalone uppercase option letter (skip English indefinite article "A <lowercase non-predicate>").
         if chosen is None:
-            singles = list(re.finditer(rf"\b([{L_pat}])\b", search_text))
+            singles = []
+            for m in re.finditer(rf"\b([{L_pat}])\b", search_text):
+                if m.group(1) == "A":
+                    after = search_text[m.end() :]
+                    if _LOWER_WORD_NEXT_RE.match(after) and not _A_PREDICATE_NEXT_RE.match(after):
+                        continue
+                singles.append(m)
             if singles:
                 chosen = singles[-1].group(1).upper()
 

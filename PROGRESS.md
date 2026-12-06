@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 662 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.9 s).
+- **Tests**: 665 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~16.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -591,6 +591,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py`: normalized empty `[]` lists for `pairwise` and `pairwise_counts` to `np.empty((0, 0), dtype=float)` when `K == 0` in `SortResult.from_dict()`, fixing `SortResult.from_dict(r0.to_dict())` and `save()`/`load()` round-trips in both full and compact JSON modes.
   - `backends/__init__.py`: re-exported `BudgetedJudge` in `pairsort.backends.__all__` alongside `FallbackJudge` and `JuryJudge`.
   - Verified clean-room `uv build` wheel (`34` files, `pairsort/py.typed` + `pairsort/data/papers.json`, strictly `httpx>=0.25` + `numpy>=1.24` core deps) and sdist (`189` files, zero `.audit/` leaks) (`662` tests passing).
+- **Cycle 152 — Indefinite-Article `"A "` Refusal Guard & List-Shaped JSON Probs in Verbal Parser + `blend.py` `ValueError` Parity**:
+  - `backends/providers.py`: prevented fallback step 4 of `_parse_verbal_response_checked()` from misparsing sentence-initial English indefinite articles in refusals/hedges (e.g. `"A safety policy prevents..."`, `"A tie."`) as cached 90%-confident Option `A` votes (while preserving genuine `"A"`, `"Answer: A"`, `"Option A"`, `"A is stronger"`, `"choose A."` verdicts); added positional list-shaped JSON probability array support (`{"probabilities": [0.2, 0.8]}`, `{"scores": [10, 30, 60]}`).
+  - `blend.py`: normalized `None`/non-numeric `top_m`, `top_n`, `margin`, and `meta_weight` validation in `meta_judge`, `ameta_judge`, `close_pairs`, `pairwise_meta`, and `apairwise_meta` to clean `ValueError` (`665` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -598,4 +601,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 151).
+Last commit: see `git log -1` (Audit cycle 152).
