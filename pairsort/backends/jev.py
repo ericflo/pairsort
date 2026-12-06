@@ -44,7 +44,7 @@ class _EndpointUnsupported(BackendUnavailable):
 
 def _strip_v1_suffix(url: str) -> str:
     u = url.rstrip("/")
-    for suffix in ("/v1/systemone", "/v1/decisions", "/v1/chat/completions", "/v1"):
+    for suffix in ("/alpha/decisions", "/v1/systemone", "/v1/decisions", "/v1/chat/completions", "/chat/completions", "/v1"):
         if u.endswith(suffix):
             return u[: -len(suffix)]
     return u
