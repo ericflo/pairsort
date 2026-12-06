@@ -37,14 +37,22 @@ class _BodyTooLarge(Exception):
 
 def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
     """Read HTTP body from Content-Length or Transfer-Encoding: chunked, enforcing max_body_bytes."""
-    te = (headers.get("Transfer-Encoding") or "").lower()
-    if "chunked" in te:
+    raw_te = headers.get("Transfer-Encoding")
+    raw_len = headers.get("Content-Length")
+    if raw_te is not None:
+        if raw_len is not None:
+            raise ValueError("ambiguous request: both Transfer-Encoding and Content-Length headers are present")
+        te_tokens = [tok.strip().lower() for tok in str(raw_te).split(",") if tok.strip()]
+        if te_tokens != ["chunked"]:
+            raise ValueError(f"unsupported Transfer-Encoding: {raw_te!r}")
         chunks: list[bytes] = []
         total = 0
         while True:
             size_line = rfile.readline(65536)
             if not size_line:
                 raise ValueError("unexpected EOF in chunked request body")
+            if not size_line.endswith(b"\n"):
+                raise ValueError("oversized or unterminated chunk header line")
             size_token = size_line.split(b";", 1)[0].strip()
             try:
                 chunk_size = int(size_token, 16)
@@ -53,10 +61,12 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
             if chunk_size < 0:
                 raise ValueError("negative chunk size")
             if chunk_size == 0:
-                while True:
+                for _ in range(64):
                     trailer = rfile.readline(65536)
                     if not trailer or trailer in (b"\r\n", b"\n"):
                         break
+                else:
+                    raise ValueError("too many chunked trailer lines")
                 break
             total += chunk_size
             if total > max_body_bytes:
@@ -70,7 +80,6 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
                 raise ValueError("malformed chunk terminator")
         return b"".join(chunks)
 
-    raw_len = headers.get("Content-Length")
     try:
         length = int(raw_len) if raw_len is not None else 0
     except ValueError as exc:
@@ -79,7 +88,12 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
         raise ValueError("negative Content-Length header")
     if length > max_body_bytes:
         raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
-    return rfile.read(length) if length > 0 else b""
+    if length == 0:
+        return b""
+    data = rfile.read(length)
+    if len(data) < length:
+        raise ValueError("truncated request body")
+    return data
 
 
 def _confidence(probs: dict) -> float:
@@ -129,7 +143,7 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
 
     answers = {}
     for key, probs in ans.items():
-        qtype = questions[key].get("type", "choice")
+        qtype = str(questions[key].get("type") or "choice").lower()
         if qtype == "noul":
             answers[key] = {"type": "noul", "noul": probs["true"]}
         elif qtype == "score":

@@ -148,15 +148,19 @@ def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple
 
     Returns ``(dist_or_none, leading_whitespace_only, raw_label_mass_or_none)``.
     """
-    if not content:
+    if not isinstance(content, list) or not content:
         return None, False, None
     for idx, entry in enumerate(content):
-        tops = entry.get("top_logprobs") or []
-        if not tops:
+        if not isinstance(entry, dict):
+            continue
+        tops = entry.get("top_logprobs")
+        if not isinstance(tops, list) or not tops:
             continue
         mass = {L: 0.0 for L in letters}
         finite_lps: list[float] = []
         for t in tops:
+            if not isinstance(t, dict):
+                continue
             raw_lp = t.get("logprob")
             if raw_lp is None:
                 continue
@@ -177,8 +181,8 @@ def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple
             mass = {L: max(v, floor) for L, v in mass.items()}
             norm = sum(mass.values())
             return {L: v / norm for L, v in mass.items()}, False, min(total, 1.0)
-        chosen_tok = str(entry.get("token", ""))
-        if chosen_tok.strip() == "":
+        raw_tok = entry.get("token")
+        if isinstance(raw_tok, str) and raw_tok != "" and raw_tok.strip() == "":
             if idx == len(content) - 1:
                 return None, True, None
             continue
@@ -640,8 +644,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         return None
 
     def _extract_chat_text(self, data: dict) -> str:
-        choices = data.get("choices") or []
-        if not choices or not isinstance(choices[0], dict):
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise RuntimeError(f"{self.provider_name}: response contained no choices")
         msg = choices[0].get("message") or {}
         if not isinstance(msg, dict):
@@ -987,15 +991,25 @@ class AnthropicJudge(_HTTPJudgeBase):
 
 
 def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[dict[str, float] | None, float | None]:
-    lp_res = cand.get("logprobsResult") or {}
-    top_cands = lp_res.get("topCandidates") or []
+    if not isinstance(cand, dict):
+        return None, None
+    lp_res = cand.get("logprobsResult")
+    if not isinstance(lp_res, dict):
+        return None, None
+    top_cands = lp_res.get("topCandidates")
+    if not isinstance(top_cands, list):
+        return None, None
     for step in top_cands:
-        items = step.get("candidates") or []
-        if not items:
+        if not isinstance(step, dict):
+            continue
+        items = step.get("candidates")
+        if not isinstance(items, list) or not items:
             continue
         mass = {L: 0.0 for L in letters}
         finite_lps: list[float] = []
         for item in items:
+            if not isinstance(item, dict):
+                continue
             raw_lp = item.get("logProbability")
             if raw_lp is None:
                 continue
@@ -1178,8 +1192,8 @@ class GeminiJudge(_HTTPJudgeBase):
     def _try_lp_sync(self, prompt: str, letters: str) -> dict[str, float] | None:
         try:
             data = self._post(self._lp_body(prompt, letters))
-            cands = data.get("candidates") or []
-            if not cands:
+            cands = data.get("candidates")
+            if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
                 return None
             dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
             if dist is not None and raw_mass is not None:
@@ -1191,8 +1205,8 @@ class GeminiJudge(_HTTPJudgeBase):
     async def _try_lp_async(self, prompt: str, letters: str) -> dict[str, float] | None:
         try:
             data = await self._apost(self._lp_body(prompt, letters))
-            cands = data.get("candidates") or []
-            if not cands:
+            cands = data.get("candidates")
+            if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
                 return None
             dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
             if dist is not None and raw_mass is not None:

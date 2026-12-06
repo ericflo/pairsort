@@ -59,9 +59,12 @@ def handle_rpc_message(
         return err(-32602, f"Invalid params: expected object, got {type(raw_params).__name__}")
 
     if method == "initialize":
-        client_ver = params.get("protocolVersion") or PROTOCOL_VERSION
+        raw_ver = params.get("protocolVersion")
+        if raw_ver is not None and (not isinstance(raw_ver, str) or not raw_ver.strip()):
+            return err(-32602, "Invalid params: 'protocolVersion' must be a non-empty string")
+        client_ver = raw_ver.strip() if isinstance(raw_ver, str) else PROTOCOL_VERSION
         return ok({
-            "protocolVersion": str(client_ver),
+            "protocolVersion": client_ver,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "pairsort", "version": __version__},
             "instructions": (
@@ -132,6 +135,8 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             continue
         if stripped.startswith((b"{", b"[")):
             return json.loads(stripped.decode("utf-8")), "line"
+        if b":" not in line:
+            raise ValueError("expected JSON-RPC message or Content-Length header")
         # Content-Length header framing
         headers: dict[str, str] = {}
         cur = line
@@ -141,7 +146,9 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
                 k, v = decoded.split(":", 1)
                 headers[k.strip().lower()] = v.strip()
             cur = stream.readline()
-        length = int(headers.get("content-length", "0"))
+        if "content-length" not in headers:
+            raise ValueError("missing Content-Length header")
+        length = int(headers["content-length"])
         if length < 0:
             raise ValueError(f"negative Content-Length header: {length}")
         if length == 0:
@@ -178,11 +185,14 @@ def serve_stdio(
         try:
             msg, framing = _read_message(in_stream)
         except (ValueError, json.JSONDecodeError) as exc:
-            _write_message(
-                out_stream,
-                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
-                "line",
-            )
+            try:
+                _write_message(
+                    out_stream,
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+                    "line",
+                )
+            except BrokenPipeError:
+                return 0
             continue
         if msg is None:
             return 0
@@ -217,4 +227,7 @@ def serve_stdio(
                     default_max_cost_usd=default_max_cost_usd,
                 )
         if resp is not None:
-            _write_message(out_stream, resp, framing)
+            try:
+                _write_message(out_stream, resp, framing)
+            except BrokenPipeError:
+                return 0

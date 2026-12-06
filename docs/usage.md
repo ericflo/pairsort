@@ -22,7 +22,7 @@ Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, 
 
 | command | what it does |
 |---|---|
-| `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
+| `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--max-requests N` (`0` = cache-only replay), `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
 | `pairsort sort ITEMS name="QUESTION" name2:2="QUESTION" …` | several questions blended into one ranking; `:2` makes one count double |
 | `pairsort insert BOARD.json NEW.txt [QUESTION…]` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs (reuses saved questions & weights automatically) |
 | `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, 95% tiers, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
@@ -78,7 +78,7 @@ Also available:
 - **Pre-flight judge audit**: `pairsort.audit_judge("openai")` (or CLI `pairsort audit --judge ollama:qwen3`)
 - **Multi-judge juries**: `judge=["openai", "anthropic", "gemini"]` or `judge="jury:openai+anthropic"`
 - **Agent tool schemas**: `from pairsort.tools import openai_tools, anthropic_tools, gemini_tools, dispatch_tool`
-- **Spend circuit breaker**: `max_cost_usd=1.00` (if exceeded mid-run, `BudgetExceededError.partial_result` holds the coupled ranking of completed pairs)
+- **Spend & request circuit breakers**: `max_cost_usd=1.00`, `max_requests=50` (or `max_requests=0` for zero-spend cache-only replay; if exceeded mid-run, `BudgetExceededError.partial_result` holds the coupled ranking of completed pairs)
 - **Lower level**: `PairwiseMatrix.add_choice(indices, probs)` (exact Luce $k$-way projection), `add_ranking(order)`, `pkpd(P)`, `bradley_terry(m)`, `wlw(m)`, `couple(m, "auto")`, `symmetrize(q_ij, q_ji)`,
   `fit_temperature(p, y)`, `calibrate_profile(result, labels)`, `LinearBlend().fit_pairwise(...)`, `backend.judge(...)`.
 
@@ -132,7 +132,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 300+ tests, ~7 s, offline
+pytest                                                   # 370+ tests, ~7 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png
