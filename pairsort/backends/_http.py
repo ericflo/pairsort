@@ -1,0 +1,123 @@
+"""Shared HTTP client pool & retry base for REST judge backends."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import threading
+import time
+
+import httpx
+
+from .base import JudgeBackend, parse_retry_after
+
+
+class _HTTPJudgeBase(JudgeBackend):
+    """Shared sync/async ``httpx`` lifecycle, loop-safe async locks, and retry loop."""
+
+    def __init__(
+        self,
+        *,
+        max_concurrency: int = 16,
+        timeout: float = 90.0,
+        max_retries: int = 6,
+        cache_dir=None,
+        pricing: tuple[float, float] | None = None,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        self.max_concurrency = max_concurrency
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.pricing = pricing
+        self._client: httpx.Client | None = None
+        self._aclient: httpx.AsyncClient | None = None
+        self._aclient_loop = None
+        self._http_lock = threading.Lock()
+        self._probe_lock = threading.Lock()
+        self._aprobe_lock: asyncio.Lock | None = None
+        self._aprobe_loop = None
+
+    def _headers(self) -> dict[str, str]:
+        return {"Content-Type": "application/json"}
+
+    def _get_aprobe_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._aprobe_lock is None or self._aprobe_loop is not loop:
+            self._aprobe_lock = asyncio.Lock()
+            self._aprobe_loop = loop
+        return self._aprobe_lock
+
+    def _http(self) -> httpx.Client:
+        if self._client is None:
+            with self._http_lock:
+                if self._client is None:
+                    self._client = httpx.Client(
+                        timeout=self.timeout,
+                        headers=self._headers(),
+                        limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
+                    )
+        return self._client
+
+    def _ahttp(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if self._aclient is None or self._aclient_loop is not loop:
+            self._aclient = httpx.AsyncClient(
+                timeout=self.timeout,
+                headers=self._headers(),
+                limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
+            )
+            self._aclient_loop = loop
+        return self._aclient
+
+    def close(self) -> None:
+        with self._http_lock:
+            if self._client is not None:
+                self._client.close()
+                self._client = None
+
+    async def aclose(self) -> None:
+        self.close()
+        if self._aclient is not None:
+            client, self._aclient, self._aclient_loop = self._aclient, None, None
+            await client.aclose()
+
+    def _post_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:
+        delay = 1.0
+        last = None
+        for attempt in range(self.max_retries):
+            retry_after: float | None = None
+            try:
+                r = self._http().post(endpoint, json=body)
+                data, last, retry_after = handler(r, body, attempt)
+                if data is not None:
+                    return data
+            except (httpx.HTTPError, OSError, ValueError) as e:
+                last = repr(e)
+            if attempt < self.max_retries - 1:
+                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                time.sleep(sleep_s)
+                delay = min(delay * 2, 30.0)
+        raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
+
+    async def _apost_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:
+        delay = 1.0
+        last = None
+        for attempt in range(self.max_retries):
+            retry_after: float | None = None
+            try:
+                r = await self._ahttp().post(endpoint, json=body)
+                data, last, retry_after = handler(r, body, attempt)
+                if data is not None:
+                    return data
+            except (httpx.HTTPError, OSError, ValueError) as e:
+                last = repr(e)
+            if attempt < self.max_retries - 1:
+                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                await asyncio.sleep(sleep_s)
+                delay = min(delay * 2, 30.0)
+        raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
+
+
+__all__ = ["_HTTPJudgeBase", "parse_retry_after"]

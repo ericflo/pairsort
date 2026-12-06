@@ -256,9 +256,9 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
     #    and BT vs naive win-rate on a sparse, uneven schedule (35% of pairs)
     noise = [0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0]
     rob = {"noise": noise, "k": 12, "sparse_frac": 0.35,
-           "pkpd_full": [], "bt_full": [], "bt_sparse": [], "winrate_sparse": []}
+           "pkpd_full": [], "bt_full": [], "wlw_full": [], "bt_sparse": [], "wlw_sparse": [], "winrate_sparse": []}
     for nz in noise:
-        acc = {key: [] for key in ("pkpd_full", "bt_full", "bt_sparse", "winrate_sparse")}
+        acc = {key: [] for key in ("pkpd_full", "bt_full", "wlw_full", "bt_sparse", "wlw_sparse", "winrate_sparse")}
         for sd in range(12 if quick else 40):
             items, lat, ov, L, O = synthetic_world(12, seed=500 + sd, prefix="r")
             j = synthetic_judge(lat, ov, seed=600 + sd, opinion_noise=nz, overconfidence=1.0, call_noise=0.3)
@@ -266,6 +266,7 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
             m = r.matrices["evidence"]
             acc["pkpd_full"].append(kendall_tau(couple(m, "pkpd").log_strength, L[:, 0]))
             acc["bt_full"].append(kendall_tau(couple(m, "bt").log_strength, L[:, 0]))
+            acc["wlw_full"].append(kendall_tau(couple(m, "wlw").log_strength, L[:, 0]))
             # uneven sparse schedule: strong items meet strong opponents more often (like a Swiss draw)
             rs = np.random.default_rng(700 + sd)
             pairs = list(itertools.combinations(range(12), 2))
@@ -276,6 +277,7 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
                 a, b = pairs[n]
                 sm.add(a, b, m.P[a, b])
             acc["bt_sparse"].append(kendall_tau(couple(sm, "bt").log_strength, L[:, 0]))
+            acc["wlw_sparse"].append(kendall_tau(couple(sm, "wlw").log_strength, L[:, 0]))
             acc["winrate_sparse"].append(kendall_tau(couple(sm, "winrate").log_strength, L[:, 0]))
         for key in acc:
             rob[key].append(float(np.mean(acc[key])))

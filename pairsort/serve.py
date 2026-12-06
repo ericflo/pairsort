@@ -18,6 +18,7 @@ import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .backends.base import Choice, JudgeBackend
+from .sorter import _sanitize_json
 
 DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
 _SYSTEMONE_PATHS = frozenset({"/v1/systemone", "/api/v1/systemone", "/alpha/decisions", "/api/alpha/decisions"})
@@ -184,7 +185,7 @@ def serve(
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
         def _send(self, code: int, obj: dict) -> None:
-            data = json.dumps(obj).encode("utf-8")
+            data = json.dumps(_sanitize_json(obj), allow_nan=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))

@@ -130,11 +130,12 @@ def _path_exists_safe(val: str | os.PathLike) -> bool:
         return False
 
 
-def as_items(items) -> tuple[list[Item], list[Any], dict]:
+def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[Item], list[Any], dict]:
     """Anything item-like -> (Items, the original objects, extra) — extra carries e.g. a file's ``objective``.
 
     Accepts a list of strings, a list of dicts (``id``/``text`` or ``title``/``abstract``/``body``), a dict
-    ``{id: text}``, a list of Items, or a path to a .txt/.json/.jsonl/.csv file.
+    ``{id: text}``, a list of Items, arbitrary Python objects (with optional ``key=fn`` like built-in
+    ``sorted()``), or a path to a .txt/.json/.jsonl/.csv file.
     """
     from .io import _item_from, load_items
 
@@ -144,24 +145,40 @@ def as_items(items) -> tuple[list[Item], list[Any], dict]:
         if not p.exists():
             raise FileNotFoundError(f"no such file: {p}")
         its, extra = load_items(p)
+        if key is not None:
+            its = [Item(it.id, str(key(it)), meta=dict(it.meta)) for it in its]
         return its, [it.text for it in its], extra
     if isinstance(items, str):
         if _path_exists_safe(items):
             its, extra = load_items(items)
+            if key is not None:
+                its = [Item(it.id, str(key(it)), meta=dict(it.meta)) for it in its]
             return its, [it.text for it in its], extra
         raise ValueError(f"{items!r} is not a file; pass a list of items")
     if isinstance(items, dict):
         pairs = list(items.items())
-        return [Item(str(k), str(v)) for k, v in pairs], [v for _, v in pairs], extra
+        return [Item(str(k), str(key(v) if key is not None else v)) for k, v in pairs], [v for _, v in pairs], extra
     originals = list(items)
     out = []
-    for n, it in enumerate(originals):
-        if isinstance(it, Item):
-            out.append(it)
-        elif isinstance(it, dict):
-            out.append(_item_from(it, n))
-        else:
-            out.append(Item(f"item{n + 1}", str(it)))
+    if key is not None:
+        # Extract unique `.id` or `["id"]` when cleanly present on every object, else `item1..itemN`.
+        raw_ids = []
+        for it in originals:
+            rid = it.get("id") if isinstance(it, dict) else getattr(it, "id", None)
+            raw_ids.append(str(rid) if (rid is not None and rid != "") else None)
+        use_raw = all(r is not None for r in raw_ids) and len(set(raw_ids)) == len(raw_ids)
+        for n, it in enumerate(originals):
+            iid = raw_ids[n] if use_raw else f"item{n + 1}"
+            assert iid is not None
+            out.append(Item(iid, str(key(it))))
+    else:
+        for n, it in enumerate(originals):
+            if isinstance(it, Item):
+                out.append(it)
+            elif isinstance(it, dict):
+                out.append(_item_from(it, n))
+            else:
+                out.append(Item(f"item{n + 1}", str(it)))
     ids = [it.id for it in out]
     if len(set(ids)) != len(ids):
         raise ValueError("item ids must be unique")
@@ -332,6 +349,7 @@ def sort(
     objective: str | None = None,
     budget: int | None = None,
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     verbose: bool = False,
     cache=True,
     max_cost_usd: float | None = None,
@@ -344,20 +362,22 @@ def sort(
         pairsort.sort(ideas, useful="Which is more useful?", easy="Which is easier?")   # several, named
         pairsort.sort(ideas, {"useful": "...", "easy": "..."})                          # same, as a dict
         pairsort.sort(ideas, useful=("Which is more useful?", 2), easy="Which is easier?")  # useful counts double
+        pairsort.sort(prs, "Which PR is most urgent?", key=lambda pr: pr.title)         # custom Python objects
 
-    items         list of strings / dicts / Items, a ``{id: text}`` dict, or a path to a file
+    items         list of strings / dicts / Items / objects, a ``{id: text}`` dict, or a path to a file
     by            a question string, a list of them, ``{name: question}``, dicts, Dimensions, or a preset (``"papers"``)
     **name        name="question" keywords add named questions (any name that isn't an option; for a question named
                   like an option, e.g. ``judge``, use the dict form: ``by={"judge": "..."}``)
     judge         None (Jev via OpenRouter), a spec like ``"llm:deepseek/deepseek-v4.1-flash"``, a backend, or a function
     objective     context every judgment sees ("Pick talks for a beginner audience")
     budget        max pairs to compare (default: all pairs up to 12 items, else ~K·log2 K with adaptive stopping)
+    key           optional ``fn(item) -> str`` extracting the text shown to the judge (like built-in ``sorted(key=...)``)
     max_cost_usd  optional hard spend circuit breaker in USD
     options       any other :class:`PairSorter` keyword (pair_strategy, focus_top_k, fusion, coupling, norm, profile, seed, ...);
                   ``pairsort.reserved_names()`` lists them all
     """
     named, options = _split_kwargs(questions_and_options)
-    its, originals, extra = as_items(items)
+    its, originals, extra = as_items(items, key=key)
     if by is None and not named:
         by = extra.get("questions") or extra.get("dimensions") or extra.get("preset")
     dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
@@ -389,6 +409,7 @@ async def asort(
     objective: str | None = None,
     budget: int | None = None,
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     verbose: bool = False,
     cache=True,
     max_cost_usd: float | None = None,
@@ -397,7 +418,7 @@ async def asort(
 ) -> SortResult:
     """Async counterpart to :func:`sort` (non-blocking I/O for FastAPI, agents, and async pipelines)."""
     named, options = _split_kwargs(questions_and_options)
-    its, originals, extra = as_items(items)
+    its, originals, extra = as_items(items, key=key)
     if by is None and not named:
         by = extra.get("questions") or extra.get("dimensions") or extra.get("preset")
     dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
@@ -573,6 +594,7 @@ def insert(
     objective: str | None = None,
     pairs_per_item: int | None = None,
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     verbose: bool = False,
     cache=True,
     max_cost_usd: float | None = None,
@@ -582,6 +604,7 @@ def insert(
     """Incrementally insert ``new_items`` into an existing :class:`SortResult` in O(M log K) pairs."""
     named, options = _split_kwargs(questions_and_options)
     dims = _reconstruct_dims_for_insert(result, by, named)
+    new_its, new_origs, _ = as_items(new_items, key=key)
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
@@ -596,7 +619,10 @@ def insert(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        return sorter_.insert(result, new_items, pairs_per_item=pairs_per_item)
+        res = sorter_.insert(result, new_its, pairs_per_item=pairs_per_item)
+        base_origs = result.originals if result.originals is not None else [it.text for it in result.items]
+        res.originals = list(base_origs) + list(new_origs)
+        return res
     finally:
         if owns_backend:
             backend.close()
@@ -611,6 +637,7 @@ async def ainsert(
     objective: str | None = None,
     pairs_per_item: int | None = None,
     model: str | None = None,
+    key: Callable[[Any], Any] | None = None,
     verbose: bool = False,
     cache=True,
     max_cost_usd: float | None = None,
@@ -620,6 +647,7 @@ async def ainsert(
     """Async counterpart to :func:`insert`."""
     named, options = _split_kwargs(questions_and_options)
     dims = _reconstruct_dims_for_insert(result, by, named)
+    new_its, new_origs, _ = as_items(new_items, key=key)
     owns_backend = not isinstance(judge, JudgeBackend)
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
@@ -634,7 +662,10 @@ async def ainsert(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        return await sorter_.ainsert(result, new_items, pairs_per_item=pairs_per_item)
+        res = await sorter_.ainsert(result, new_its, pairs_per_item=pairs_per_item)
+        base_origs = result.originals if result.originals is not None else [it.text for it in result.items]
+        res.originals = list(base_origs) + list(new_origs)
+        return res
     finally:
         if owns_backend:
             await backend.aclose()
@@ -751,6 +782,10 @@ class Sorter:
 
     def judge(self, judge=None, model: str | None = None) -> "Sorter":
         return self._clone(judge=judge, model=model)
+
+    def key(self, fn: Callable[[Any], Any]) -> "Sorter":
+        """Extract the text shown to the judge from custom Python objects (like built-in ``sorted(key=...)``)."""
+        return self.option(key=fn)
 
     def objective(self, text: str) -> "Sorter":
         return self.option(objective=text)

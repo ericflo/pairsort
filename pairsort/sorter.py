@@ -33,8 +33,28 @@ from . import schedule as S
 from .backends.base import BudgetExceededError, Choice, JudgeBackend
 from .calibrate import Profile, apply_temperature
 from .couple import Coupled, bradley_terry, couple
-from .metrics import kendall_tau, rbo
+from .metrics import kendall_tau, rbo, spearman
 from .pairwise import EPS, PairwiseMatrix, position_bias, symmetrize
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively replace non-finite floats (NaN/Inf) with None for strict RFC-8259 JSON."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, np.floating):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return _sanitize_json(obj.tolist())
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
 
 VALID_FUSIONS = frozenset({"linear", "meta", "pairwise"})
 VALID_COUPLINGS = frozenset({"auto", "pkpd", "bt", "wlw", "winrate"})
@@ -171,22 +191,35 @@ class SortResult:
         return {d: abs(self.weights.get(d, 0.0)) / tot for d in self.dims}
 
     def diagnostics(self) -> dict:
-        """Statistical health diagnostics: position bias, intransitivity, connectivity and model fit RMSE."""
+        """Statistical health diagnostics: position bias, order-flip rate, intransitivity, connectivity and model fit RMSE."""
         per_dim_bias: dict[str, list[float]] = {d: [] for d in self.dims}
+        per_dim_flips: dict[str, list[bool]] = {d: [] for d in self.dims}
         all_bias: list[float] = []
+        all_flips: list[bool] = []
         for row in self.audit:
             if row.get("stage") == "pair" and row.get("q_ab") is not None and row.get("q_ba") is not None:
-                b = float(position_bias(row["q_ab"], row["q_ba"]))
+                q_ab, q_ba = float(row["q_ab"]), float(row["q_ba"])
+                b = float(position_bias(q_ab, q_ba))
                 if math.isfinite(b):
+                    # q_ab = P(first shown wins | A first), q_ba = P(first shown wins | B first).
+                    # Both > 0.5 or both < 0.5 means swapping option order flipped which item won!
+                    flipped = (q_ab > 0.5 and q_ba > 0.5) or (q_ab < 0.5 and q_ba < 0.5)
                     all_bias.append(b)
+                    all_flips.append(flipped)
                     if row["dim"] in per_dim_bias:
                         per_dim_bias[row["dim"]].append(b)
+                        per_dim_flips[row["dim"]].append(flipped)
 
-        def _bias_summary(vals: list[float]) -> dict:
+        def _bias_summary(vals: list[float], flips: list[bool]) -> dict:
             if not vals:
-                return {"mean": None, "std": None, "n_pairs": 0}
+                return {"mean": None, "std": None, "order_flip_rate": None, "n_pairs": 0}
             arr = np.asarray(vals, dtype=float)
-            return {"mean": round(float(arr.mean()), 5), "std": round(float(arr.std()), 5), "n_pairs": len(vals)}
+            return {
+                "mean": round(float(arr.mean()), 5),
+                "std": round(float(arr.std()), 5),
+                "order_flip_rate": round(float(np.mean(flips)), 5),
+                "n_pairs": len(vals),
+            }
 
         intrans = {}
         comps = {}
@@ -204,8 +237,8 @@ class SortResult:
 
         out = {
             "position_bias": {
-                **_bias_summary(all_bias),
-                "per_dim": {d: _bias_summary(per_dim_bias[d]) for d in self.dims},
+                **_bias_summary(all_bias, all_flips),
+                "per_dim": {d: _bias_summary(per_dim_bias[d], per_dim_flips[d]) for d in self.dims},
             },
             "intransitivity_rate": intrans,
             "connected_components": comps,
@@ -518,7 +551,8 @@ class SortResult:
             diag = info["diagnostics"]
             pb = diag["position_bias"]
             if pb["mean"] is not None:
-                lines.append(f"  position bias: mean={pb['mean']:+.3f} (std={pb['std']:.3f}, n={pb['n_pairs']} pairs)")
+                flip_txt = f", order-flip={pb['order_flip_rate']:.1%}" if pb.get("order_flip_rate") is not None else ""
+                lines.append(f"  position bias: mean={pb['mean']:+.3f} (std={pb['std']:.3f}{flip_txt}, n={pb['n_pairs']} pairs)")
             intr = ", ".join(
                 f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["intransitivity_rate"].items()
             )
@@ -567,8 +601,104 @@ class SortResult:
                 lines.append(f"    lost to #{lo_e['opponent_rank']} {lo_e['opponent_id']} (P={lo_e['p_observed']:.2f}): {lo_e['opponent_text']}")
         return "\n".join(lines)
 
+    def compare_with(self, other: "SortResult", *, top_k: int = 5) -> dict[str, Any]:
+        """Compare this ranking against another :class:`SortResult` over shared item IDs.
+
+        Useful for evaluating two judges (e.g. Jev vs Claude), two prompts, or active vs round-robin.
+        """
+        idx_a = {it.id: i for i, it in enumerate(self.items)}
+        idx_b = {it.id: i for i, it in enumerate(other.items)}
+        shared_ids = [it.id for it in self.items if it.id in idx_b]
+        n = len(shared_ids)
+        if n < 2:
+            return {
+                "shared_items": n,
+                "backend_a": self.config.get("backend"),
+                "backend_b": other.config.get("backend"),
+                "kendall_tau": None,
+                "spearman": None,
+                "rbo": None,
+                "top_k": min(top_k, n),
+                "top_k_overlap": None,
+                "pairwise_agreement": None,
+                "mean_prob_diff": None,
+                "biggest_rank_shifts": [],
+            }
+
+        ls_a = np.array([float(self.fused.log_strength[idx_a[iid]]) for iid in shared_ids], dtype=float)
+        ls_b = np.array([float(other.fused.log_strength[idx_b[iid]]) for iid in shared_ids], dtype=float)
+        ord_a = [shared_ids[i] for i in np.argsort(-ls_a, kind="stable").tolist()]
+        ord_b = [shared_ids[i] for i in np.argsort(-ls_b, kind="stable").tolist()]
+        rank_a = {iid: r for r, iid in enumerate(ord_a, 1)}
+        rank_b = {iid: r for r, iid in enumerate(ord_b, 1)}
+
+        k_eff = min(max(1, int(top_k)), n)
+        top_overlap = len(set(ord_a[:k_eff]) & set(ord_b[:k_eff])) / k_eff
+
+        from .calibrate import sigmoid
+
+        pa = sigmoid(ls_a[:, None] - ls_a[None, :])
+        pb = sigmoid(ls_b[:, None] - ls_b[None, :])
+        iu, ju = np.triu_indices(n, k=1)
+        pa_u, pb_u = pa[iu, ju], pb[iu, ju]
+        decisive = (np.abs(pa_u - 0.5) > 1e-9) & (np.abs(pb_u - 0.5) > 1e-9)
+        pw_agree = float(np.mean((pa_u[decisive] > 0.5) == (pb_u[decisive] > 0.5))) if np.any(decisive) else None
+        mean_diff = float(np.mean(np.abs(pa_u - pb_u)))
+
+        shifts = [
+            {
+                "id": iid,
+                "rank_a": rank_a[iid],
+                "rank_b": rank_b[iid],
+                "delta": rank_a[iid] - rank_b[iid],  # positive = ranked higher in B
+                "text": self.items[idx_a[iid]].text.split("\n")[0][:80],
+            }
+            for iid in shared_ids
+        ]
+        shifts.sort(key=lambda s: (-abs(s["delta"]), min(s["rank_a"], s["rank_b"])))
+        tau = kendall_tau(ls_a, ls_b)
+        rho = spearman(ls_a, ls_b)
+        rbo_val = rbo(ord_a, ord_b, p=0.9)
+        return _sanitize_json({
+            "shared_items": n,
+            "backend_a": self.config.get("backend"),
+            "backend_b": other.config.get("backend"),
+            "kendall_tau": round(tau, 5) if math.isfinite(tau) else None,
+            "spearman": round(rho, 5) if math.isfinite(rho) else None,
+            "rbo": round(rbo_val, 5) if math.isfinite(rbo_val) else None,
+            "top_k": k_eff,
+            "top_k_overlap": round(top_overlap, 5),
+            "pairwise_agreement": round(pw_agree, 5) if pw_agree is not None else None,
+            "mean_prob_diff": round(mean_diff, 5),
+            "biggest_rank_shifts": shifts[: max(1, int(top_k))],
+        })
+
+    def compare_text(self, other: "SortResult", *, top_k: int = 5) -> str:
+        """Plain-English ranking comparison report rendered from :meth:`compare_with`."""
+        c = self.compare_with(other, top_k=top_k)
+        lines = [
+            f"Ranking comparison ({c['shared_items']} shared items)",
+            f"  A: {c['backend_a'] or 'result A'}",
+            f"  B: {c['backend_b'] or 'result B'}",
+        ]
+        if c["kendall_tau"] is not None:
+            lines.append(
+                f"  Kendall tau={c['kendall_tau']:.3f}  Spearman={c['spearman']:.3f}  "
+                f"RBO={c['rbo']:.3f}  top-{c['top_k']} overlap={c['top_k_overlap']:.1%}"
+            )
+        if c["pairwise_agreement"] is not None:
+            lines.append(
+                f"  pairwise agreement={c['pairwise_agreement']:.1%}  mean |ΔP|={c['mean_prob_diff']:.3f}"
+            )
+        if c["biggest_rank_shifts"]:
+            lines.append("  biggest rank shifts (A -> B):")
+            for s in c["biggest_rank_shifts"]:
+                arrow = f"+{s['delta']}" if s["delta"] > 0 else str(s["delta"])
+                lines.append(f"    {s['id']:<12} #{s['rank_a']:>3} -> #{s['rank_b']:<3} ({arrow:>4})  {s['text']}")
+        return "\n".join(lines)
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        return _sanitize_json({
             "ranking": self.rows(),
             "dimensions": self.dims,
             "coupling": {d: self.per_dim[d].method for d in self.dims},
@@ -585,9 +715,10 @@ class SortResult:
             "fused_log_strength": [round(float(x), 6) for x in self.fused.log_strength],
             "items": [{"id": it.id, "text": it.text} for it in self.items],
             "audit": self.audit,
-        }
+        })
 
     def to_json(self, **kw) -> str:
+        kw.setdefault("allow_nan", False)
         return json.dumps(self.to_dict(), **kw)
 
     def save(self, path: str | Path, *, indent: int = 2) -> None:

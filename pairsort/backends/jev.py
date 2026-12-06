@@ -21,21 +21,19 @@ All questions sharing a state go out in ONE request (chunked to
 
 from __future__ import annotations
 
-import asyncio
 import math
 import os
-import random
-import threading
 import time
 
 import httpx
 
-from .base import BackendUnavailable, JudgeBackend, parse_retry_after
+from ._http import _HTTPJudgeBase
+from .base import BackendUnavailable, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
 
 
-class JevWireJudge(JudgeBackend):
+class JevWireJudge(_HTTPJudgeBase):
     """Client for any ``/v1/systemone`` server."""
 
     name = "jev-wire"
@@ -56,19 +54,19 @@ class JevWireJudge(JudgeBackend):
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
-        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        super().__init__(
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            max_retries=max_retries,
+            cache_dir=cache_dir,
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
         self.base_url = base_url.rstrip("/")
         self.path = path
         self.model = model
         self._key = api_key
         self.max_questions_per_request = max_questions_per_request
-        self.max_concurrency = max_concurrency
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self._client: httpx.Client | None = None
-        self._aclient: httpx.AsyncClient | None = None
-        self._aclient_loop = None
-        self._http_lock = threading.Lock()
 
     @property
     def cache_id(self) -> str:
@@ -80,39 +78,18 @@ class JevWireJudge(JudgeBackend):
             headers["Authorization"] = f"Bearer {self._key}"
         return headers
 
-    def _http(self) -> httpx.Client:
-        if self._client is None:
-            with self._http_lock:
-                if self._client is None:
-                    self._client = httpx.Client(
-                        timeout=self.timeout,
-                        headers=self._headers(),
-                        limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-                    )
-        return self._client
-
-    def _ahttp(self) -> httpx.AsyncClient:
-        loop = asyncio.get_running_loop()
-        if self._aclient is None or self._aclient_loop is not loop:
-            self._aclient = httpx.AsyncClient(
-                timeout=self.timeout,
-                headers=self._headers(),
-                limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-            )
-            self._aclient_loop = loop
-        return self._aclient
-
-    def close(self) -> None:
-        with self._http_lock:
-            if self._client is not None:
-                self._client.close()
-                self._client = None
-
-    async def aclose(self) -> None:
-        self.close()
-        if self._aclient is not None:
-            client, self._aclient, self._aclient_loop = self._aclient, None, None
-            await client.aclose()
+    def _handle_jev_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code in (408, 425, 429, 500, 502, 503, 504):  # 503 = cold start on scale-to-zero servers
+            return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+        if r.status_code >= 400:
+            msg = r.text[:600]
+            try:
+                err = r.json().get("error")
+                msg = err["message"] if isinstance(err, dict) and "message" in err else str(err or msg)
+            except Exception:  # noqa: BLE001
+                pass
+            raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
+        return r.json(), None, None
 
     def _record_and_parse(self, data: dict, questions) -> dict[str, dict[str, float]]:
         self.usage.add(requests=1)
@@ -127,59 +104,13 @@ class JevWireJudge(JudgeBackend):
 
     def _answer(self, state, questions):
         body = {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = self._http().post(f"{self.base_url}{self.path}", json=body)
-                if r.status_code in (408, 425, 429, 500, 502, 503, 504):  # 503 = cold start on scale-to-zero servers
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code >= 400:
-                    msg = r.text[:600]
-                    try:
-                        err = r.json().get("error")
-                        msg = err["message"] if isinstance(err, dict) and "message" in err else str(err or msg)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
-                else:
-                    return self._record_and_parse(r.json(), questions)
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                time.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"{self.name} request failed after {self.max_retries} tries: {last}")
+        data = self._post_with_retry(f"{self.base_url}{self.path}", body, self.name, self._handle_jev_response)
+        return self._record_and_parse(data, questions)
 
     async def _aanswer(self, state, questions):
         body = {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = await self._ahttp().post(f"{self.base_url}{self.path}", json=body)
-                if r.status_code in (408, 425, 429, 500, 502, 503, 504):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code >= 400:
-                    msg = r.text[:600]
-                    try:
-                        err = r.json().get("error")
-                        msg = err["message"] if isinstance(err, dict) and "message" in err else str(err or msg)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
-                else:
-                    return self._record_and_parse(r.json(), questions)
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                await asyncio.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"{self.name} request failed after {self.max_retries} tries: {last}")
+        data = await self._apost_with_retry(f"{self.base_url}{self.path}", body, self.name, self._handle_jev_response)
+        return self._record_and_parse(data, questions)
 
 
 def _safe_float(v, default: float = 0.0) -> float:

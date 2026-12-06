@@ -3,6 +3,7 @@
     pairsort sort ITEMS [--objective ...] [--preset papers | --dim NAME="QUESTION" ...]
     pairsort insert RESULT.json NEW_ITEMS QUESTION...
     pairsort explain RESULT.json [ITEM_ID]
+    pairsort diff RESULT_A.json RESULT_B.json
     pairsort compare A B [QUESTION]
     pairsort calibrate LABELED.json --out profile.json
     pairsort eval --synthetic | --data LABELED.json
@@ -401,17 +402,27 @@ def cmd_calibrate(args) -> int:
 def cmd_eval(args) -> int:
     from .eval import real_suite, summarize, synthetic_suite
     from .io import load_items
+    from .sorter import _sanitize_json
 
     if args.synthetic or not args.data:
         res = synthetic_suite(k=args.k, quick=args.quick)
     else:
         items, extra = load_items(args.data)
-        res = real_suite(items, args.objective or extra.get("objective", ""), _backend(args), progress=_progress(args.quiet),
-                         meta=not args.no_meta)
+        backend = _backend(args)
+        try:
+            res = real_suite(
+                items,
+                args.objective or extra.get("objective", ""),
+                backend,
+                progress=_progress(args.quiet),
+                meta=not args.no_meta,
+            )
+        finally:
+            backend.close()
     print(summarize(res))
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
+        Path(args.out).write_text(json.dumps(_sanitize_json(res), indent=1, allow_nan=False) + "\n", encoding="utf-8")
         print(f"wrote {args.out}")
     return 0
 
@@ -556,9 +567,24 @@ def cmd_explain(args) -> int:
         raise SystemExit(f"error: no such result file: {p}")
     res = SortResult.load(p)
     if args.json:
-        print(json.dumps(res.explain(args.item, top_k=args.top_k), indent=2))
+        print(json.dumps(res.explain(args.item, top_k=args.top_k), indent=2, allow_nan=False))
     else:
         print(res.explain_text(args.item, top_k=args.top_k))
+    return 0
+
+
+def cmd_diff(args) -> int:
+    from .sorter import SortResult
+
+    pa, pb = Path(args.result_a), Path(args.result_b)
+    for p in (pa, pb):
+        if not p.exists():
+            raise SystemExit(f"error: no such result file: {p}")
+    ra, rb = SortResult.load(pa), SortResult.load(pb)
+    if args.json:
+        print(json.dumps(ra.compare_with(rb, top_k=args.top_k), indent=2, allow_nan=False))
+    else:
+        print(ra.compare_text(rb, top_k=args.top_k))
     return 0
 
 
@@ -782,6 +808,18 @@ def build_parser() -> argparse.ArgumentParser:
     exp_p.add_argument("--top-k", type=int, default=5, help="max strongest wins / toughest losses / upsets to show")
     exp_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
     exp_p.set_defaults(fn=cmd_explain)
+
+    diff_p = sub.add_parser(
+        "diff",
+        help="compare two saved SortResult JSON rankings (Kendall tau, Spearman, RBO, rank shifts)",
+        formatter_class=_Fmt,
+        description="  pairsort diff jev.json claude.json              # rank correlation & biggest shifts",
+    )
+    diff_p.add_argument("result_a", help="first SortResult JSON")
+    diff_p.add_argument("result_b", help="second SortResult JSON")
+    diff_p.add_argument("--top-k", type=int, default=5, help="top-k overlap & number of biggest rank shifts to show")
+    diff_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    diff_p.set_defaults(fn=cmd_diff)
 
     v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/sort, /v1/compare)", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")

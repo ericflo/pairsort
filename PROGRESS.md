@@ -20,8 +20,8 @@ _Last updated: 2026-12-05_
 - **Eval + figures** (Addendum 1): `pairsort/eval.py` (synthetic offline + real-judge, AUC-ROC per dimension
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
-- **CLI**: `pairsort sort | insert | explain | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 118 passing (`pytest`, offline, ~4.6 s).
+- **CLI**: `pairsort sort | insert | explain | diff | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
+- **Tests**: 123 passing (`pytest`, offline, ~4.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -112,6 +112,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`: persisted each completed chunk immediately to disk cache inside `system_one`/`asystem_one` so paid answers are never lost when a sibling chunk hits `BudgetExceededError` or a transient error; added `1..26` candidate bounds checks on `judge()`/`ajudge()`.
   - `blend.py`: fixed Option B `_meta_judge_post` to perform true mass-preserving Bayesian log-pooling (`mass * softmax(score)`) instead of pasting permuted old posterior values (allowing decisive meta-judges to widen close top-2 gaps honestly and guaranteeing exact identity at `alpha=0`).
   - `backends/providers.py`: deduplicated all 6 HTTP retry loops onto `_HTTPJudgeBase._post_with_retry`/`_apost_with_retry`, scaled verbal/tool-use `max_tokens` dynamically with option count (`max(160, 24 * n_options + 64)`) to prevent multi-option `referee`/`meta` JSON truncation, and validated non-empty / `<= 26` options (`118` tests passing).
+- **Cycle 8 — Strict RFC-8259 JSON, Pythonic `key=`, Order-Flip Rate, Ranking Diff & Unified HTTP Base**:
+  - `sorter.py`, `serve.py`, `mcp.py`, `cli.py`: added recursive `_sanitize_json()` (`NaN`/`±Inf` → `None`) with `allow_nan=False` across `SortResult.to_dict()`/`to_json()`, `POST /v1/sort`, `pairsort mcp`, and `pairsort eval --out` — preventing invalid bare `NaN` tokens from breaking JS/TS/Go/Rust/MCP JSON parsers.
+  - `api.py`: added Pythonic `key: Callable[[Any], Any] | None = None` to `as_items()`, `sort()`, `asort()`, `insert()`, `ainsert()`, and `Sorter.key(fn)` (just like built-in `sorted(objs, key=...)`) so custom dataclasses/Pydantic/ORM objects can be judged cleanly while returning the caller's exact objects.
+  - `sorter.py` & `cli.py`: added `order_flip_rate` (overall & per-dim) to `SortResult.diagnostics()["position_bias"]` and `explain_text()`; added `SortResult.compare_with(other)` / `compare_text()` (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, mean $|\Delta P|$, biggest rank shifts) and `pairsort diff RESULT_A.json RESULT_B.json`.
+  - `backends/_http.py`, `backends/jev.py`, `backends/providers.py`, `eval.py`: extracted shared `_HTTPJudgeBase` into `backends/_http.py` so all four REST backends (`JevWireJudge`, `OpenAICompatJudge`, `AnthropicJudge`, `GeminiJudge`) share one transport/retry implementation (~100 duplicated lines removed); closed backend cleanly in `cli.py:cmd_eval`; added `wlw_full`/`wlw_sparse` to `eval.py:synthetic_suite` (`123` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -120,4 +125,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 7).
+Last commit: see `git log -1` (Audit cycle 8).

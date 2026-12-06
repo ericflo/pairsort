@@ -15,6 +15,7 @@ import sys
 from typing import Any, BinaryIO
 
 from . import __version__
+from .sorter import _sanitize_json
 from .tools import dispatch_tool, tool_schemas
 
 PROTOCOL_VERSION = "2025-03-26"
@@ -64,14 +65,16 @@ def handle_rpc_message(
         if not isinstance(name, str):
             return err(-32602, "tools/call requires string 'name'")
         try:
-            result = dispatch_tool(
-                name,
-                arguments,
-                default_judge=default_judge,
-                default_max_cost_usd=default_max_cost_usd,
+            result = _sanitize_json(
+                dispatch_tool(
+                    name,
+                    arguments,
+                    default_judge=default_judge,
+                    default_max_cost_usd=default_max_cost_usd,
+                )
             )
             return ok({
-                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)}],
                 "structuredContent": result,
                 "isError": False,
             })
@@ -115,7 +118,7 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
 
 
 def _write_message(stream: BinaryIO, obj: dict[str, Any], framing: str) -> None:
-    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(_sanitize_json(obj), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if framing == "framed":
         header = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii")
         stream.write(header + raw)
