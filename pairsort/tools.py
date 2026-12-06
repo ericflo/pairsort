@@ -303,7 +303,7 @@ def _backends_snapshot() -> dict[str, Any]:
         "gemini": {"ready": GeminiJudge().available(), "default_model": GeminiJudge.DEFAULT_MODEL},
     }
     for key, p in PROVIDER_PRESETS.items():
-        ready = p.is_local or bool(p.env_key and os.environ.get(p.env_key))
+        ready = p.is_local or bool(p.env_key and (os.environ.get(p.env_key) or "").strip())
         providers[key] = {"ready": ready, "local": p.is_local, "default_model": p.default_model}
     default_spec, default_src = resolve_default_judge()
     return {
@@ -497,12 +497,15 @@ def dispatch_tool(
     if name == "pairsort_estimate":
         if args.get("n_items") is None:
             raise ValueError("pairsort_estimate requires 'n_items'")
+        both_ord = _opt(args, "both_orders", True)
+        if not isinstance(both_ord, bool):
+            raise ValueError(f"both_orders must be a boolean, got {both_ord!r}")
         return estimate(
             _reject_bool_int(args["n_items"], "n_items"),
             _reject_bool_int(_opt(args, "n_dims", 1), "n_dims"),
             pair_strategy=str(_opt(args, "pair_strategy", "auto")),
             max_pairs=args.get("max_pairs"),
-            both_orders=bool(_opt(args, "both_orders", True)),
+            both_orders=both_ord,
             model=args.get("model"),
             avg_item_chars=_reject_bool_int(_opt(args, "avg_item_chars", 300), "avg_item_chars"),
             context_chars=_reject_bool_int(_opt(args, "context_chars", 0), "context_chars"),

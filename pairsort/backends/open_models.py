@@ -79,8 +79,8 @@ def fetch_decision_index(
     """Fetch live rankings from the Hugging Face Jev Decision Index leaderboard dataset."""
     import math
 
-    if isinstance(limit, bool) or int(limit) < 1:
-        raise ValueError(f"limit must be >= 1, got {limit!r}")
+    if isinstance(limit, (bool, float)) or int(limit) < 1:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
     limit = int(limit)
     if max_params_b is not None:
         if isinstance(max_params_b, bool):
@@ -174,6 +174,7 @@ class InProcessSystemOne(JudgeBackend):
         with self._infer_lock:
             res = self._fn(state, wire)
         self.usage.add(requests=1)
+        top_lm_recorded = False
         if isinstance(res, dict):
             diag = res.get("diagnostics")
             if isinstance(diag, dict) and diag.get("label_mass") is not None:
@@ -181,6 +182,7 @@ class InProcessSystemOne(JudgeBackend):
                 if lm == lm and abs(lm) != float("inf"):
                     with self._infer_lock:
                         self._label_masses.append(min(max(lm, 0.0), 1.0))
+                    top_lm_recorded = True
             raw_answers = None
             for env_key in ("answers", "decisions", "results"):
                 if env_key in res and res[env_key] is not None:
@@ -209,7 +211,16 @@ class InProcessSystemOne(JudgeBackend):
         for k, q in questions.items():
             if k not in answers:
                 raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
-            out[k] = parse_answer(answers[k], q.options)
+            ans_entry = answers[k]
+            if not top_lm_recorded and isinstance(ans_entry, dict):
+                q_diag = ans_entry.get("diagnostics")
+                raw_q_lm = q_diag.get("label_mass") if isinstance(q_diag, dict) else ans_entry.get("label_mass")
+                if raw_q_lm is not None:
+                    q_lm = _safe_float(raw_q_lm, default=float("nan"))
+                    if q_lm == q_lm and abs(q_lm) != float("inf"):
+                        with self._infer_lock:
+                            self._label_masses.append(min(max(q_lm, 0.0), 1.0))
+            out[k] = parse_answer(ans_entry, q.options)
         return out
 
 

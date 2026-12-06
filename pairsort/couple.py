@@ -608,6 +608,100 @@ def _solve_wlw_kkt(R: np.ndarray, N: np.ndarray) -> np.ndarray:
     return post / total if total > 0.0 else np.full(k, 1.0 / k)
 
 
+def _solve_wlw_sparse(
+    k: int,
+    u_r: np.ndarray,
+    u_c: np.ndarray,
+    n_u: np.ndarray,
+    r_ij: np.ndarray,
+    *,
+    prior_all: float = 0.0,
+    tol: float = 1e-12,
+) -> tuple[np.ndarray, bool]:
+    """Matrix-free O(k + |E|) Wu–Lin–Weng (Eq. 14) solver via exact SPD-shifted PCG.
+
+    Since every nullvector of a connected WLW matrix ``Q`` has uniform strict sign
+    (``1^T v != 0``), ``M = Q + lam * 1 1^T`` is strictly SPD for any ``lam > 0``,
+    and ``p = x / sum(x)`` where ``M x = 1`` satisfies the exact KKT system
+    ``Q p + b 1 = 0, 1^T p = 1`` with ``b = lam - 1 / sum(x)``.
+    """
+    if k == 1:
+        return np.ones(1, dtype=float), True
+    r_ji = 1.0 - r_ij
+    if prior_all > 0.0:
+        n_eff = n_u + prior_all
+        base = 0.25 * prior_all
+        q_off = n_eff * r_ij * r_ji - base
+        q_diag = np.full(k, base * (k - 1), dtype=float)
+        if u_r.size:
+            q_diag += np.bincount(u_r, weights=n_eff * (r_ji ** 2) - base, minlength=k)
+            q_diag += np.bincount(u_c, weights=n_eff * (r_ij ** 2) - base, minlength=k)
+        rank1_coeff = -base
+    else:
+        q_off = n_u * r_ij * r_ji
+        if u_r.size:
+            q_diag = (
+                np.bincount(u_r, weights=n_u * (r_ji ** 2), minlength=k)
+                + np.bincount(u_c, weights=n_u * (r_ij ** 2), minlength=k)
+            )
+        else:
+            q_diag = np.zeros(k, dtype=float)
+        rank1_coeff = 0.0
+
+    lam = max(float(np.mean(q_diag)), 1e-6) / k
+    shift = lam + rank1_coeff
+    diag_mv = q_diag - rank1_coeff
+    diag_sys = q_diag + lam
+    inv_d = 1.0 / np.maximum(diag_sys, 1e-12)
+    b = np.ones(k, dtype=float)
+    x = inv_d.copy()
+    has_edges = q_off.size > 0
+
+    def _matvec(v: np.ndarray) -> np.ndarray:
+        y = diag_mv * v
+        if shift != 0.0:
+            y = y + shift * float(np.sum(v))
+        if has_edges:
+            y = y - np.bincount(u_r, weights=q_off * v[u_c], minlength=k)
+            y = y - np.bincount(u_c, weights=q_off * v[u_r], minlength=k)
+        return y
+
+    r = b - _matvec(x)
+    bnorm = float(np.linalg.norm(b))
+    target = tol * bnorm
+    z = inv_d * r
+    p = z.copy()
+    rz = float(np.dot(r, z))
+    max_iter = min(600, max(200, 2 * k))
+    converged = float(np.linalg.norm(r)) <= target
+    for _ in range(max_iter):
+        if converged:
+            break
+        Mp = _matvec(p)
+        denom = float(np.dot(p, Mp))
+        if denom <= 1e-30:
+            break
+        alpha = rz / denom
+        x += alpha * p
+        r -= alpha * Mp
+        if float(np.linalg.norm(r)) <= target:
+            converged = True
+            break
+        z = inv_d * r
+        rz_new = float(np.dot(r, z))
+        if rz_new <= 1e-30:
+            break
+        p = z + (rz_new / rz) * p
+        rz = rz_new
+
+    ok = converged or (float(np.linalg.norm(r)) <= 1e-7 * bnorm)
+    post = np.where(np.isfinite(x) & (x > 0.0), x, 0.0)
+    total = float(post.sum())
+    if total <= 0.0:
+        return np.full(k, 1.0 / k, dtype=float), False
+    return post / total, ok
+
+
 def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
     """Wu, Lin & Weng (JMLR 2004, Eq. 14) linear-system pairwise coupler.
 
@@ -632,14 +726,58 @@ def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
         cids_empty = np.arange(K, dtype=int) if prior == 0.0 else None
         return Coupled(np.full(K, 1.0 / K), "wlw", log_strength=np.zeros(K), component_ids=cids_empty)
 
+    cids = m.component_ids()
+    n_comp = int(cids.max()) + 1
+    comp_ids_out: np.ndarray | None = None
+
+    if K >= 64:
+        obs = m.observed
+        n_r, n_c = np.nonzero(obs)
+        mask_u = n_r < n_c
+        u_r, u_c = n_r[mask_u], n_c[mask_u]
+        n_u = m.n[u_r, u_c]
+        r_ij = clip(m.wins[u_r, u_c] / n_u, eps) if u_r.size else np.empty(0, dtype=float)
+
+        if n_comp == 1 or prior > 0.0:
+            post, ok = _solve_wlw_sparse(K, u_r, u_c, n_u, r_ij, prior_all=(prior if n_comp > 1 else 0.0))
+            if ok or K > 512:
+                return Coupled(post, "wlw", component_ids=None)
+        else:
+            comp_ids_out = cids
+            post = np.zeros(K, dtype=float)
+            all_ok = True
+            for cid in range(n_comp):
+                idx = np.flatnonzero(cids == cid)
+                kc = len(idx)
+                if kc == 1:
+                    p_sub = np.ones(1, dtype=float)
+                elif kc >= 64:
+                    local = np.full(K, -1, dtype=int)
+                    local[idx] = np.arange(kc, dtype=int)
+                    em = (cids[u_r] == cid)
+                    p_sub, ok_c = _solve_wlw_sparse(kc, local[u_r[em]], local[u_c[em]], n_u[em], r_ij[em])
+                    if not ok_c and kc <= 512:
+                        all_ok = False
+                        break
+                else:
+                    sub_n = m.n[np.ix_(idx, idx)]
+                    sub_obs = sub_n > 0
+                    np.fill_diagonal(sub_obs, False)
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        sub_p = np.where(sub_obs, m.wins[np.ix_(idx, idx)] / np.where(sub_obs, sub_n, 1.0), 0.5)
+                    sub_r = np.where(sub_obs, clip(sub_p, eps), 0.5)
+                    p_sub = _solve_wlw_kkt(sub_r, sub_n)
+                post[idx] = p_sub * (kc / K)
+            if all_ok:
+                total = float(post.sum())
+                post = post / total if total > 0.0 else np.full(K, 1.0 / K)
+                return Coupled(post, "wlw", component_ids=comp_ids_out)
+
     P = m.P
     N = m.n.copy()
     obs = m.observed
     # Replace unobserved entries with 0.5; only add tiny prior edges if graph is disconnected.
     R = np.where(obs, clip(np.nan_to_num(P, nan=0.5), eps), 0.5)
-    cids = m.component_ids()
-    n_comp = int(cids.max()) + 1
-    comp_ids_out: np.ndarray | None = None
     if n_comp > 1 and prior > 0.0:
         off = ~np.eye(K, dtype=bool)
         N = N + prior * off

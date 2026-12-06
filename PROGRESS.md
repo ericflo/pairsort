@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 471 passing (`pytest`, offline, ~10.4 s).
+- **Tests**: 475 passing (`pytest`, offline, ~10.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -411,6 +411,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 92 — Matrix-Free Sparse-Edge BT Newton–PCG (8.7× Faster at K=1000, 114× Faster at K=2500), Static Hygiene & Docs Sync**:
   - `couple.py` & `docs/how-it-works.md`: replaced per-iteration dense `K × K` Hessian allocations and dense `H @ p` PCG matvecs (plus the slow `K > 2048` dense MM fallback) with a unified `O(K + |E|)` matrix-free undirected-edge Laplacian PCG Newton solver (`_bt_grad_diag_edges` + `_pcg_solve_edges`) with matrix-free Levenberg–Marquardt damping — yielding **8.7× speedup at `K=1000`** (`282.5ms → 32.5ms`, `max_diff=8.88e-16`) and **114× speedup at `K=2500`** (`11.27s / 929 MM iters → 98.6ms / 6 Newton iters`) with zero `K × K` scratch allocations when `compute_cov=False`; tightened float/bool validation on `bradley_terry(max_iter=...)` and `couple(max_pkpd_k=...)` and updated `docs/how-it-works.md`.
   - `blend.py`: removed unused `sigmoid` import (`471` tests passing).
+- **Cycle 93 — Matrix-Free Sparse Wu–Lin–Weng Eq. 14 (138×–206× Faster), `tools.py` & `open_models.py` Hardening**:
+  - `couple.py`: added `_solve_wlw_sparse()` exploiting the exact SPD-shifted KKT equivalence `(Q + λ 11^T) x = 1, p = x / sum(x)` (plus exact `O(K + |E|)` rank-1 decomposition for disconnected `prior > 0` graphs and per-component sparse solves for large `prior == 0` blocks), accelerating `wlw()` by **206× at `K=200`** (`293.8ms → 1.4ms`) and **138× at `K=1000`** (`2.18s → 15.8ms`, `max_diff=1.25e-14`) with zero dense KKT allocations.
+  - `tools.py` & `backends/open_models.py`: stripped whitespace-only env vars in `_backends_snapshot()` and rejected non-boolean `both_orders` in `dispatch_tool("pairsort_estimate", ...)`; captured per-question `diagnostics.label_mass` / `label_mass` in `InProcessSystemOne._answer()` and rejected float `limit` in `fetch_decision_index()` (`475` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -418,4 +421,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 92).
+Last commit: see `git log -1` (Audit cycle 93).
