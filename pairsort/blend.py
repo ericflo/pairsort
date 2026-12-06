@@ -68,6 +68,8 @@ NORMALIZERS = {"z": zscore, "rankgauss": rank_gauss, "none": lambda x: np.asarra
 
 def dimension_features(coupled: dict[str, Coupled], dims: list[str], norm: str = "z") -> np.ndarray:
     """K x D matrix of normalized per-dimension log-strengths (= logit/log P_i^(d))."""
+    if not dims:
+        raise ValueError("dims must be non-empty")
     if norm not in NORMALIZERS:
         raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(NORMALIZERS)}")
     f = NORMALIZERS[norm]
@@ -179,20 +181,32 @@ class LinearBlend:
         Z = dimension_features(coupled, dims, self.norm)
         w = self.resolve_weights(coupled, dims)
         lin = Z @ w + self.bias
+        K = len(lin)
+        if K == 0:
+            return Coupled(np.empty(0, dtype=float), "linear", log_strength=np.empty(0, dtype=float)), Z, w
         ls = lin - lin.mean()
         post = np.exp(ls - ls.max())
         post /= post.sum()
 
-        # Propagate Laplace covariance / standard errors across dimensions cleanly.
+        # Propagate Laplace covariance / standard errors across dimensions cleanly,
+        # skipping zero-multiplier dimensions so 0.0 * inf never yields NaN.
         mult = self._effective_multipliers(coupled, dims, w)
         cov = None
         stderr = None
         if dims and all(coupled[d].cov is not None for d in dims):
-            cov = sum((float(c) ** 2) * coupled[d].cov for c, d in zip(mult, dims))
+            cov = np.zeros((K, K), dtype=float)
+            for c, d in zip(mult, dims):
+                cf = float(c)
+                if cf != 0.0:
+                    cov = cov + (cf * cf) * coupled[d].cov
             cov = 0.5 * (cov + cov.T)
             stderr = np.sqrt(np.maximum(np.diag(cov), 0.0))
         elif dims and all(coupled[d].stderr is not None for d in dims):
-            var = sum((float(c) ** 2) * (coupled[d].stderr ** 2) for c, d in zip(mult, dims))
+            var = np.zeros(K, dtype=float)
+            for c, d in zip(mult, dims):
+                cf = float(c)
+                if cf != 0.0:
+                    var = var + (cf * cf) * (coupled[d].stderr ** 2)
             stderr = np.sqrt(np.maximum(var, 0.0))
 
         return Coupled(post, "linear", log_strength=ls, stderr=stderr, cov=cov), Z, w

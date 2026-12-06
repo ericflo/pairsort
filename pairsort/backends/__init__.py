@@ -146,10 +146,21 @@ def _split_url_model(arg: str | None, default_url: str | None = None) -> tuple[s
     """Parse ``URL#MODEL``, ``URL``, or plain ``MODEL``."""
     if not arg:
         return default_url, None
-    if arg.startswith(("http://", "https://")):
-        url, _, m = arg.partition("#")
-        return url, m or None
-    return default_url, arg
+    s = arg.strip()
+    if s.startswith(("http://", "https://")):
+        url, _, m = s.partition("#")
+        return url.strip(), (m.strip() or None)
+    return default_url, s or None
+
+
+def _require_http_url(kind: str, raw: str | None, example: str) -> tuple[str, str | None]:
+    if not raw:
+        raise ValueError(f"{kind} needs a URL: {example}")
+    url, _, mod = raw.partition("#")
+    url = url.strip()
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"{kind} expects an http(s) URL, got {raw!r} (example: {example})")
+    return url, (mod.strip() or None)
 
 
 def make_backend(
@@ -163,6 +174,8 @@ def make_backend(
     max_requests: int | None = None,
 ) -> JudgeBackend:
     """Build a backend from a spec string (see module docstring)."""
+    if not isinstance(spec, str):
+        raise TypeError(f"backend spec must be a string, got {type(spec).__name__}")
     kind, _, arg = spec.partition(":")
     kind = kind.strip().lower()
     arg = arg.strip() or None
@@ -170,11 +183,15 @@ def make_backend(
     if max_cost_usd is not None:
         import math
 
+        if isinstance(max_cost_usd, bool):
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
         mc = float(max_cost_usd)
         if not math.isfinite(mc) or mc < 0.0:
             raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
         max_cost_usd = mc
     if max_requests is not None:
+        if isinstance(max_requests, bool):
+            raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
         mr = int(max_requests)
         if mr < 0:
             raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
@@ -200,14 +217,10 @@ def make_backend(
         default_m = kind if kind in ("clef", "clef-omni", "clef-flash") else None
         return CloudflareClefJudge(model=model or arg or default_m, cache_dir=cache_dir, **budget_kw)
     if kind in ("jev-wire", "wire", "openjev"):
-        if not arg:
-            raise ValueError("jev-wire needs a URL: --backend jev-wire:http://127.0.0.1:8000[#model]")
-        url, _, mod = arg.partition("#")
+        url, mod = _require_http_url(kind, arg, "--backend jev-wire:http://127.0.0.1:8000[#model]")
         return JevWireJudge(base_url=url, model=model or mod or "jev-latest", cache_dir=cache_dir, **budget_kw)
     if kind == "decisions":
-        if not arg:
-            raise ValueError("decisions needs a URL: --backend decisions:http://127.0.0.1:8000[#model]")
-        url, _, mod = arg.partition("#")
+        url, mod = _require_http_url(kind, arg, "--backend decisions:http://127.0.0.1:8000[#model] (or openai-decisions:MODEL)")
         key = os.environ.get("DECISIONS_API_KEY") or os.environ.get("OPENAI_API_KEY")
         return DecisionsJudge(base_url=url, model=model or mod or "default", api_key=key, cache_dir=cache_dir, **budget_kw)
     if kind in ("openai-decisions", "openai_decisions"):
@@ -241,9 +254,7 @@ def make_backend(
         url, parsed_model = _split_url_model(arg)
         return make_preset_judge(kind, model=model or parsed_model, base_url=url, cache_dir=cache_dir, **budget_kw)
     if kind in ("openai-compat", "compat", "openai_compat"):
-        if not arg:
-            raise ValueError("openai-compat needs a URL: --backend openai-compat:http://127.0.0.1:8000/v1#model")
-        url, _, mod = arg.partition("#")
+        url, mod = _require_http_url(kind, arg, "--backend openai-compat:http://127.0.0.1:8000/v1#model")
         key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENAI_API_KEY")
         return OpenAICompatJudge(
             model=model or mod or "default",

@@ -195,6 +195,8 @@ class JudgeBackend(ABC):
         self._cache_lock = threading.Lock()
         self._mem_cache: OrderedDict[str, dict[str, float]] = OrderedDict()
         if max_cost_usd is not None:
+            if isinstance(max_cost_usd, bool):
+                raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
             mc = float(max_cost_usd)
             if not math.isfinite(mc) or mc < 0.0:
                 raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
@@ -202,6 +204,8 @@ class JudgeBackend(ABC):
         else:
             self.max_cost_usd = None
         if max_requests is not None:
+            if isinstance(max_requests, bool):
+                raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
             mr = int(max_requests)
             if mr < 0:
                 raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")

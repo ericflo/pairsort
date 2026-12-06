@@ -84,6 +84,9 @@ class Coupled:
 
     def pair_stderr(self, i: int, j: int) -> float:
         """Laplace standard error of the log-strength difference ``ls[i] - ls[j]``."""
+        _ = self.log_strength[i], self.log_strength[j]
+        if i == j:
+            return 0.0
         if self.stderr is not None and (
             not math.isfinite(float(self.stderr[i])) or not math.isfinite(float(self.stderr[j]))
         ):

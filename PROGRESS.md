@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 333 passing (`pytest`, offline, ~6.8 s).
+- **Tests**: 337 passing (`pytest`, offline, ~7.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -290,6 +290,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`: delegated `BudgetedJudge._cache_get()` to the inner cache holder (resolving `FallbackJudge`/`VLLMJudge` delegates) so cache-only `max_requests=0` / `max_cost_usd=0.0` succeeds on warm backends without inflating `questions`; validated disk/memory cached distributions against `q.options` so corrupted entries auto-miss and heal.
   - `backends/openrouter.py`, `backends/jury.py` & `backends/jev.py`: stripped trailing `/v1` from `OPENROUTER_BASE_URL` in `OpenRouterJevJudge` (preventing `/api/v1/alpha/decisions` 404s); propagated non-`Exception` `BaseException`s (`asyncio.CancelledError`) immediately in `JuryJudge._aanswer()`; closed all child backends resiliently in `JuryJudge`, `FallbackJudge`, and `VLLMJudge`.
   - `mcp.py`: rejected non-object `arguments` in `tools/call` with JSON-RPC `-32602` (`333` tests passing).
+- **Cycle 52 — Zero-Weight `inf` Uncertainty Fix, Self `pair_stderr`, Bool Caps, URL Spec Validation & `io.py` Diagnostics**:
+  - `blend.py` & `couple.py`: skipped zero-multiplier dimensions during covariance/stderr propagation in `LinearBlend.fuse()` (eliminating `0.0 * inf -> NaN` poisoning), rejected empty `dims` in `dimension_features()`, handled `K == 0` gracefully, and returned `0.0` for `Coupled.pair_stderr(i, i)` even on isolated items.
+  - `backends/base.py` & `backends/__init__.py`: rejected `bool` values for `max_cost_usd`/`max_requests`, rejected non-string `spec`, stripped whitespace around URL/`#model` parts, and validated `http(s)://` URLs upfront on `jev-wire:`, `decisions:`, and `openai-compat:` specs.
+  - `io.py`: preserved falsy non-`None` numeric titles (`{"title": 0}`) in `_item_from()` and wrapped invalid `.json` syntax errors with the filename (`337` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -297,4 +301,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 51).
+Last commit: see `git log -1` (Audit cycle 52).

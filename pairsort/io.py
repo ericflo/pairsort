@@ -27,7 +27,8 @@ def _item_from(d: dict, n: int) -> Item:
     if "text" in d and d["text"] is not None:
         text = str(d.pop("text"))
     else:
-        title = d.pop("title", "") or ""
+        raw_title = d.pop("title", None)
+        title = "" if raw_title is None else str(raw_title)
         body = _first_present(d, ("abstract", "body", "description", "content", "summary"))
         if title and body is not None:
             text = f"{title}\n{body}".strip()
@@ -67,7 +68,10 @@ def load_items(path) -> tuple[list[Item], dict]:
                 if any(v is not None and str(v).strip() != "" for k, v in r.items() if k is not None)
             ]
     elif suffix == ".json":
-        data = json.loads(p.read_text(encoding="utf-8-sig"))
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
         if isinstance(data, dict):
             if "items" in data:
                 rows = data["items"]
