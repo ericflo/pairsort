@@ -214,6 +214,10 @@ _THINK_BLOCK_RE = re.compile(
     r"<(?:think|thought|reasoning)>.*?</(?:think|thought|reasoning)>",
     re.I | re.S,
 )
+_ORPHAN_CLOSE_THINK_RE = re.compile(
+    r"^.*</(?:think|thought|reasoning)>",
+    re.I | re.S,
+)
 _UNCLOSED_THINK_RE = re.compile(
     r"<(?:think|thought|reasoning)>.*$",
     re.I | re.S,
@@ -264,12 +268,18 @@ def _normalize_letter_key(raw: str, valid_set: set[str]) -> str | None:
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
-    Strips both closed and truncated/unclosed reasoning trace blocks
-    (``<think>``, ``<thought>``, ``<reasoning>``) before extraction so scratchpad
-    discussion cannot override or hallucinate a verdict.
+    Strips closed, prompt-injected orphan-close (``...</think>``), and truncated/unclosed
+    reasoning trace blocks (``<think>``, ``<thought>``, ``<reasoning>``) before extraction
+    so scratchpad discussion cannot override or hallucinate a verdict.
     """
-    had_think = bool(_THINK_BLOCK_RE.search(text) or _UNCLOSED_THINK_RE.search(text))
-    visible = _UNCLOSED_THINK_RE.sub("", _THINK_BLOCK_RE.sub("", text)).strip()
+    had_think = bool(
+        _THINK_BLOCK_RE.search(text)
+        or _ORPHAN_CLOSE_THINK_RE.search(text)
+        or _UNCLOSED_THINK_RE.search(text)
+    )
+    visible = _THINK_BLOCK_RE.sub("", text)
+    visible = _ORPHAN_CLOSE_THINK_RE.sub("", visible)
+    visible = _UNCLOSED_THINK_RE.sub("", visible).strip()
     if had_think and not visible:
         return {L: 1.0 / len(letters) for L in letters}
     search_text = visible if visible else text
@@ -525,8 +535,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             bare.startswith(("o1", "o3", "o4")) or (bare.startswith("gpt-5") and "chat" not in bare)
         )
 
-    def _is_thinking_model(self) -> bool:
-        """Detect non-OpenAI (or proxy-routed) dedicated reasoning/thinking models."""
+    def _is_mandatory_thinking_model(self) -> bool:
+        """Detect models whose reasoning traces cannot be disabled via OpenRouter's reasoning toggle."""
         if self._is_openai_reasoning():
             return False
         bare = self.model.strip().lower().split("/")[-1]
@@ -536,6 +546,19 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             or any(tok in bare for tok in ("-thinking", "_thinking", "-reasoning", "_reasoning", "-r1-", "-r1:"))
             or bare.endswith(("-r1", "_r1"))
         )
+
+    def _is_thinking_model(self) -> bool:
+        """Detect non-OpenAI (or proxy-routed) models that emit thinking traces by default."""
+        if self._is_mandatory_thinking_model():
+            return True
+        if self._is_openai_reasoning() or self.provider_name == "openrouter-llm":
+            return False
+        bare = self.model.strip().lower().split("/")[-1]
+        if (bare.startswith("qwen3") or bare.startswith(("glm-4.5", "glm-5"))) and not any(
+            tag in bare for tag in ("instruct", "coder", "base", "embed", "rerank")
+        ):
+            return True
+        return False
 
     @property
     def cache_id(self) -> str:

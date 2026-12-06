@@ -91,7 +91,7 @@ class OpenRouterJudge(OpenAICompatJudge):
             max_requests=max_requests,
         )
         # Mandatory-reasoning models (e.g. deepseek-r1, qwq, openai/o3-mini) reject reasoning.enabled=False on OpenRouter.
-        if self._is_thinking_model():
+        if self._is_mandatory_thinking_model():
             self._extra_body.pop("reasoning", None)
 
     def describe(self) -> str:
