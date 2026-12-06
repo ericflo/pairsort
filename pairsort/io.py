@@ -9,15 +9,37 @@ from pathlib import Path
 from .sorter import Item
 
 
+def _first_present(d: dict, keys: tuple[str, ...]):
+    for k in keys:
+        if k in d and d[k] is not None and d[k] != "":
+            return d.pop(k)
+    return None
+
+
 def _item_from(d: dict, n: int) -> Item:
     d = dict(d)
-    iid = str(d.pop("id", None) or d.get("key") or f"item{n + 1}")
-    if "text" in d:
+    raw_id = d.pop("id", None)
+    if raw_id is None or raw_id == "":
+        raw_id = d.get("key")
+    iid = str(raw_id) if (raw_id is not None and raw_id != "") else f"item{n + 1}"
+
+    if "text" in d and d["text"] is not None:
         text = str(d.pop("text"))
     else:
-        title = d.pop("title", "")
-        body = d.pop("abstract", None) or d.pop("body", None) or d.pop("description", None) or ""
-        text = f"{title}\n{body}".strip() if title else str(body)
+        title = d.pop("title", "") or ""
+        body = _first_present(d, ("abstract", "body", "description", "content", "summary"))
+        if title and body is not None:
+            text = f"{title}\n{body}".strip()
+        elif title:
+            text = str(title)
+        elif body is not None:
+            text = str(body)
+        elif "name" in d and d["name"] is not None:
+            text = str(d["name"])
+        else:
+            # Last resort: serialize remaining non-label metadata so items are never silently empty.
+            rest = {k: v for k, v in d.items() if k != "labels"}
+            text = json.dumps(rest, ensure_ascii=False, default=str) if rest else ""
     return Item(iid, text, meta=d)
 
 
@@ -25,20 +47,21 @@ def load_items(path) -> tuple[list[Item], dict]:
     """Load items. Returns (items, extra) where extra may contain ``objective``."""
     p = Path(path)
     extra: dict = {}
-    if p.suffix == ".jsonl":
-        rows = [json.loads(line) for line in p.read_text().splitlines() if line.strip()]
-    elif p.suffix == ".csv":
-        with p.open(newline="") as f:
+    suffix = p.suffix.lower()
+    if suffix == ".jsonl":
+        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+    elif suffix == ".csv":
+        with p.open(newline="", encoding="utf-8") as f:
             rows = list(csv.DictReader(f))
-    elif p.suffix == ".json":
-        data = json.loads(p.read_text())
+    elif suffix == ".json":
+        data = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(data, dict):
             rows = data.get("items", [])
             extra = {k: v for k, v in data.items() if k != "items"}
         else:
             rows = data
     else:  # plain text: one item per non-empty line
-        rows = [{"text": line.strip()} for line in p.read_text().splitlines() if line.strip()]
+        rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
     items = [_item_from(r, n) if isinstance(r, dict) else Item(f"item{n + 1}", str(r)) for n, r in enumerate(rows)]
     ids = [it.id for it in items]
     if len(set(ids)) != len(ids):
@@ -54,8 +77,9 @@ def labels_of(items: list[Item], key: str):
     for it in items:
         lab = it.meta.get("labels", {})
         if key == "overall" and "overall" not in lab:
-            vals = [float(v) for v in lab.values()]
+            vals = [float(v) for v in lab.values() if v is not None]
             out.append(float(np.mean(vals)) if vals else float("nan"))
         else:
-            out.append(float(lab.get(key, float("nan"))))
-    return np.array(out)
+            val = lab.get(key, float("nan"))
+            out.append(float("nan") if val is None else float(val))
+    return np.array(out, dtype=float)

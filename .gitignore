@@ -11,3 +11,4 @@ build/
 secrets*
 .pairsort_cache/
 examples/data/.cache/
+.audit/

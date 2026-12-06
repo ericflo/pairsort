@@ -65,7 +65,7 @@ def _oriented(records, truth, which: str, T: float = 1.0):
     """Scores/labels for ROC from pair records, alternating orientation."""
     s, y = [], []
     for n, (i, j, q_ab, q_ba, p_sym) in enumerate(records):
-        if truth[i] == truth[j]:
+        if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j]:
             continue
         if which == "raw":  # single order: P(first shown wins), i shown first
             p = q_ab
@@ -90,7 +90,7 @@ def _cal_pairs(records, truth, outcomes=None):
         if outcomes is not None:
             p.append(p_sym)
             y.append(bool(outcomes[i, j]))
-        elif truth[i] != truth[j]:
+        elif np.isfinite(truth[i]) and np.isfinite(truth[j]) and truth[i] != truth[j]:
             p.append(p_sym)
             y.append(truth[i] > truth[j])
     return np.array(p), np.array(y, dtype=float)
@@ -345,7 +345,7 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
         # calibrated: every pair scored with the temperature of the *other* fold
         s, y = [], []
         for n, (i, j, q_ab, q_ba, p_sym) in enumerate(rec):
-            if t[i] == t[j]:
+            if not (np.isfinite(t[i]) and np.isfinite(t[j])) or t[i] == t[j]:
                 continue
             T = Ts[1 - fold[i]] if fold[i] == fold[j] else (Ts[0] * Ts[1]) ** 0.5
             p = float(apply_temperature(p_sym, T))
@@ -442,4 +442,4 @@ def summarize(res: dict) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["synthetic_suite", "real_suite", "summarize", "synthetic_world", "synthetic_judge", "itertools"]
+__all__ = ["synthetic_suite", "real_suite", "summarize", "synthetic_world", "synthetic_judge"]

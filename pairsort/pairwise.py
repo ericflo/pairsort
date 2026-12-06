@@ -5,11 +5,15 @@ recipe live in this module:
 
 * :func:`symmetrize` cancels position bias by asking both orders,
   ``P_ij = (q(i,j) + 1 - q(j,i)) / 2``.
+* :func:`position_bias` estimates the constant slot bias ``b`` directly from
+  both orders, ``(q(i,j) + q(j,i)) / 2 - 0.5``.
 * :func:`clip` keeps every entry in ``[eps, 1 - eps]`` so Eq.7 never divides
   by zero.
 """
 
 from __future__ import annotations
+
+from collections import deque
 
 import numpy as np
 
@@ -32,6 +36,15 @@ def symmetrize(q_ij, q_ji):
     return (np.asarray(q_ij, dtype=float) + 1.0 - np.asarray(q_ji, dtype=float)) / 2.0
 
 
+def position_bias(q_ij, q_ji):
+    """Estimate first-slot position bias ``b`` from both orders.
+
+    When ``q_ij = p + b`` and ``q_ji = (1 - p) + b``, returns ``b`` exactly
+    (positive = favours first-shown option, negative = favours second-shown).
+    """
+    return (np.asarray(q_ij, dtype=float) + np.asarray(q_ji, dtype=float)) / 2.0 - 0.5
+
+
 class PairwiseMatrix:
     """Accumulates (possibly repeated, possibly soft) pairwise judgments.
 
@@ -41,26 +54,82 @@ class PairwiseMatrix:
     """
 
     def __init__(self, k: int):
-        self.k = int(k)
-        self.wins = np.zeros((self.k, self.k))
-        self.n = np.zeros((self.k, self.k))
+        k = int(k)
+        if k < 0:
+            raise ValueError(f"k must be non-negative, got {k}")
+        self.k = k
+        self.wins = np.zeros((self.k, self.k), dtype=float)
+        self.n = np.zeros((self.k, self.k), dtype=float)
 
     @classmethod
     def from_probabilities(cls, P, mask=None) -> "PairwiseMatrix":
-        """Build from a full K x K probability matrix (upper triangle is used)."""
+        """Build from a K x K probability matrix.
+
+        Reads observed upper-triangle entries, and also falls back to observed
+        lower-triangle entries ``1 - P[j, i]`` when the upper entry is missing.
+        When both ``(i, j)`` and ``(j, i)`` are observed and finite, uses the
+        upper-triangle value if ``mask is None`` and ``P[j, i]`` is zero/unfilled,
+        or averages ``P[i, j]`` with ``1 - P[j, i]`` when antisymmetrically populated.
+        """
         P = np.asarray(P, dtype=float)
-        m = cls(P.shape[0])
-        for i in range(m.k):
-            for j in range(i + 1, m.k):
-                if mask is None or mask[i, j]:
-                    m.add(i, j, P[i, j])
+        if P.ndim != 2 or P.shape[0] != P.shape[1]:
+            raise ValueError(f"expected square 2D probability matrix, got shape {P.shape}")
+        k = P.shape[0]
+        m = cls(k)
+        if k < 2:
+            return m
+        finite = np.isfinite(P)
+        if mask is not None:
+            mask_arr = np.asarray(mask, dtype=bool)
+            if mask_arr.shape != P.shape:
+                raise ValueError(f"mask shape {mask_arr.shape} does not match P shape {P.shape}")
+            obs = mask_arr & finite
+        else:
+            obs = finite
+        np.fill_diagonal(obs, False)
+
+        iu, ju = np.triu_indices(k, k=1)
+        obs_u = obs[iu, ju]
+        obs_l = obs[ju, iu]
+        any_obs = obs_u | obs_l
+        if not np.any(any_obs):
+            return m
+
+        iu, ju = iu[any_obs], ju[any_obs]
+        obs_u, obs_l = obs_u[any_obs], obs_l[any_obs]
+        pu = P[iu, ju]
+        pl = 1.0 - P[ju, iu]
+
+        # If both sides are observed, average them unless lower triangle looks like
+        # an unfilled zero placeholder while mask was omitted.
+        both = obs_u & obs_l
+        if mask is None and np.any(both) and np.all(P[ju[both], iu[both]] == 0.0) and not np.all(pu[both] == 1.0):
+            p_vals = np.where(obs_u, pu, pl)
+        else:
+            p_vals = np.where(both, 0.5 * (pu + pl), np.where(obs_u, pu, pl))
+
+        if np.any((p_vals < 0.0) | (p_vals > 1.0)):
+            raise ValueError("probabilities must lie in [0, 1]")
+
+        m.wins[iu, ju] = p_vals
+        m.wins[ju, iu] = 1.0 - p_vals
+        m.n[iu, ju] = 1.0
+        m.n[ju, iu] = 1.0
         return m
 
     def add(self, i: int, j: int, p_ij: float, weight: float = 1.0) -> None:
         """Record one judgment that i beats j with probability ``p_ij``."""
+        i, j = int(i), int(j)
+        if not (0 <= i < self.k and 0 <= j < self.k):
+            raise IndexError(f"pair ({i}, {j}) out of range for k={self.k}")
         if i == j:
             raise ValueError("cannot compare an item with itself")
         p_ij = float(p_ij)
+        weight = float(weight)
+        if not np.isfinite(p_ij) or p_ij < 0.0 or p_ij > 1.0:
+            raise ValueError(f"p_ij must be finite and in [0, 1], got {p_ij!r}")
+        if not np.isfinite(weight) or weight <= 0.0:
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
         self.wins[i, j] += weight * p_ij
         self.wins[j, i] += weight * (1.0 - p_ij)
         self.n[i, j] += weight
@@ -69,6 +138,7 @@ class PairwiseMatrix:
     def add_both_orders(self, i: int, j: int, q_ij: float, q_ji: float, weight: float = 1.0) -> float:
         """Record a symmetrized judgment; returns the debiased ``P_ij``."""
         p = float(symmetrize(q_ij, q_ji))
+        p = float(np.clip(p, 0.0, 1.0)) if np.isfinite(p) else p
         self.add(i, j, p, weight)
         return p
 
@@ -76,7 +146,7 @@ class PairwiseMatrix:
     def P(self) -> np.ndarray:
         """Mean pairwise probabilities; NaN where unobserved and on the diagonal."""
         with np.errstate(invalid="ignore", divide="ignore"):
-            P = np.where(self.n > 0, self.wins / np.where(self.n > 0, self.n, 1), np.nan)
+            P = np.where(self.n > 0, self.wins / np.where(self.n > 0, self.n, 1.0), np.nan)
         np.fill_diagonal(P, np.nan)
         return P
 
@@ -94,6 +164,53 @@ class PairwiseMatrix:
     @property
     def n_pairs(self) -> int:
         return int(np.triu(self.observed, 1).sum())
+
+    def connected_components(self) -> int:
+        """Number of connected components in the comparison graph."""
+        if self.k == 0:
+            return 0
+        obs = self.observed
+        visited = [False] * self.k
+        comps = 0
+        for start in range(self.k):
+            if visited[start]:
+                continue
+            comps += 1
+            visited[start] = True
+            q = deque([start])
+            while q:
+                u = q.popleft()
+                for v in np.flatnonzero(obs[u]):
+                    iv = int(v)
+                    if not visited[iv]:
+                        visited[iv] = True
+                        q.append(iv)
+        return comps
+
+    def intransitivity_rate(self) -> float:
+        """Fraction of completely observed decisive triples that form a 3-cycle.
+
+        Uses the exact adjacency-trace identity: directed 3-cycles = tr(A^3)/3
+        divided by total decisive triangles = tr(U^3)/6. Returns NaN if no
+        decisive observed triangles exist.
+        """
+        if self.k < 3:
+            return float("nan")
+        P = self.P
+        decisive = self.observed & (P != 0.5)
+        A = (decisive & (P > 0.5)).astype(float)
+        U = decisive.astype(float)
+        if self.k > 400:
+            # Sample nodes to keep diagnostics cheap on very large matrices.
+            idx = np.linspace(0, self.k - 1, 400, dtype=int)
+            A = A[np.ix_(idx, idx)]
+            U = U[np.ix_(idx, idx)]
+        # tr(M^3) = sum((M @ M) * M.T) — O(K^3) without forming M^3 explicitly.
+        triangles = float(np.sum((U @ U) * U)) / 6.0
+        if triangles < 0.5:
+            return float("nan")
+        cycles = float(np.sum((A @ A) * A.T)) / 3.0
+        return float(np.clip(cycles / triangles, 0.0, 1.0))
 
     def copy(self) -> "PairwiseMatrix":
         m = PairwiseMatrix(self.k)

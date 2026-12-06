@@ -19,8 +19,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .backends import DEFAULT_MODEL, FALLBACK_LLM, REGISTRY, BackendUnavailable, make_backend
+from .backends import DEFAULT_MODEL, FALLBACK_LLM, REGISTRY, BackendUnavailable, BudgetExceededError, Choice, make_backend
 from .calibrate import Profile
+from .schedule import default_budget
 from .sorter import PRESETS, Dimension, PairSorter, calls_estimate
 
 DEFAULT_CACHE = os.environ.get("PAIRSORT_CACHE", ".pairsort_cache")
@@ -54,12 +55,32 @@ def _backend(args):
               f"         Fix: allow the 'TypeSafe' provider at https://openrouter.ai/settings/privacy, "
               f"or pass --no-fallback.", file=sys.stderr)
 
-    b = make_backend(args.backend, model=args.model, cache_dir=cache, fallback=not getattr(args, "no_fallback", False),
-                     warn=warn)
+    b = make_backend(
+        args.backend,
+        model=args.model,
+        cache_dir=cache,
+        fallback=not getattr(args, "no_fallback", False),
+        warn=warn,
+        max_cost_usd=getattr(args, "max_cost", None),
+    )
     if not b.available():
-        hint = {"openrouter": "export OPENROUTER_API_KEY=... (or try `pairsort demo` / `pairsort eval --synthetic` offline)",
-                "typesafe": "export TYPESAFE_API_KEY=... (TypeSafe Jev is early access)"}.get(args.backend.split(":")[0], "")
-        raise BackendUnavailable(f"backend {args.backend!r} is not available here. {hint}")
+        kind = args.backend.split(":")[0].strip().lower()
+        from .backends import PROVIDER_PRESETS
+
+        env_hint = {
+            "openrouter": "export OPENROUTER_API_KEY=... (or try `pairsort demo` / `pairsort eval --synthetic` offline)",
+            "llm": "export OPENROUTER_API_KEY=...",
+            "typesafe": "export TYPESAFE_API_KEY=... (TypeSafe Jev is early access)",
+            "fastino": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
+            "glide": "export FASTINO_API_KEY=... (https://agent.fastino.ai)",
+            "anthropic": "export ANTHROPIC_API_KEY=...",
+            "claude": "export ANTHROPIC_API_KEY=...",
+            "gemini": "export GEMINI_API_KEY=... (or GOOGLE_API_KEY)",
+            "google": "export GEMINI_API_KEY=... (or GOOGLE_API_KEY)",
+        }.get(kind, "")
+        if not env_hint and kind in PROVIDER_PRESETS and PROVIDER_PRESETS[kind].env_key:
+            env_hint = f"export {PROVIDER_PRESETS[kind].env_key}=..."
+        raise BackendUnavailable(f"backend {args.backend!r} is not available here. {env_hint}")
     return b
 
 
@@ -107,14 +128,17 @@ def _common(p, backend=True):
     if backend:
         g = p.add_argument_group("judge backend")
         g.add_argument("--judge", "--backend", dest="backend", default="openrouter",
-                       help="openrouter (Jev via OpenRouter) | llm[:MODEL] (generic fallback) | typesafe | "
-                            "jev-wire:URL[#MODEL] | laya | decider | nanojev | verdict | hf:REPO")
+                       help="openrouter (Jev) | llm[:MODEL] | openai[:MODEL] | anthropic[:MODEL] | gemini[:MODEL] | "
+                            "deepseek | groq | cerebras | together | fireworks | xai | mistral | ollama[:MODEL] | "
+                            "vllm | sglang | openai-compat:URL#MODEL | jury:A+B | typesafe | jev-wire:URL | hf:REPO")
         g.add_argument("--model", default=None,
                        help=f"model id (default: Jev = {DEFAULT_MODEL}; a non-Jev id selects the generic LLM fallback judge)")
         g.add_argument("--no-fallback", action="store_true",
                        help=f"fail instead of falling back to the generic LLM judge ({FALLBACK_LLM}) when Jev is unreachable")
         g.add_argument("--cache-dir", default=DEFAULT_CACHE, help="content-addressed judgment cache (re-runs are free)")
         g.add_argument("--no-cache", action="store_true", help="disable the judgment cache")
+        g.add_argument("--max-cost", type=float, default=None, metavar="USD",
+                       help="hard spend circuit breaker in USD (aborts before exceeding)")
     p.add_argument("-q", "--quiet", action="store_true", help="no progress output")
 
 
@@ -126,31 +150,61 @@ def cmd_sort(args) -> int:
     profile = Profile.load(args.profile) if args.profile else None
     budget = args.max_pairs
     K = len(items)
-    est = calls_estimate(K, len(dims), budget if budget else None, not args.one_order)
+    total = K * (K - 1) // 2
+    strat = args.pair_strategy
+    if strat == "auto":
+        strat = "round_robin" if ((budget is None and K <= 12) or (budget is not None and budget >= total)) else "active"
+    eff_budget = min(budget if budget is not None else default_budget(K, strat), total)
+    est = calls_estimate(K, len(dims), eff_budget, not args.one_order)
     if args.dry_run:
-        print(f"{K} items x {len(dims)} dimensions: up to {min(budget or K * (K - 1) // 2, K * (K - 1) // 2)} "
-              f"of {K * (K - 1) // 2} pairs, <= {est} judge questions")
+        print(f"{K} items x {len(dims)} dimensions ({strat}): up to {eff_budget} "
+              f"of {total} pairs, <= {est} judge questions")
         return 0
     backend = _backend(args)
-    sorter = PairSorter(
-        backend, dims, objective,
-        coupling=args.coupling, pair_strategy=args.pair_strategy, max_pairs=budget,
-        adaptive=args.adaptive, tau_threshold=args.tau_threshold, patience=args.patience,
-        batch_size=args.batch_size, both_orders=not args.one_order, state_mode=args.state_mode,
-        profile=profile, fusion=args.fusion, meta_top_m=args.top_m, tau=args.tau, delta=args.delta,
-        seed=args.seed, progress=_progress(args.quiet),
-    )
-    res = sorter.sort(items)
+    try:
+        sorter = PairSorter(
+            backend, dims, objective,
+            coupling=args.coupling, pair_strategy=args.pair_strategy, max_pairs=budget,
+            focus_top_k=args.focus_top_k, adaptive=args.adaptive, tau_threshold=args.tau_threshold,
+            patience=args.patience, batch_size=args.batch_size, both_orders=not args.one_order,
+            state_mode=args.state_mode, profile=profile, norm=args.norm, fusion=args.fusion,
+            meta_top_m=args.top_m, tau=args.tau, delta=args.delta, seed=args.seed, progress=_progress(args.quiet),
+        )
+        res = sorter.sort(items)
+    finally:
+        backend.close()
     if args.json:
-        Path(args.json).write_text(res.to_json(indent=2) + "\n")
+        Path(args.json).write_text(res.to_json(indent=2) + "\n", encoding="utf-8")
     if args.audit:
-        with open(args.audit, "w") as f:
+        with open(args.audit, "w", encoding="utf-8") as f:
             for row in res.audit:
                 f.write(json.dumps(row) + "\n")
     if args.format == "json":
         print(res.to_json(indent=2))
         return 0
+    rows = res.rows()[: args.top] if args.top else res.rows()
     ranked = res.ranked[: args.top] if args.top else res.ranked
+    if args.format == "jsonl":
+        by_id = {it.id: it.text for it in res.items}
+        for r in rows:
+            print(json.dumps({**r, "text": by_id[r["id"]]}, ensure_ascii=False))
+        return 0
+    if args.format == "csv":
+        import csv as _csv
+        import io as _io
+
+        by_id = {it.id: it.text for it in res.items}
+        buf = _io.StringIO()
+        fields = ["rank", "id", "fused"] + list(res.dims) + ["text"]
+        writer = _csv.DictWriter(buf, fieldnames=fields)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({**{f: r.get(f) for f in fields if f != "text"}, "text": by_id[r["id"]]})
+        print(buf.getvalue(), end="")
+        return 0
+    if args.format == "markdown":
+        print(res.markdown(top=args.top))
+        return 0
     if args.format == "ids":
         print("\n".join(it.id for it in ranked))
         return 0
@@ -158,12 +212,12 @@ def cmd_sort(args) -> int:
         print("\n".join(it.text for it in ranked))
         return 0
     if args.quiet:
-        print(res.table() if not args.top else "\n".join(f"{n + 1}. {it.text}" for n, it in enumerate(ranked)))
+        print(res.table(top=args.top) if not args.top else "\n".join(f"{n + 1}. {it.text}" for n, it in enumerate(ranked)))
         return 0
     print()
     if objective:
         print(f"\033[1mObjective:\033[0m {objective}\n")
-    print(res.table())
+    print(res.table(top=args.top))
     print()
     _summary(res)
     return 0
@@ -179,8 +233,9 @@ def _summary(res) -> None:
     c = u.get("cost_usd") or 0
     cost = (f", ${c:.4f}" if c >= 0.01 else f", ${c:.6f}") if c >= 5e-7 else ""
     cached = f" (+{u['cache_hits']} cached)" if u.get("cache_hits") else ""
+    orders_str = "2 orders" if res.config.get("both_orders", True) else "1 order"
     print(f"{dim}{u['pairs']}/{u['pairs_possible']} pairs x {len(res.dims)} question{'s' if len(res.dims) > 1 else ''} "
-          f"x 2 orders: {u['questions']} judgments{cached}{cost}; {res.config['stop_reason']}\033[0m")
+          f"x {orders_str}: {u['questions']} judgments{cached}{cost}; {res.config['stop_reason']}\033[0m")
     for m in res.meta:
         if m.kind == "meta" and m.candidates:
             probs = ", ".join(f"{res.items[i].id}={p:.2f}" for i, p in zip(m.candidates, m.probs))
@@ -201,12 +256,22 @@ def cmd_compare(args) -> int:
 
     q = args.question_pos or args.question or "Which is better?"
     backend = _backend(args)
-    ab = backend.judge(args.objective or "", q, [args.first, args.second])
-    ba = backend.judge(args.objective or "", q, [args.second, args.first])
-    p = float(symmetrize(ab[0], ba[0]))
+    try:
+        state = args.objective or "Compare the two options."
+        ans = backend.system_one(
+            state,
+            {
+                "ab": Choice(q, {"A": args.first, "B": args.second}),
+                "ba": Choice(q, {"A": args.second, "B": args.first}),
+            },
+        )
+        q_ab, q_ba = float(ans["ab"]["A"]), float(ans["ba"]["A"])
+    finally:
+        backend.close()
+    p = float(symmetrize(q_ab, q_ba))
     if args.json:
-        print(json.dumps({"question": q, "p_first_better": p, "p_first_shown_first": float(ab[0]),
-                          "p_first_shown_second": float(1 - ba[0]), "judge": backend.describe()}))
+        print(json.dumps({"question": q, "p_first_better": p, "p_first_shown_first": q_ab,
+                          "p_first_shown_second": 1.0 - q_ba, "judge": backend.describe()}))
     else:
         who = "first" if p > 0.5 else "second"
         print(f"{max(p, 1 - p):.0%} sure the {who} is better  (P(first better) = {p:.3f}; asked both ways)")
@@ -214,15 +279,25 @@ def cmd_compare(args) -> int:
 
 
 def cmd_judge(args) -> int:
-    from .pairwise import symmetrize
+    from .pairwise import position_bias, symmetrize
 
     backend = _backend(args)
-    q = args.question
-    ab = backend.judge(args.objective or "", q, [args.a, args.b])
-    ba = backend.judge(args.objective or "", q, [args.b, args.a])
-    p = float(symmetrize(ab[0], ba[0]))
-    print(json.dumps({"P(A beats B)": round(p, 4), "A shown first": round(float(ab[0]), 4),
-                      "B shown first": round(float(1 - ba[0]), 4), "position_bias": round(float((ab[0] + ba[0]) / 2 - 0.5), 4)},
+    try:
+        q = args.question
+        state = args.objective or "Compare the two options."
+        ans = backend.system_one(
+            state,
+            {
+                "ab": Choice(q, {"A": args.a, "B": args.b}),
+                "ba": Choice(q, {"A": args.b, "B": args.a}),
+            },
+        )
+        q_ab, q_ba = float(ans["ab"]["A"]), float(ans["ba"]["A"])
+    finally:
+        backend.close()
+    p = float(symmetrize(q_ab, q_ba))
+    print(json.dumps({"P(A beats B)": round(p, 4), "A shown first": round(q_ab, 4),
+                      "B shown first": round(1.0 - q_ba, 4), "position_bias": round(float(position_bias(q_ab, q_ba)), 4)},
                      indent=2))
     return 0
 
@@ -238,17 +313,23 @@ def cmd_calibrate(args) -> int:
     from .pairwise import PairwiseMatrix
 
     items, extra = load_items(args.data)
-    dims = _dims(args)
+    if not args.dim and not args.preset and not (extra.get("questions") or extra.get("dimensions") or extra.get("preset")):
+        args.preset = "papers"
+    dims = _dims(args, extra)
     backend = _backend(args)
-    res = PairSorter(backend, dims, args.objective or extra.get("objective", ""), pair_strategy="round_robin",
-                    progress=_progress(args.quiet)).sort(items)
+    try:
+        res = PairSorter(backend, dims, args.objective or extra.get("objective", ""), pair_strategy="round_robin",
+                         progress=_progress(args.quiet)).sort(items)
+    finally:
+        backend.close()
     prof = Profile(meta={"backend": backend.describe(), "data": str(args.data), "k": len(items)})
     coupled = {}
     for d in [x.name for x in dims]:
         t = labels_of(items, d)
         rec = pair_records(res, d)
-        p = np.array([r[4] for r in rec if t[r[0]] != t[r[1]]])
-        y = np.array([t[r[0]] > t[r[1]] for r in rec if t[r[0]] != t[r[1]]], dtype=float)
+        valid_rec = [r for r in rec if np.isfinite(t[r[0]]) and np.isfinite(t[r[1]]) and t[r[0]] != t[r[1]]]
+        p = np.array([r[4] for r in valid_rec], dtype=float)
+        y = np.array([t[r[0]] > t[r[1]] for r in valid_rec], dtype=float)
         T = fit_temperature(p, y)
         prof.temperatures[d] = T
         print(f"{d:<14} T={T:5.2f}   ECE {ece(p, y):.3f} -> {ece(apply_temperature(p, T), y):.3f}   ({len(p)} labeled pairs)")
@@ -257,7 +338,7 @@ def cmd_calibrate(args) -> int:
             m.add(i, j, float(apply_temperature(ps, T)))
         coupled[d] = couple(m, "bt")
     overall = labels_of(items, "overall")
-    if not np.isnan(overall).any():
+    if int(np.isfinite(overall).sum()) >= 2:
         blend = LinearBlend().fit_pairwise(coupled, [x.name for x in dims], overall)
         prof.blend_weights = blend.weights
         print("blend weights (Option A, logistic regression on overall labels): "
@@ -280,13 +361,37 @@ def cmd_eval(args) -> int:
     print(summarize(res))
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(res, indent=1) + "\n")
+        Path(args.out).write_text(json.dumps(res, indent=1) + "\n", encoding="utf-8")
         print(f"wrote {args.out}")
     return 0
 
 
 def cmd_backends(args) -> int:
-    from .backends import OpenRouterJevJudge, TypeSafeJevJudge
+    from .backends import (
+        PROVIDER_PRESETS,
+        AnthropicJudge,
+        FastinoJudge,
+        GeminiJudge,
+        OpenRouterJevJudge,
+        TypeSafeJevJudge,
+        fetch_decision_index,
+    )
+
+    if getattr(args, "leaderboard", False):
+        rows = fetch_decision_index(limit=args.limit, max_params_b=args.max_params)
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2))
+            return 0
+        print(f"{'#':>4}  {'model':<36}{'score':>7}{'params':>9}{'lat_ms':>9}  repo")
+        for r in rows:
+            p_str = f"{r['params_b']:.1f}B" if r.get("params_b") is not None else "-"
+            l_str = f"{r['latency_median_ms']:.0f}" if r.get("latency_median_ms") is not None else "-"
+            sc = f"{r['full_score']:.2f}" if r.get("full_score") is not None else "-"
+            url = (r.get("model_url") or "").replace("https://huggingface.co/", "")
+            tag = " [Jev]" if r.get("is_jev") else ""
+            print(f"{r['rank']:>4}  {(r['model'] + tag)[:35]:<36}{sc:>7}{p_str:>9}{l_str:>9}  {url}")
+        print("\nsource: https://huggingface.co/spaces/multimodalart/jev-decision-index")
+        return 0
 
     print(f"{'backend':<34}{'status':<14}notes")
     orj = OpenRouterJevJudge()
@@ -297,14 +402,99 @@ def cmd_backends(args) -> int:
     if status == "blocked":
         print(f"{'':<48}-> {err[:160]}")
     print(f"{'llm[:MODEL]':<34}{('ready' if orj.available() else 'no key'):<14}FALLBACK generic LLM judge, default {FALLBACK_LLM} (logprobs)")
+    fst = FastinoJudge()
+    print(f"{'fastino[:MODEL]':<34}{('ready' if fst.available() else 'no key'):<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
     ts = TypeSafeJevJudge()
     print(f"{'typesafe[:MODEL]':<34}{('ready' if ts.available() else 'no key'):<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
-    print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: openjev-sglang, decider.serve, pairsort serve")
+    print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: REAX, karpo, decider, Meteor, pairsort serve")
     print()
-    print(f"{'open model':<14}{'repo':<44}{'size':<10}{'--backend':<38}")
+    print(f"{'direct provider':<34}{'status':<14}default model & notes")
+    ant = AnthropicJudge()
+    print(f"{'anthropic[:MODEL]':<34}{('ready' if ant.available() else 'no key'):<14}{ant.DEFAULT_MODEL} (ephemeral prompt cache + tool output)")
+    gem = GeminiJudge()
+    print(f"{'gemini[:MODEL]':<34}{('ready' if gem.available() else 'no key'):<14}{gem.DEFAULT_MODEL} (native responseLogprobs + JSON fallback)")
+    for key, p in PROVIDER_PRESETS.items():
+        st = "local" if p.is_local else ("ready" if (p.env_key and os.environ.get(p.env_key)) else "no key")
+        print(f"{f'{key}[:MODEL]':<34}{st:<14}{p.default_model} — {p.notes}")
+    print(f"{'openai-compat:URL[#MODEL]':<34}{'-':<14}any custom OpenAI-compatible Chat Completions endpoint")
+    print(f"{'jury:SPEC1+SPEC2[+...]':<34}{'-':<14}parallel multi-judge ensemble (calibrated log-odds pooling)")
+    print()
+    print(f"{'open model':<14}{'repo':<48}{'size':<10}{'--backend':<34}")
     for s in REGISTRY:
-        print(f"{s.key:<14}{s.repo:<44}{s.size:<10}{s.how:<38}")
-    print("\nleaderboard: https://huggingface.co/spaces/multimodalart/jev-decision-index")
+        print(f"{s.key:<14}{s.repo:<48}{s.size:<10}{s.how:<34}")
+    print("\nlive leaderboard: `pairsort backends --leaderboard`  (https://huggingface.co/spaces/multimodalart/jev-decision-index)")
+    return 0
+
+
+def cmd_estimate(args) -> int:
+    from .api import estimate
+
+    avg_chars = args.avg_chars
+    n_items = args.n_items
+    if args.items:
+        its, _ = _read_items(args.items)
+        n_items = len(its)
+        if its:
+            avg_chars = int(sum(len(it.text) for it in its) / len(its))
+    if n_items is None:
+        raise SystemExit("error: pass N_ITEMS or --items FILE")
+    info = estimate(
+        n_items,
+        args.dims,
+        pair_strategy=args.pair_strategy,
+        max_pairs=args.max_pairs,
+        both_orders=not args.one_order,
+        model=args.model,
+        avg_item_chars=avg_chars,
+        context_chars=args.context_chars,
+        input_usd_per_1m=args.input_price,
+        output_usd_per_1m=args.output_price,
+    )
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        print(
+            f"{info['n_items']} items x {info['n_dims']} question{'s' if info['n_dims'] > 1 else ''} "
+            f"({info['pair_strategy']}): up to {info['pairs_max']}/{info['pairs_possible']} pairs, "
+            f"<= {info['judgments_max']} judgments"
+        )
+        cost_part = f"  est. <= ${info['estimated_cost_usd']:.5f}" if info["estimated_cost_usd"] is not None else ""
+        print(
+            f"model={info['model']}  ~{info['estimated_input_tokens']:,} in / "
+            f"~{info['estimated_output_tokens']:,} out tokens{cost_part}"
+        )
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    from .mcp import serve_stdio
+
+    return serve_stdio(default_judge=args.judge, default_max_cost_usd=args.max_cost)
+
+
+def cmd_cache(args) -> int:
+    import shutil
+
+    root = Path(args.cache_dir)
+    if args.action == "clear":
+        if not root.exists():
+            print(f"cache directory {root} does not exist")
+            return 0
+        count = sum(1 for p in root.rglob("*.json") if p.is_file())
+        shutil.rmtree(root)
+        print(f"cleared {count} cached judgment(s) from {root}")
+        return 0
+    if not root.exists():
+        info = {"cache_dir": str(root), "exists": False, "entries": 0, "bytes": 0}
+    else:
+        files = [p for p in root.rglob("*.json") if p.is_file()]
+        total_bytes = sum(p.stat().st_size for p in files)
+        info = {"cache_dir": str(root), "exists": True, "entries": len(files), "bytes": total_bytes}
+    if args.json:
+        print(json.dumps(info, indent=2))
+    else:
+        mb = info["bytes"] / (1024 * 1024)
+        print(f"{info['cache_dir']}: {info['entries']} entries ({mb:.2f} MiB)")
     return 0
 
 
@@ -390,8 +580,13 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--tau-threshold", type=float, default=0.98, help="stop when Kendall tau between successive rankings >= this ...")
     g.add_argument("--patience", type=int, default=2, help="... for this many consecutive rounds")
     g.add_argument("--batch-size", type=int, default=None, help="pairs per round (default ~K/2)")
+    g.add_argument("--focus-top-k", type=int, default=None, metavar="K",
+                   help="focus active scheduling on identifying and ordering the top K items")
     g = s.add_argument_group("coupling + fusion")
-    g.add_argument("--coupling", default="auto", choices=["auto", "pkpd", "bt"], help="auto = PKPD Eq.7 if complete and K<=12, else Bradley-Terry")
+    g.add_argument("--coupling", default="auto", choices=["auto", "pkpd", "bt", "wlw"],
+                   help="auto = PKPD Eq.7 if complete and K<=12, else Bradley-Terry (wlw = Wu-Lin-Weng)")
+    g.add_argument("--norm", default="z", choices=["z", "rankgauss", "none"],
+                   help="per-dimension normalizer before blending")
     g.add_argument("--fusion", default="linear", help="linear | linear+meta (Jev meta-judge) | linear+pairwise | linear+meta+pairwise")
     g.add_argument("--top-m", type=int, default=5, help="items the meta-judge considers")
     g.add_argument("--profile", help="calibration profile from `pairsort calibrate` (temperatures + blend weights)")
@@ -401,8 +596,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--state-mode", default="auto", choices=["auto", "pair", "shared"], help="per-pair state or one shared state (Jev servers)")
     g.add_argument("--seed", type=int, default=0)
     g = s.add_argument_group("output")
-    g.add_argument("--format", default="table", choices=["table", "text", "ids", "json"],
-                   help="text = the items themselves, best first (pipe-friendly)")
+    g.add_argument("--format", default="table", choices=["table", "text", "ids", "json", "jsonl", "csv", "markdown"],
+                   help="text = items best first; json/jsonl/csv/markdown for pipelines and agents")
     g.add_argument("--json", metavar="FILE", help="also write the full result (ranking, matrices, audit) as JSON")
     g.add_argument("--audit", metavar="FILE", help="write the audit log as JSONL")
     g.add_argument("--dry-run", action="store_true", help="print the call estimate and exit")
@@ -432,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("data", help="items with labels: {\"labels\": {dim: value, ...}}")
     c.add_argument("--out", default="profile.json")
     c.add_argument("--objective")
-    c.add_argument("--preset", default="papers", choices=sorted(PRESETS))
+    c.add_argument("--preset", default=None, choices=sorted(PRESETS), help="question preset (default: from data file, else papers)")
     c.add_argument("--dim", action="append", metavar='NAME="QUESTION"')
     _common(c)
     c.set_defaults(fn=cmd_calibrate)
@@ -450,8 +645,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("agreement", help="human-vs-judge agreement from Summary Showdown ballots (see `pairsort agreement -h`)")
 
-    b = sub.add_parser("backends", help="list judge backends and open Jev models")
+    b = sub.add_parser("backends", help="list judge backends, direct providers, and open Jev models", formatter_class=_Fmt)
+    b.add_argument("--leaderboard", action="store_true", help="fetch live top models from the Jev Decision Index on Hugging Face")
+    b.add_argument("--limit", type=int, default=20, help="number of leaderboard models to show")
+    b.add_argument("--max-params", type=float, default=None, metavar="B", help="filter leaderboard to models <= B billion params")
+    b.add_argument("--json", action="store_true", help="machine-readable JSON output for --leaderboard")
     b.set_defaults(fn=cmd_backends)
+
+    est_p = sub.add_parser("estimate", help="estimate pairs, judgments, and token usage before making API calls", formatter_class=_Fmt)
+    est_p.add_argument("n_items", nargs="?", type=int, default=None, help="number of items to rank")
+    est_p.add_argument("--items", default=None, help="alternatively, inspect an items file to measure count and length")
+    est_p.add_argument("--dims", type=int, default=1, help="number of questions / dimensions")
+    est_p.add_argument("--pair-strategy", default="auto", choices=["auto", "round-robin", "random", "swiss", "active", "referee"])
+    est_p.add_argument("--budget", "--max-pairs", dest="max_pairs", type=int, default=None)
+    est_p.add_argument("--one-order", action="store_true")
+    est_p.add_argument("--model", default=None, help="model id (controls shared-state batching assumption; default: Jev)")
+    est_p.add_argument("--avg-chars", type=int, default=300, help="average item length in characters")
+    est_p.add_argument("--context-chars", type=int, default=0, help="shared objective/context length in characters")
+    est_p.add_argument("--input-price", type=float, default=None, metavar="USD", help="optional input price per 1M tokens in USD")
+    est_p.add_argument("--output-price", type=float, default=None, metavar="USD", help="optional output price per 1M tokens in USD")
+    est_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    est_p.set_defaults(fn=cmd_estimate)
+
+    mcp_p = sub.add_parser("mcp", help="run a zero-dependency stdio MCP server for coding & research agents", formatter_class=_Fmt)
+    mcp_p.add_argument("--judge", default=None, help="default judge spec for MCP tool calls")
+    mcp_p.add_argument("--max-cost", type=float, default=None, metavar="USD", help="default hard spend cap per MCP call")
+    mcp_p.set_defaults(fn=cmd_mcp)
+
+    cache_p = sub.add_parser("cache", help="inspect or clear the disk judgment cache", formatter_class=_Fmt)
+    cache_p.add_argument("action", nargs="?", default="stats", choices=["stats", "clear"])
+    cache_p.add_argument("--cache-dir", default=DEFAULT_CACHE)
+    cache_p.add_argument("--json", action="store_true")
+    cache_p.set_defaults(fn=cmd_cache)
 
     v = sub.add_parser("serve", help="expose any backend as a Jev /v1/systemone endpoint", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")
@@ -490,6 +715,9 @@ def main(argv=None) -> int:
     except BackendUnavailable as e:
         _err(str(e))
         return 2
+    except BudgetExceededError as e:
+        _err(str(e))
+        return 3
     except KeyboardInterrupt:
         return 130
 

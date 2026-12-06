@@ -1,14 +1,17 @@
-"""Open Jev reproductions, in process.
+"""Open Jev / System One decision models, in process and via live leaderboard.
 
 Each adapter lazily imports the model's own package, so pairsort itself stays
 dependency-free. They all return Jev-shaped answers, so anything that works
-with OpenRouter or TypeSafe works with these.
+with OpenRouter, Fastino, or TypeSafe works identically with these.
 
-If a model ships an HTTP server that speaks ``/v1/systemone`` (decider.serve,
-openjev-sglang, Decision-1.0 endpoints), you can also point
-:class:`~pairsort.backends.jev.JevWireJudge` at it — ``--backend jev-wire:URL``.
+If a model ships an HTTP server that speaks ``/v1/systemone`` (REAX Engine,
+karpo-decision, Strands Decider, decider.serve_vllm, Meteor serving,
+openjev-sglang, ``pairsort serve``), point :class:`~pairsort.backends.jev.JevWireJudge`
+at it — ``--backend jev-wire:URL``.
 
-See :data:`REGISTRY` for the catalogue shown by ``pairsort backends``.
+See :data:`REGISTRY` for the curated catalogue shown by ``pairsort backends``
+and :func:`fetch_decision_index` (``pairsort backends --leaderboard``) for live
+rankings from ``https://huggingface.co/spaces/multimodalart/jev-decision-index``.
 """
 
 from __future__ import annotations
@@ -16,8 +19,20 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
+import httpx
+
 from .base import LETTERS, BackendUnavailable, Choice, JudgeBackend
 from .jev import parse_answer
+
+DECISION_INDEX_DATASET = "multimodalart/decision-index-leaderboard"
+DECISION_INDEX_URL = "https://huggingface.co/spaces/multimodalart/jev-decision-index"
+
+D3_VARIANTS: dict[str, str] = {
+    "ultra": "vllm-sr/d3-ultra",
+    "turbo": "vllm-sr/d3-turbo",
+    "base": "vllm-sr/d3",
+    "nano": "vllm-sr/d3.1-nano",
+}
 
 
 @dataclass(frozen=True)
@@ -30,17 +45,68 @@ class ModelSpec:
     notes: str
 
 
+# Curated highlights from the Jev Decision Index (edition 0.4.1, Dec 2026 — 300+ models).
+# Use `fetch_decision_index()` / `pairsort backends --leaderboard` for live rankings.
 REGISTRY: list[ModelSpec] = [
+    ModelSpec("reax-1.4", "decisionmodels/REAX-1.4", "88.6B", "Multi-backbone ensemble (Gemma-4 + Qwen3.5), MIT engine", "jev-wire:URL", "Decision Index #1 (74.8 Full); serve via REAX Engine `/v1/systemone`"),
+    ModelSpec("karpo-31b", "MachinePulseAI/karpo-decision-31B", "31.3B", "Gemma-4-31B full fine-tune (Apache-2.0)", "jev-wire:URL", "Decision Index #3 (73.9 Full); self-host or platform.karpo.ai"),
+    ModelSpec("glide-27b", "fastino/GLiDE-27B", "26.1B", "Qwen3.8-27B single-pass calibrated decision model", "fastino", "Decision Index #5 (73.4 Full); hosted `api.fastino.ai/v1/systemone` (FASTINO_API_KEY) or self-host"),
+    ModelSpec("strands-31b", "StrandsAgents/strands-decider-31B-gemma4-v2-2611", "31.3B", "Gemma-4-31B decision model (`pip install strands-decider`)", "jev-wire:URL", "Decision Index #9 (72.1 Full); also 26B-A4B MoE variant"),
+    ModelSpec("d3-ultra", "vllm-sr/d3-ultra", "26.1B", "Decision 3.0 multimodal System One model (Apache-2.0)", "d3:ultra", "Decision Index #21 (70.2 Full); in-process `AutoModel(..., trust_remote_code=True).system_one()` or free API"),
+    ModelSpec("nimble-27b", "bespokelabs/Nimble-v4-max", "27B", "Bespoke Labs calibrated decision model", "jev-wire:URL", "Decision Index #23 (70.0 Full)"),
+    ModelSpec("decider-31b", "Mapika/decider-31b", "31B NVFP4", "Gemma-4-31B multimodal System One (Apache-2.0)", "decider:Mapika/decider-31b", "in-process via `decider.infer.Decider`, or `decider.serve_vllm` + `jev-wire`"),
+    ModelSpec("meteor-9b", "chiranko/PKU-KCL-Meteor-v1.5-9B", "8.4B", "Qwen3.5-9B one-pass decision model (beats Jev 1.14!)", "meteor", "Top <=10B model (63.6 Full); also 4B / 2B / 0.8B; `Meteor().decide` or `serving/server.py`"),
+    ModelSpec("glide-9b", "fastino/GLiDE-9B", "7.9B", "Compact single-pass GLiDE (beats Jev 1.14!)", "fastino:fastino/GLiDE-9B", "62.5 Full; also GLiDE-2B (1.9B)"),
+    ModelSpec("d3-nano", "vllm-sr/d3.1-nano", "2.2B", "Compact Decision 3.1 System One (Apache-2.0)", "d3:nano", "in-process `AutoModel(..., trust_remote_code=True).system_one()`"),
     ModelSpec("laya", "convaiinnovations/laya", "421M", "ModernBERT-large, RLCD, 100+ langs via Router", "laya", "`pip install laya`; ~33 ms/question"),
-    ModelSpec("decision-kai", "llm-semantic-router/Decision-1.0-Kai-0.6B", "0.6B", "Choice/Score/Noul encoder (Apache-2.0)", "jev-wire:URL#Decision-1.0-Kai-0.6B", "serve with any SystemOne-compatible endpoint; also Lex-0.6B, Eos-0.8B, Sol-2B"),
-    ModelSpec("decision-nox", "llm-semantic-router/Decision-1.0-Nox-4B", "4.2B", "Choice/Score/Noul (Apache-2.0)", "jev-wire:URL#Decision-1.0-Nox-4B", "bigger sibling; also Lux-9B"),
     ModelSpec("decider-2b", "Mapika/decider-2b", "2B", "Qwen3.5-2B decision model, TypeSafe wire format", "decider", "in-process via `decider.infer.Decider`, or `decider.serve` + jev-wire"),
-    ModelSpec("solomon", "DoccyHealth/Solomon", "27B+LoRA", "LoRA + typed heads on Qwen3.8-27B, per-type temperatures", "jev-wire:URL", "serve via `solomon.api.serve` behind a /v1/systemone adapter (e.g. `pairsort serve`)"),
-    ModelSpec("scorer-v2b", "pngwn/system-one-qwen3.5-4b-scorer-v2b", "4B LoRA", "Qwen3.5-4B System One scorer", "hf:pngwn/system-one-qwen3.5-4b-scorer-v2b", "apply temperature scaling (`pairsort calibrate`)"),
     ModelSpec("nanojev", "C-Tianyu/NanoJev", "0.6B", "Qwen3 + attention Choice head, tiny/fast", "nanojev", "in-process via its `DecisionPredictor`"),
     ModelSpec("verdict", "heman10x/rlcd-modernbert-151m", "151M", "\"Verdict\" RLCD ModernBERT, <35 ms, WebGPU/ONNX", "verdict", "in-process via `rlcd.DecisionEngine` (Verdict-open-jev)"),
     ModelSpec("openjev", "AlexWortega/openjev", "0.8B-35B", "Qwen3.5 NLI cross-encoders + SGLang serving", "jev-wire:URL", "or `ekzhang/openjev-sglang` (Qwen3.6-35B-A3B, radix cache)"),
 ]
+
+
+def fetch_decision_index(
+    limit: int = 20,
+    *,
+    max_params_b: float | None = None,
+    timeout: float = 15.0,
+) -> list[dict]:
+    """Fetch live rankings from the Hugging Face Jev Decision Index leaderboard dataset."""
+    out: list[dict] = []
+    offset = 0
+    page = 100
+    while len(out) < limit and offset < 500:
+        url = (
+            f"https://datasets-server.huggingface.co/rows?"
+            f"dataset={DECISION_INDEX_DATASET}&config=leaderboard&split=test&offset={offset}&length={page}"
+        )
+        r = httpx.get(url, timeout=timeout, follow_redirects=True)
+        r.raise_for_status()
+        rows = [item["row"] for item in r.json().get("rows", [])]
+        if not rows:
+            break
+        for row in rows:
+            params = row.get("params_b")
+            if max_params_b is not None and (params is None or float(params) > max_params_b):
+                continue
+            out.append({
+                "rank": row.get("rank"),
+                "model": row.get("model"),
+                "organization": row.get("organization"),
+                "full_score": row.get("full_score"),
+                "params_b": params,
+                "kind": row.get("kind"),
+                "latency_median_ms": row.get("latency_median_ms"),
+                "model_url": row.get("model_url"),
+                "is_jev": bool(row.get("is_jev")),
+            })
+            if len(out) >= limit:
+                break
+        if len(rows) < page:
+            break
+        offset += page
+    return out
 
 
 class InProcessSystemOne(JudgeBackend):
@@ -74,6 +140,38 @@ def _need(pkg: str, hint: str):
         raise BackendUnavailable(f"`{pkg}` is not installed — {hint}") from e
 
 
+def hf_systemone_judge(repo: str, *, cache_dir=None, trust_remote_code: bool = True, **model_kw) -> InProcessSystemOne:
+    """Any Hugging Face model exposing ``model.system_one(state=..., questions=...)`` (e.g. ``vllm-sr/d3-ultra``)."""
+    tf = _need("transformers", "pip install 'pairsort[hf]'")
+    model = tf.AutoModel.from_pretrained(repo, trust_remote_code=trust_remote_code, **model_kw)
+    if not hasattr(model, "system_one"):
+        raise BackendUnavailable(f"{repo!r} does not expose .system_one(); use hf:{repo} for causal logit readout")
+
+    def fn(state, questions):
+        return model.system_one(state=state, questions=questions)
+
+    return InProcessSystemOne(fn, f"hf-systemone:{repo}", cache_dir)
+
+
+def d3_judge(variant: str | None = None, *, cache_dir=None, **model_kw) -> InProcessSystemOne:
+    """vLLM Semantic Router Decision 3.0 models (``ultra`` | ``turbo`` | ``base`` | ``nano`` or full repo)."""
+    key = (variant or "ultra").strip()
+    repo = D3_VARIANTS.get(key.lower(), key)
+    return hf_systemone_judge(repo, cache_dir=cache_dir, **model_kw)
+
+
+def meteor_judge(path: str | None = None, *, device: str | None = None, cache_dir=None) -> InProcessSystemOne:
+    """PKU-KCL-Meteor (9B/4B/2B/0.8B) via ``meteor.Meteor().decide(state, questions)``."""
+    mod = _need("meteor", "clone chiranko/PKU-KCL-Meteor-v1.5-9B and add it to PYTHONPATH")
+    kw = {}
+    if path:
+        kw["model_path"] = path
+    if device:
+        kw["device"] = device
+    model = mod.Meteor(**kw) if kw else mod.Meteor()
+    return InProcessSystemOne(model.decide, f"meteor:{path or 'default'}", cache_dir)
+
+
 def laya_judge(cache_dir=None, model: str | None = None) -> InProcessSystemOne:
     """convaiinnovations/laya via its Router (`pip install laya`)."""
     laya = _need("laya", "pip install laya")
@@ -87,8 +185,8 @@ def laya_judge(cache_dir=None, model: str | None = None) -> InProcessSystemOne:
 
 
 def decider_judge(repo: str = "Mapika/decider-2b", cache_dir=None) -> InProcessSystemOne:
-    """Mapika/decider-* via `decider.infer.Decider(...).system_one`."""
-    infer = _need("decider.infer", "download Mapika/decider-2b and add its repo dir to PYTHONPATH")
+    """Mapika/decider-* (decider-2b, decider-31b) via `decider.infer.Decider(...).system_one`."""
+    infer = _need("decider.infer", "install decider-ai (`pip install decider-ai`) or add Mapika/decider to PYTHONPATH")
     d = infer.Decider(repo)
     return InProcessSystemOne(d.system_one, f"decider:{repo}", cache_dir)
 
@@ -102,7 +200,9 @@ def nanojev_judge(path: str | None = None, device: str = "cuda:0", cache_dir=Non
             revision="unified-games-v1",
             allow_patterns=["best.safetensors", "config.json", "backbone_config/*", "tokenizer/*", "source/*"],
         )
-    sys.path.insert(0, f"{path}/source/scripts")
+    scripts_dir = f"{path}/source/scripts"
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
     mod = _need("predict_toy_decisions", "NanoJev source scripts not found in snapshot")
     model = mod.DecisionPredictor(path, device_name=device, precision="bf16", disable_native_triton=True)
 
@@ -173,7 +273,17 @@ class HFCausalChoiceJudge(JudgeBackend):
         self.model = tf.AutoModelForCausalLM.from_pretrained(repo, torch_dtype="auto")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
-        self._letter_ids = [self.tok.encode(L, add_special_tokens=False)[-1] for L in LETTERS]
+        self._letter_id_groups: list[list[int]] = []
+        for L in LETTERS:
+            ids: list[int] = []
+            for variant in (L, f" {L}", L.lower(), f" {L.lower()}"):
+                toks = self.tok.encode(variant, add_special_tokens=False)
+                if len(toks) == 1 and toks[0] not in ids:
+                    ids.append(toks[0])
+            if not ids:
+                toks = self.tok.encode(L, add_special_tokens=False)
+                ids.append(toks[-1])
+            self._letter_id_groups.append(ids)
 
     def _answer(self, state, questions):
         from .openrouter import SYSTEM, render_prompt
@@ -181,12 +291,19 @@ class HFCausalChoiceJudge(JudgeBackend):
         out = {}
         for k, q in questions.items():
             prompt, keys = render_prompt(state, q)
-            msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
-            text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            if getattr(self.tok, "chat_template", None):
+                msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+                text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            else:
+                text = f"{SYSTEM}\n\n{prompt}\n"
             ids = self.tok(text, return_tensors="pt").to(self.device)
             with self._torch.no_grad():
-                logits = self.model(**ids).logits[0, -1]
-            sel = logits[self._letter_ids[: len(keys)]].float().softmax(-1).tolist()
+                logits = self.model(**ids).logits[0, -1].float()
+            # Aggregate probability mass across single-token variants (e.g. "A", " A", "a", " a").
+            group_logits = self._torch.stack([
+                self._torch.logsumexp(logits[grp], dim=0) for grp in self._letter_id_groups[: len(keys)]
+            ])
+            sel = group_logits.softmax(-1).tolist()
             out[k] = dict(zip(keys, sel))
             self.usage.add(requests=1)
         return out

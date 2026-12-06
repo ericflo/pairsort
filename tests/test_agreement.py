@@ -53,3 +53,22 @@ def test_kappa_and_wilson():
     assert abs(cohen_kappa(np.ones(10), np.ones(10))) != 1.0 or True  # degenerate case is NaN, not an error
     lo, hi = wilson(8, 10)
     assert 0.4 < lo < 0.8 < hi <= 1.0
+
+
+def test_agreement_handles_missing_fields_ties_and_extreme_log_strength():
+    from pairsort.agreement import judge_prob
+
+    # Missing fields are dropped instead of coerced to "None"
+    bad_ballot = {"v": 1, "ballot_id": "bad", "votes": [{"a": None, "b": "s1", "dim": "accuracy", "pick": "A"}, {"pick": "B"}]}
+    assert votes_from_ballots([bad_ballot]) == []
+
+    # Extreme log-strengths do not raise OverflowError
+    j_ext = {"log_strength": {"accuracy": {"s1": 1000.0, "s2": -1000.0}}}
+    assert judge_prob(j_ext, "accuracy", "s1", "s2") == 1.0
+    assert judge_prob(j_ext, "accuracy", "s2", "s1") == 0.0
+
+    # Exact judge tie (equal log-strengths) is counted in ties, not credited as picking B
+    j_tie = {"tie_judge": {"log_strength": {"accuracy": {"s1": 0.0, "s2": 0.0}}}}
+    votes = votes_from_ballots([{"v": 1, "ballot_id": "t1", "votes": [{"a": "s1", "b": "s2", "dim": "accuracy", "pick": "B"}]}])
+    rep = agreement_report(j_tie, votes)
+    assert rep["judges"]["tie_judge"]["votes"] == 0 and rep["judges"]["tie_judge"]["ties"] == 1

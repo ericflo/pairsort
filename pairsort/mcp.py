@@ -1,0 +1,152 @@
+"""Zero-dependency Model Context Protocol (MCP) stdio server for pairsort.
+
+Run ``pairsort mcp`` (or configure it in Claude Code, Cursor, Codex, Windsurf,
+or Antigravity) to expose ``pairsort_sort``, ``pairsort_compare``,
+``pairsort_estimate``, and ``pairsort_backends`` as native MCP tools over stdio.
+
+Supports both newline-delimited JSON-RPC 2.0 (MCP stdio spec) and
+``Content-Length`` header framing automatically.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any, BinaryIO
+
+from . import __version__
+from .tools import dispatch_tool, tool_schemas
+
+PROTOCOL_VERSION = "2025-03-26"
+
+
+def handle_rpc_message(
+    msg: dict[str, Any],
+    *,
+    default_judge=None,
+    default_max_cost_usd: float | None = None,
+) -> dict[str, Any] | None:
+    """Process one JSON-RPC 2.0 request/notification. Returns a response dict or ``None`` for notifications."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request"}}
+
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Notifications carry no id and expect no response.
+    if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
+        return None
+    if req_id is None and method is None:
+        return None
+
+    def ok(result: dict[str, Any]) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+    def err(code: int, message: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+    if method == "initialize":
+        client_ver = params.get("protocolVersion") or PROTOCOL_VERSION
+        return ok({
+            "protocolVersion": str(client_ver),
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "pairsort", "version": __version__},
+        })
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": tool_schemas()})
+    if method == "tools/call":
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(name, str):
+            return err(-32602, "tools/call requires string 'name'")
+        try:
+            result = dispatch_tool(
+                name,
+                arguments,
+                default_judge=default_judge,
+                default_max_cost_usd=default_max_cost_usd,
+            )
+            return ok({
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "structuredContent": result,
+                "isError": False,
+            })
+        except Exception as exc:  # noqa: BLE001 — surface cleanly as MCP tool error
+            return ok({
+                "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                "isError": True,
+            })
+    return err(-32601, f"Method not found: {method!r}")
+
+
+def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
+    """Read one JSON-RPC message; auto-detects newline-delimited vs Content-Length framing."""
+    while True:
+        line = stream.readline()
+        if not line:
+            return None, "line"
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(b"{"):
+            return json.loads(stripped.decode("utf-8")), "line"
+        # Content-Length header framing
+        headers: dict[str, str] = {}
+        cur = line
+        while cur and cur.strip():
+            decoded = cur.decode("ascii", errors="replace")
+            if ":" in decoded:
+                k, v = decoded.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+            cur = stream.readline()
+        length = int(headers.get("content-length", "0"))
+        if length <= 0:
+            continue
+        payload = stream.read(length)
+        if not payload:
+            return None, "framed"
+        return json.loads(payload.decode("utf-8")), "framed"
+
+
+def _write_message(stream: BinaryIO, obj: dict[str, Any], framing: str) -> None:
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if framing == "framed":
+        header = f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii")
+        stream.write(header + raw)
+    else:
+        stream.write(raw + b"\n")
+    stream.flush()
+
+
+def serve_stdio(
+    *,
+    stdin: BinaryIO | None = None,
+    stdout: BinaryIO | None = None,
+    default_judge=None,
+    default_max_cost_usd: float | None = None,
+) -> int:
+    """Run the MCP server loop over stdio until EOF."""
+    in_stream = stdin or sys.stdin.buffer
+    out_stream = stdout or sys.stdout.buffer
+    while True:
+        try:
+            msg, framing = _read_message(in_stream)
+        except (ValueError, json.JSONDecodeError) as exc:
+            _write_message(
+                out_stream,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+                "line",
+            )
+            continue
+        if msg is None:
+            return 0
+        resp = handle_rpc_message(
+            msg,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+        )
+        if resp is not None:
+            _write_message(out_stream, resp, framing)

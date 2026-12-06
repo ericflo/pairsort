@@ -6,9 +6,13 @@
 * ``swiss``         — Swiss-tournament rounds: sort by current strength, pair
                       neighbours that have not met. ~O(K log K) pairs to a good
                       ranking, concentrates effort where order is uncertain.
-* ``active``        — pick unasked pairs with the highest expected information
-                      ``p(1-p) * (se_i^2 + se_j^2)`` under the current BT fit,
-                      optionally restricted to the current top-m.
+* ``active``        — batch Bayesian D-optimal design: pick unasked pairs with
+                      the highest expected information gain
+                      ``log(1 + p(1-p) * Var(theta_i - theta_j))`` under the
+                      full BT Laplace covariance, with sequential Sherman–Morrison
+                      rank-1 covariance updates within each batch so pairs spread
+                      across the graph and bridge disconnected components.
+                      Optionally focus budget on the top-k boundary.
 * ``referee``       — Jev as referee: the judge itself sees the current
                       posteriors + a shortlist of informative candidate pairs
                       and picks the next pair(s), or answers STOP
@@ -16,9 +20,6 @@
 
 Every strategy except full round robin runs in batches with adaptive stopping
 on diminishing returns (Kendall tau between successive rankings).
-
-Adaptive schedules are expressed as ``next_pairs(coupled, asked, n)`` so the
-sorter can alternate judging and planning.
 """
 
 from __future__ import annotations
@@ -27,21 +28,28 @@ import itertools
 
 import numpy as np
 
+from .calibrate import sigmoid
+
 
 def round_robin(k: int) -> list[tuple[int, int]]:
     return list(itertools.combinations(range(k), 2))
 
 
-def _norm(i, j):
+def _norm(i: int, j: int) -> tuple[int, int]:
+    i, j = int(i), int(j)
     return (i, j) if i < j else (j, i)
 
 
 def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int, int]]:
     """Balanced random pairs: repeated random perfect matchings, no repeats."""
+    if k < 2 or n_pairs <= 0:
+        return []
     rng = np.random.default_rng(seed)
     seen = {_norm(*p) for p in exclude}
     total = k * (k - 1) // 2
-    n_pairs = min(n_pairs, total - len(seen))
+    n_pairs = min(int(n_pairs), total - len(seen))
+    if n_pairs <= 0:
+        return []
     out: list[tuple[int, int]] = []
     stale = 0
     while len(out) < n_pairs and stale < 50:
@@ -69,18 +77,20 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
     rng = np.random.default_rng(seed)
     strength = np.asarray(strength, dtype=float)
     k = len(strength)
-    jitter = rng.normal(0, 1e-9, k)
-    order = list(np.argsort(-(strength + jitter)))
-    asked = {_norm(*p) for p in asked}
+    if k < 2 or (n_pairs is not None and n_pairs <= 0):
+        return []
+    # Scale-invariant random tie-breaking via lexsort (primary: -strength, secondary: uniform random).
+    order = np.lexsort((rng.random(k), -strength)).tolist()
+    asked_set = {_norm(*p) for p in asked}
     used: set[int] = set()
-    out = []
+    out: list[tuple[int, int]] = []
     for pos, i in enumerate(order):
         if i in used:
             continue
         for j in order[pos + 1 :]:
-            if j in used or _norm(i, j) in asked:
+            if j in used or _norm(i, j) in asked_set:
                 continue
-            out.append(_norm(int(i), int(j)))
+            out.append(_norm(i, j))
             used.update((i, j))
             break
         if n_pairs is not None and len(out) >= n_pairs:
@@ -88,21 +98,161 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
     return out
 
 
-def active_pairs(coupled, asked, n_pairs: int, top_m: int | None = None) -> list[tuple[int, int]]:
-    """Most informative unasked pairs under the current BT fit."""
+def _top_k_weights(ls: np.ndarray, std: np.ndarray, focus_top_k: int) -> np.ndarray:
+    """Per-item relevance weights focusing acquisition on the top-k boundary."""
+    k = len(ls)
+    m = max(1, min(int(focus_top_k), k - 1))
+    sorted_ls = np.sort(ls)[::-1]
+    threshold = 0.5 * (sorted_ls[m - 1] + sorted_ls[m])
+    scale = np.maximum(std, 0.25)
+    # Items inside top-k or within ~1.5 sigma below the boundary get high weight;
+    # items far below the boundary decay smoothly toward a small floor.
+    r = sigmoid((ls - threshold) / scale + 1.5)
+    return np.maximum(r, 1e-2)
+
+
+def _active_pairs_large(
+    ls: np.ndarray,
+    se: np.ndarray,
+    asked_set: set[tuple[int, int]],
+    n_pairs: int,
+    pool: list[int],
+    focus_top_k: int | None,
+) -> list[tuple[int, int]]:
+    """O(K log K) candidate-pool fallback for very large K (> 800)."""
+    order = sorted(pool, key=lambda idx: -ls[idx])
+    m = len(order)
+    window = min(m - 1, max(16, int(np.ceil(2.0 * n_pairs / max(m, 1))) + 12))
+    cands_set: set[tuple[int, int]] = set()
+    for pos, i in enumerate(order):
+        for off in range(1, min(window + 1, m - pos)):
+            p = _norm(i, order[pos + off])
+            if p not in asked_set:
+                cands_set.add(p)
+    # Also include high-uncertainty items paired with neighbors + median anchors.
+    top_se = sorted(pool, key=lambda idx: -se[idx])[: min(64, m)]
+    anchors = order[:: max(1, m // 16)]
+    for i in top_se:
+        for j in anchors:
+            if i != j:
+                p = _norm(i, j)
+                if p not in asked_set:
+                    cands_set.add(p)
+    if not cands_set:
+        return []
+
+    cands = list(cands_set)
+    ci = np.array([p[0] for p in cands], dtype=int)
+    cj = np.array([p[1] for p in cands], dtype=int)
+    pr = sigmoid(ls[ci] - ls[cj])
+    w_edge = pr * (1.0 - pr)
+    var_item = se.copy() ** 2
+    r_item = _top_k_weights(ls, se, focus_top_k) if focus_top_k is not None else None
+    r_pair = (r_item[ci] * r_item[cj]) if r_item is not None else None
+
+    out: list[tuple[int, int]] = []
+    chosen = np.zeros(len(cands), dtype=bool)
+    for _ in range(min(n_pairs, len(cands))):
+        var_diff = var_item[ci] + var_item[cj]
+        scores = np.log1p(w_edge * var_diff)
+        if r_pair is not None:
+            scores = scores * r_pair
+        scores = np.where(chosen, -1.0, scores)
+        best = int(np.argmax(scores))
+        if scores[best] < 0.0:
+            break
+        chosen[best] = True
+        a, b = int(ci[best]), int(cj[best])
+        out.append((a, b))
+        wb = float(w_edge[best])
+        if wb > 0.0:
+            var_item[a] = var_item[a] / (1.0 + wb * var_item[a])
+            var_item[b] = var_item[b] / (1.0 + wb * var_item[b])
+    return out
+
+
+def active_pairs(
+    coupled,
+    asked,
+    n_pairs: int,
+    top_m: int | None = None,
+    focus_top_k: int | None = None,
+) -> list[tuple[int, int]]:
+    """Most informative unasked pairs under the current BT Laplace fit.
+
+    Uses exact D-optimal expected information gain
+    ``log(1 + p(1-p) * (C_ii + C_jj - 2 C_ij))`` with sequential rank-1
+    Sherman–Morrison covariance updates within the batch so selections spread
+    across items and bridge weakly-connected components.
+    """
     ls = np.asarray(coupled.log_strength, dtype=float)
     k = len(ls)
-    se = coupled.stderr if coupled.stderr is not None else np.ones(k)
-    asked = {_norm(*p) for p in asked}
-    pool = range(k) if top_m is None else [int(x) for x in np.argsort(-ls)[:top_m]]
-    cands = []
-    for i, j in itertools.combinations(sorted(pool), 2):
-        if (i, j) in asked:
-            continue
-        p = 1 / (1 + np.exp(-(ls[i] - ls[j])))
-        cands.append((p * (1 - p) * (se[i] ** 2 + se[j] ** 2), (i, j)))
-    cands.sort(reverse=True)
-    return [p for _, p in cands[:n_pairs]]
+    if k < 2 or n_pairs <= 0:
+        return []
+    asked_set = {_norm(*p) for p in asked}
+    pool = list(range(k)) if top_m is None else [int(x) for x in np.argsort(-ls, kind="stable")[: min(int(top_m), k)]]
+    if len(pool) < 2:
+        return []
+
+    cov = getattr(coupled, "cov", None)
+    se = np.asarray(coupled.stderr, dtype=float) if coupled.stderr is not None else np.ones(k, dtype=float)
+    if k > 800:
+        return _active_pairs_large(ls, se, asked_set, int(n_pairs), pool, focus_top_k)
+
+    # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
+    if cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov)):
+        C = np.array(cov, dtype=float, copy=True)
+    else:
+        C = np.diag(np.where(np.isfinite(se), se, 1.0) ** 2)
+
+    P = sigmoid(ls[:, None] - ls[None, :])
+    W = P * (1.0 - P)
+
+    avail = np.zeros((k, k), dtype=bool)
+    if top_m is None:
+        iu, ju = np.triu_indices(k, k=1)
+        avail[iu, ju] = True
+    else:
+        in_pool = np.zeros(k, dtype=bool)
+        in_pool[pool] = True
+        avail = np.triu(in_pool[:, None] & in_pool[None, :], k=1)
+    for i, j in asked_set:
+        if 0 <= i < k and 0 <= j < k:
+            avail[i, j] = False
+
+    if not np.any(avail):
+        return []
+
+    R = None
+    if focus_top_k is not None:
+        std0 = np.sqrt(np.maximum(np.diag(C), 1e-12))
+        r = _top_k_weights(ls, std0, focus_top_k)
+        R = np.outer(r, r)
+
+    out: list[tuple[int, int]] = []
+    limit = min(int(n_pairs), int(avail.sum()))
+    for _ in range(limit):
+        diag = np.diag(C)
+        var_diff = np.maximum(diag[:, None] + diag[None, :] - 2.0 * C, 0.0)
+        score = np.log1p(W * var_diff)
+        if R is not None:
+            score = score * R
+        score = np.where(avail, score, -1.0)
+        flat = int(np.argmax(score))
+        i, j = divmod(flat, k)
+        if not avail[i, j] or score[i, j] < 0.0:
+            break
+        out.append((i, j))
+        avail[i, j] = False
+        # Hallucinated Laplace posterior update (rank-1 Sherman–Morrison):
+        # C_new = C - (w / (1 + w * e^T C e)) * (C e)(C e)^T, where e = e_i - e_j.
+        wij = float(W[i, j])
+        if wij > 0.0:
+            v = C[:, i] - C[:, j]
+            denom = 1.0 + wij * float(v[i] - v[j])
+            if denom > 1e-12:
+                C -= (wij / denom) * np.outer(v, v)
+    return out
 
 
 STRATEGIES = ("round_robin", "random", "swiss", "active", "referee")
@@ -110,6 +260,8 @@ STRATEGIES = ("round_robin", "random", "swiss", "active", "referee")
 
 def default_budget(k: int, strategy: str) -> int:
     """Unique-pair budget used when the caller does not pass one."""
+    if k < 2:
+        return 0
     total = k * (k - 1) // 2
     if strategy == "round_robin":
         return total

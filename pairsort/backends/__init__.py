@@ -1,47 +1,101 @@
 """Judge backends. All speak the Jev / System One shape; pick one with
 :func:`make_backend` using a spec string:
 
-=============================  ===========================================
-``openrouter[:MODEL]``         Jev (typesafe/jev-1.13) via OpenRouter — the default; falls
-                               back to a generic LLM judge if Jev is unreachable
-``jev-openrouter[:MODEL]``     Jev via OpenRouter, no fallback
-``llm[:MODEL]``                FALLBACK generic LLM-as-judge on OpenRouter
-``typesafe[:MODEL]``           TypeSafe hosted Jev (needs TYPESAFE_API_KEY)
-``jev-wire:URL[#MODEL]``       any ``/v1/systemone`` server (openjev-sglang,
-                               decider.serve, Decision-1.0, ``pairsort serve``)
-``laya[:CHECKPOINT]``          convaiinnovations/laya in process
-``decider[:REPO]``             Mapika/decider-* in process
-``nanojev``                    C-Tianyu/NanoJev in process
-``verdict``                    heman10x/rlcd-modernbert-151m in process
-``hf:REPO``                    any HF causal LM, letter-logit readout
-=============================  ===========================================
+=================================  ===========================================
+``openrouter[:MODEL]``             Jev (typesafe/jev-1.13) via OpenRouter — the
+                                   default; falls back to an LLM judge if blocked
+``jev-openrouter[:MODEL]``         Jev via OpenRouter, no fallback
+``llm[:MODEL]``                    FALLBACK generic LLM-as-judge on OpenRouter
+``typesafe[:MODEL]``               TypeSafe hosted Jev (needs TYPESAFE_API_KEY)
+``jev-wire:URL[#MODEL]``           any ``/v1/systemone`` server (openjev-sglang,
+                                   decider.serve, Decision-1.0, ``pairsort serve``)
+``openai[:MODEL]``                 OpenAI direct (OPENAI_API_KEY, logprobs)
+``anthropic[:MODEL]``              Anthropic Claude direct (ANTHROPIC_API_KEY, prompt cache)
+``gemini[:MODEL]``                 Google Gemini direct (GEMINI_API_KEY, logprobs/JSON)
+``deepseek[:MODEL]``               DeepSeek direct (DEEPSEEK_API_KEY, logprobs)
+``groq[:MODEL]``                   Groq LPU inference (GROQ_API_KEY)
+``cerebras[:MODEL]``               Cerebras inference (CEREBRAS_API_KEY)
+``together[:MODEL]``               Together AI (TOGETHER_API_KEY)
+``fireworks[:MODEL]``              Fireworks AI (FIREWORKS_API_KEY)
+``xai[:MODEL]`` / ``grok[:MODEL]`` xAI Grok API (XAI_API_KEY)
+``mistral[:MODEL]``                Mistral AI (MISTRAL_API_KEY)
+``ollama[:MODEL]``                 Local Ollama server (free, no key)
+``lmstudio[:MODEL]``               Local LM Studio server (free, no key)
+``vllm[:URL[#MODEL]]``             vLLM OpenAI server (logprobs + APC)
+``sglang[:URL[#MODEL]]``           SGLang OpenAI server (RadixAttention)
+``litellm[:URL[#MODEL]]``          LiteLLM proxy server
+``openai-compat:URL[#MODEL]``      Any custom OpenAI-compatible server
+``jury:SPEC1+SPEC2[+...]``         Multi-judge ensemble (logit-pooled in parallel)
+``laya[:CHECKPOINT]``              convaiinnovations/laya in process
+``decider[:REPO]``                 Mapika/decider-* in process
+``nanojev``                        C-Tianyu/NanoJev in process
+``verdict``                        heman10x/rlcd-modernbert-151m in process
+``hf:REPO``                        any HF causal LM, letter-logit readout
+=================================  ===========================================
 """
 
 from __future__ import annotations
 
-from .base import LETTERS, BackendUnavailable, Choice, JudgeBackend, Usage
-from .jev import JevWireJudge, TypeSafeJevJudge
+import os
+
+from .base import LETTERS, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, Usage
+from .jev import FastinoJudge, JevWireJudge, TypeSafeJevJudge
+from .jury import JuryJudge
 from .mock import SyntheticJudge
-from .open_models import REGISTRY, HFCausalChoiceJudge, InProcessSystemOne, ModelSpec, VerdictJudge
+from .open_models import (
+    D3_VARIANTS,
+    REGISTRY,
+    HFCausalChoiceJudge,
+    InProcessSystemOne,
+    ModelSpec,
+    VerdictJudge,
+    d3_judge,
+    fetch_decision_index,
+    hf_systemone_judge,
+    meteor_judge,
+)
 from .openrouter import DEFAULT_MODEL, FALLBACK_LLM, JEV_MODEL, FallbackJudge, OpenRouterJevJudge, OpenRouterJudge
+from .providers import (
+    PROVIDER_PRESETS,
+    AnthropicJudge,
+    GeminiJudge,
+    OpenAICompatJudge,
+    ProviderPreset,
+    estimate_token_cost,
+    make_preset_judge,
+)
 
 __all__ = [
     "LETTERS",
     "BackendUnavailable",
+    "BudgetExceededError",
     "Choice",
     "JudgeBackend",
     "Usage",
     "JevWireJudge",
     "TypeSafeJevJudge",
+    "FastinoJudge",
+    "JuryJudge",
     "SyntheticJudge",
     "REGISTRY",
+    "D3_VARIANTS",
     "ModelSpec",
     "HFCausalChoiceJudge",
     "InProcessSystemOne",
     "VerdictJudge",
+    "d3_judge",
+    "hf_systemone_judge",
+    "meteor_judge",
+    "fetch_decision_index",
     "OpenRouterJudge",
     "OpenRouterJevJudge",
     "FallbackJudge",
+    "OpenAICompatJudge",
+    "AnthropicJudge",
+    "GeminiJudge",
+    "PROVIDER_PRESETS",
+    "ProviderPreset",
+    "estimate_token_cost",
     "DEFAULT_MODEL",
     "JEV_MODEL",
     "FALLBACK_LLM",
@@ -53,43 +107,112 @@ def _is_jev(model: str | None) -> bool:
     return model is None or model.startswith("typesafe/") or model.startswith("jev")
 
 
-def make_backend(spec: str = "openrouter", model: str | None = None, cache_dir=None, fallback: bool = True,
-                 warn=None) -> JudgeBackend:
+def _split_url_model(arg: str | None, default_url: str | None = None) -> tuple[str | None, str | None]:
+    """Parse ``URL#MODEL``, ``URL``, or plain ``MODEL``."""
+    if not arg:
+        return default_url, None
+    if arg.startswith(("http://", "https://")):
+        url, _, m = arg.partition("#")
+        return url, m or None
+    return default_url, arg
+
+
+def make_backend(
+    spec: str = "openrouter",
+    model: str | None = None,
+    cache_dir=None,
+    fallback: bool = True,
+    warn=None,
+    *,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> JudgeBackend:
     """Build a backend from a spec string (see module docstring)."""
     kind, _, arg = spec.partition(":")
     kind = kind.strip().lower()
     arg = arg.strip() or None
     m = model or arg
+    budget_kw = {"max_cost_usd": max_cost_usd, "max_requests": max_requests}
+
     if kind == "openrouter":
         if not _is_jev(m):  # explicit non-Jev model id -> generic LLM fallback judge
-            return OpenRouterJudge(model=m, cache_dir=cache_dir)
-        jev = OpenRouterJevJudge(model=m, cache_dir=cache_dir)
+            return OpenRouterJudge(model=m, cache_dir=cache_dir, **budget_kw)
+        jev = OpenRouterJevJudge(model=m, cache_dir=cache_dir, **budget_kw)
         if not fallback:
             return jev
-        return FallbackJudge(jev, OpenRouterJudge(cache_dir=cache_dir), warn=warn)
+        return FallbackJudge(jev, OpenRouterJudge(cache_dir=cache_dir, **budget_kw), warn=warn)
     if kind in ("jev-openrouter", "openrouter-jev"):
-        return OpenRouterJevJudge(model=m, cache_dir=cache_dir)
+        return OpenRouterJevJudge(model=m, cache_dir=cache_dir, **budget_kw)
     if kind in ("llm", "generic-llm", "openrouter-llm"):
-        return OpenRouterJudge(model=m, cache_dir=cache_dir)
+        return OpenRouterJudge(model=m, cache_dir=cache_dir, **budget_kw)
     if kind in ("typesafe", "jev"):
-        return TypeSafeJevJudge(model=model or arg, cache_dir=cache_dir)
+        return TypeSafeJevJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
+    if kind in ("fastino", "glide"):
+        return FastinoJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
     if kind in ("jev-wire", "wire", "openjev"):
         if not arg:
             raise ValueError("jev-wire needs a URL: --backend jev-wire:http://127.0.0.1:8000[#model]")
-        url, _, m = arg.partition("#")
-        return JevWireJudge(base_url=url, model=model or m or "jev-latest", cache_dir=cache_dir)
+        url, _, mod = arg.partition("#")
+        return JevWireJudge(base_url=url, model=model or mod or "jev-latest", cache_dir=cache_dir, **budget_kw)
+
+    # Direct frontier & local providers (zero extra dependencies)
+    if kind in ("anthropic", "claude"):
+        return AnthropicJudge(model=m, cache_dir=cache_dir, **budget_kw)
+    if kind in ("gemini", "google"):
+        return GeminiJudge(model=m, cache_dir=cache_dir, **budget_kw)
+    if kind == "grok":
+        kind = "xai"
+    if kind in PROVIDER_PRESETS:
+        url, parsed_model = _split_url_model(arg)
+        return make_preset_judge(kind, model=model or parsed_model, base_url=url, cache_dir=cache_dir, **budget_kw)
+    if kind in ("openai-compat", "compat", "openai_compat"):
+        if not arg:
+            raise ValueError("openai-compat needs a URL: --backend openai-compat:http://127.0.0.1:8000/v1#model")
+        url, _, mod = arg.partition("#")
+        key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        return OpenAICompatJudge(
+            model=model or mod or "default",
+            base_url=url,
+            api_key=key,
+            provider_name="openai-compat",
+            require_api_key=False,
+            is_local=url.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")),
+            cache_dir=cache_dir,
+            **budget_kw,
+        )
+    if kind == "jury":
+        if not arg:
+            raise ValueError("jury needs '+'-separated specs, e.g. jury:openai:gpt-4o-mini+anthropic+gemini")
+        parts = [p.strip() for p in arg.split("+") if p.strip()]
+        if not parts:
+            raise ValueError("jury needs at least one member spec")
+        members = [make_backend(p, cache_dir=cache_dir, fallback=fallback, warn=warn) for p in parts]
+        return JuryJudge(members, cache_dir=cache_dir, **budget_kw)
+
     from . import open_models as om
 
     if kind == "laya":
-        return om.laya_judge(cache_dir=cache_dir, model=arg)
-    if kind == "decider":
-        return om.decider_judge(repo=arg or "Mapika/decider-2b", cache_dir=cache_dir)
-    if kind == "nanojev":
-        return om.nanojev_judge(path=arg, cache_dir=cache_dir)
-    if kind == "verdict":
-        return om.VerdictJudge(cache_dir=cache_dir)
-    if kind == "hf":
+        b = om.laya_judge(cache_dir=cache_dir, model=arg)
+    elif kind == "decider":
+        b = om.decider_judge(repo=arg or "Mapika/decider-2b", cache_dir=cache_dir)
+    elif kind in ("d3", "decision3"):
+        b = om.d3_judge(variant=arg or "ultra", cache_dir=cache_dir)
+    elif kind in ("hf-systemone", "hf_systemone", "systemone"):
+        if not arg:
+            raise ValueError("hf-systemone needs a repo id: --backend hf-systemone:vllm-sr/d3-ultra")
+        b = om.hf_systemone_judge(arg, cache_dir=cache_dir)
+    elif kind == "meteor":
+        b = om.meteor_judge(path=arg, cache_dir=cache_dir)
+    elif kind == "nanojev":
+        b = om.nanojev_judge(path=arg, cache_dir=cache_dir)
+    elif kind == "verdict":
+        b = om.VerdictJudge(cache_dir=cache_dir)
+    elif kind == "hf":
         if not arg:
             raise ValueError("hf needs a repo id: --backend hf:Qwen/Qwen3-0.6B")
-        return om.HFCausalChoiceJudge(arg, cache_dir=cache_dir)
-    raise ValueError(f"unknown backend {spec!r}")
+        b = om.HFCausalChoiceJudge(arg, cache_dir=cache_dir)
+    else:
+        raise ValueError(f"unknown backend {spec!r}")
+    b.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
+    b.max_requests = int(max_requests) if max_requests is not None else None
+    return b

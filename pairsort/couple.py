@@ -1,6 +1,6 @@
 """Coupling pairwise posteriors into global posteriors.
 
-Two couplers:
+Couplers:
 
 * :func:`pkpd` — Price, Knerr, Personnaz & Dreyfus (NeurIPS 1994), Eq. 7::
 
@@ -11,21 +11,28 @@ Two couplers:
   calibrated judge.
 
 * :func:`bradley_terry` — ``P(i beats j) = s_i / (s_i + s_j)`` fit by
-  minorize-maximize (Hunter 2004). Handles missing pairs, repeated and hard
-  votes, and intransitive cycles gracefully. The default for large K or
-  sparse schedules.
+  safeguarded damped Newton–Raphson (with MM fallback for very large K),
+  returning the full Laplace covariance matrix ``cov`` and standard errors
+  ``stderr``. Handles missing pairs, repeated and hard votes, and intransitive
+  cycles gracefully. The default for large K, sparse schedules, or hard votes.
 
-Both return a :class:`Coupled` whose ``posterior`` sums to one and whose
-``implied(i, j)`` gives the coupled pairwise probability — useful for ROC
-analysis and for re-coupling in the meta stages.
+* :func:`wlw` — Wu, Lin & Weng (JMLR 2004, Eq. 14) linear-system pairwise
+  coupling. Exact on consistent matrices, handles sparse graphs, and never
+  produces negative posteriors on inconsistent cycles.
+
+All couplers return a :class:`Coupled` whose ``posterior`` sums to one and
+whose ``implied(i, j)`` gives the coupled pairwise probability.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from statistics import NormalDist
 
 import numpy as np
 
+from .calibrate import sigmoid
 from .pairwise import EPS, PairwiseMatrix, clip
 
 
@@ -36,14 +43,23 @@ class Coupled:
     posterior: np.ndarray  # P_i, sums to 1
     method: str
     log_strength: np.ndarray = field(default=None)  # centred log P_i (BT log-scale)
-    stderr: np.ndarray | None = None  # approx. std. error of log_strength (BT only)
+    stderr: np.ndarray | None = None  # std. error of centred log_strength
     iterations: int = 0
+    cov: np.ndarray | None = field(default=None, repr=False)  # Laplace covariance of centred log_strength
 
     def __post_init__(self):
         self.posterior = np.asarray(self.posterior, dtype=float)
         if self.log_strength is None:
             ls = np.log(np.maximum(self.posterior, 1e-300))
             self.log_strength = ls - ls.mean()
+        else:
+            self.log_strength = np.asarray(self.log_strength, dtype=float)
+        if self.cov is not None:
+            self.cov = np.asarray(self.cov, dtype=float)
+            if self.stderr is None:
+                self.stderr = np.sqrt(np.maximum(np.diag(self.cov), 0.0))
+        elif self.stderr is not None:
+            self.stderr = np.asarray(self.stderr, dtype=float)
 
     @property
     def order(self) -> np.ndarray:
@@ -57,13 +73,43 @@ class Coupled:
         r[self.order] = np.arange(len(self.posterior))
         return r
 
-    def implied(self, i=None, j=None) -> np.ndarray:
+    def implied(self, i=None, j=None):
         """Coupled pairwise probabilities ``P_i / (P_i + P_j)``."""
         ls = self.log_strength
-        M = 1.0 / (1.0 + np.exp(-(ls[:, None] - ls[None, :])))
-        if i is None:
-            return M
-        return M[i, j]
+        if i is not None and j is not None:
+            return sigmoid(ls[i] - ls[j])
+        if i is not None:
+            return sigmoid(ls[i] - ls)
+        return sigmoid(ls[:, None] - ls[None, :])
+
+    def pair_stderr(self, i: int, j: int) -> float:
+        """Laplace standard error of the log-strength difference ``ls[i] - ls[j]``."""
+        if self.cov is not None:
+            var = float(self.cov[i, i] + self.cov[j, j] - 2.0 * self.cov[i, j])
+            return math.sqrt(max(var, 0.0))
+        if self.stderr is not None:
+            return float(math.hypot(float(self.stderr[i]), float(self.stderr[j])))
+        return float("nan")
+
+    def ci(self, level: float = 0.95) -> tuple[np.ndarray, np.ndarray] | None:
+        """Symmetric Wald/Laplace confidence intervals on ``log_strength``."""
+        if self.stderr is None:
+            return None
+        if not (0.0 < level < 1.0):
+            raise ValueError(f"level must be in (0, 1), got {level!r}")
+        z = NormalDist().inv_cdf(0.5 + level / 2.0)
+        return (self.log_strength - z * self.stderr, self.log_strength + z * self.stderr)
+
+
+def _as_matrix(m) -> PairwiseMatrix:
+    if isinstance(m, PairwiseMatrix):
+        return m
+    P = np.asarray(m, dtype=float)
+    if P.ndim != 2 or P.shape[0] != P.shape[1]:
+        raise ValueError(f"expected square 2D probability matrix, got shape {P.shape}")
+    mask = np.isfinite(P)
+    np.fill_diagonal(mask, False)
+    return PairwiseMatrix.from_probabilities(np.nan_to_num(P, nan=0.5), mask=mask)
 
 
 def pkpd(P, eps: float = EPS) -> Coupled:
@@ -74,15 +120,23 @@ def pkpd(P, eps: float = EPS) -> Coupled:
     to zero before renormalizing, as the paper prescribes.
     """
     if isinstance(P, PairwiseMatrix):
+        if P.k == 0:
+            raise ValueError("cannot couple an empty matrix")
+        if P.k == 1:
+            return Coupled(np.ones(1), "pkpd")
         if not P.complete:
             raise ValueError("PKPD Eq.7 needs every pair; use bradley_terry for sparse schedules")
         P = P.P
     P = np.array(P, dtype=float)
+    if P.ndim != 2 or P.shape[0] != P.shape[1]:
+        raise ValueError(f"expected square 2D probability matrix, got shape {P.shape}")
     K = P.shape[0]
+    if K == 0:
+        raise ValueError("cannot couple an empty matrix")
     if K == 1:
         return Coupled(np.ones(1), "pkpd")
     off = ~np.eye(K, dtype=bool)
-    if np.isnan(P[off]).any():
+    if not np.isfinite(P[off]).all():
         raise ValueError("PKPD Eq.7 needs every pair; use bradley_terry for sparse schedules")
     P = clip(P, eps)
     inv = np.where(off, 1.0 / P, 0.0)
@@ -95,13 +149,48 @@ def pkpd(P, eps: float = EPS) -> Coupled:
     return Coupled(post, "pkpd")
 
 
+def _center_cov(cov_raw: np.ndarray) -> np.ndarray:
+    """Project covariance matrix onto the zero-sum subspace ``1^T theta = 0`` in O(K^2)."""
+    row_mean = cov_raw.mean(axis=1, keepdims=True)
+    col_mean = cov_raw.mean(axis=0, keepdims=True)
+    tot_mean = cov_raw.mean()
+    cov = cov_raw - row_mean - col_mean + tot_mean
+    return 0.5 * (cov + cov.T)
+
+
+def _bt_loglik(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: float) -> float:
+    """Exact regularized Bradley–Terry log-likelihood in log-strength coordinates."""
+    # sum_i W_i theta_i - 0.5 * sum_{i,j} N_ij log(exp(theta_i) + exp(theta_j))
+    # + prior * sum_i (theta_i - 2 * log(exp(theta_i) + 1))
+    ll = float(np.dot(W_sum, theta)) - 0.5 * float(np.sum(N * np.logaddexp(theta[:, None], theta[None, :])))
+    if prior > 0.0:
+        ll += prior * float(np.sum(theta - 2.0 * np.logaddexp(theta, 0.0)))
+    return ll
+
+
+def _bt_grad_hess(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: float):
+    """Gradient and negative Hessian of the regularized BT log-likelihood."""
+    P = sigmoid(theta[:, None] - theta[None, :])
+    np.fill_diagonal(P, 0.0)
+    g = W_sum - (N * P).sum(axis=1)
+    W_edge = N * P * (1.0 - P)
+    H = -W_edge
+    diag = W_edge.sum(axis=1)
+    if prior > 0.0:
+        p0 = sigmoid(theta)
+        g = g + prior * (1.0 - 2.0 * p0)
+        diag = diag + 2.0 * prior * p0 * (1.0 - p0)
+    np.fill_diagonal(H, diag)
+    return g, H
+
+
 def bradley_terry(
     m,
     prior: float = 0.5,
     max_iter: int = 2000,
     tol: float = 1e-9,
 ) -> Coupled:
-    """Fit Bradley–Terry strengths by MM iterations.
+    """Fit Bradley–Terry strengths by safeguarded damped Newton–Raphson.
 
     ``m`` is a :class:`PairwiseMatrix` (soft win counts) or a K x K probability
     matrix (NaN = unobserved, each observed pair counts once).
@@ -110,40 +199,178 @@ def bradley_terry(
     reference item of strength 1 — a light regularizer that keeps undefeated or
     winless items finite and makes disconnected comparison graphs identifiable.
     """
-    if not isinstance(m, PairwiseMatrix):
-        P = np.asarray(m, dtype=float)
-        mask = ~np.isnan(P)
-        np.fill_diagonal(mask, False)
-        m = PairwiseMatrix.from_probabilities(np.nan_to_num(P, nan=0.5), mask=mask)
-    W, N = m.wins, m.n
+    if prior < 0.0 or not math.isfinite(prior):
+        raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
+    m = _as_matrix(m)
     K = m.k
-    s = np.ones(K)
-    wins = W.sum(axis=1) + prior
+    if K == 0:
+        raise ValueError("cannot couple an empty matrix")
+    if K == 1:
+        return Coupled(
+            np.ones(1),
+            "bt",
+            log_strength=np.zeros(1),
+            stderr=np.zeros(1),
+            iterations=0,
+            cov=np.zeros((1, 1)),
+        )
+
+    W, N = m.wins, m.n
+    W_sum = W.sum(axis=1)
+    theta = np.zeros(K, dtype=float)
     it = 0
-    for it in range(1, max_iter + 1):
-        denom = (N / (s[:, None] + s[None, :])).sum(axis=1) + 2.0 * prior / (s + 1.0)
-        s_new = wins / np.maximum(denom, 1e-300)
-        s_new /= np.exp(np.mean(np.log(s_new)))  # fix the scale (geometric mean 1)
-        if np.max(np.abs(np.log(s_new) - np.log(s))) < tol:
+
+    if K <= 512:
+        # Safeguarded damped Newton–Raphson: quadratic convergence (~5-12 iters).
+        eye = np.eye(K, dtype=float)
+        ones_mat = np.full((K, K), 1.0 / K, dtype=float)
+        ll_cur = _bt_loglik(theta, W_sum, N, prior)
+        n_iters = min(max_iter, 200)
+        for it in range(1, n_iters + 1):
+            g, H = _bt_grad_hess(theta, W_sum, N, prior)
+            if prior == 0.0:
+                g = g - g.mean()
+            if float(np.max(np.abs(g))) < tol:
+                break
+            H_sys = H if prior > 0.0 else (H + max(float(np.mean(np.diag(H))), 1e-6) * ones_mat)
+            step = None
+            ridge = 0.0
+            for _ in range(8):
+                try:
+                    step = np.linalg.solve(H_sys + ridge * eye, g)
+                    if np.all(np.isfinite(step)) and float(np.dot(g, step)) > 0.0:
+                        break
+                except np.linalg.LinAlgError:
+                    pass
+                ridge = 1e-8 if ridge == 0.0 else ridge * 100.0
+                step = None
+            if step is None:
+                break
+            if prior == 0.0:
+                step = step - step.mean()
+            # Cap extreme step sizes (e.g. separable data with prior == 0)
+            max_step = float(np.max(np.abs(step)))
+            if max_step > 10.0:
+                step = step * (10.0 / max_step)
+            # Armijo backtracking line search on the exact concave log-likelihood.
+            g_dot_s = float(np.dot(g, step))
+            alpha = 1.0
+            accepted = False
+            while alpha > 1e-10:
+                cand = theta + alpha * step
+                if prior == 0.0:
+                    cand = np.clip(cand - cand.mean(), -35.0, 35.0)
+                ll_new = _bt_loglik(cand, W_sum, N, prior)
+                if ll_new >= ll_cur + 1e-4 * alpha * g_dot_s - 1e-14:
+                    theta = cand
+                    ll_cur = ll_new
+                    accepted = True
+                    break
+                alpha *= 0.5
+            if not accepted or float(np.max(np.abs(alpha * step))) < tol:
+                break
+
+        # Exact Laplace covariance at the MAP optimum.
+        _, H = _bt_grad_hess(theta, W_sum, N, prior)
+        if prior > 0.0:
+            try:
+                cov_raw = np.linalg.inv(H)
+            except np.linalg.LinAlgError:
+                cov_raw = np.linalg.pinv(H, rcond=1e-10)
+            cov = _center_cov(cov_raw)
+        else:
+            cov = np.linalg.pinv(H, rcond=1e-10)
+            cov = 0.5 * (cov + cov.T)
+        stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+    else:
+        # Large-K fallback: exact MM iterations (O(K^2) per iteration, O(K) memory).
+        s = np.ones(K, dtype=float)
+        wins = W_sum + prior
+        for it in range(1, max_iter + 1):
+            denom = (N / (s[:, None] + s[None, :])).sum(axis=1)
+            if prior > 0.0:
+                denom = denom + 2.0 * prior / (s + 1.0)
+            s_new = wins / np.maximum(denom, 1e-300)
+            if prior == 0.0:
+                s_new /= np.exp(np.mean(np.log(np.maximum(s_new, 1e-300))))
+            if float(np.max(np.abs(np.log(np.maximum(s_new, 1e-300)) - np.log(np.maximum(s, 1e-300))))) < tol:
+                s = s_new
+                break
             s = s_new
-            break
-        s = s_new
-    ls = np.log(s)
-    ls -= ls.mean()
-    # Fisher information of log-strengths -> approximate standard errors.
-    p = 1.0 / (1.0 + np.exp(-(ls[:, None] - ls[None, :])))
-    info = (N * p * (1 - p)).sum(axis=1) + 2.0 * prior * s / (s + 1.0) ** 2
-    stderr = 1.0 / np.sqrt(np.maximum(info, 1e-12))
+        theta = np.log(np.maximum(s, 1e-300))
+        P = sigmoid(theta[:, None] - theta[None, :])
+        np.fill_diagonal(P, 0.0)
+        info = (N * P * (1.0 - P)).sum(axis=1)
+        if prior > 0.0:
+            p0 = sigmoid(theta)
+            info = info + 2.0 * prior * p0 * (1.0 - p0)
+        stderr = 1.0 / np.sqrt(np.maximum(info, 1e-12))
+        cov = None
+
+    ls = theta - theta.mean()
     post = np.exp(ls - ls.max())
     post /= post.sum()
-    return Coupled(post, "bt", log_strength=ls, stderr=stderr, iterations=it)
+    return Coupled(post, "bt", log_strength=ls, stderr=stderr, iterations=it, cov=cov)
 
 
-def win_rate(m: PairwiseMatrix) -> Coupled:
+def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
+    """Wu, Lin & Weng (JMLR 2004, Eq. 14) linear-system pairwise coupler.
+
+    Solves ``min_p sum_{i,j} n_ij (r_ji p_i - r_ij p_j)^2`` subject to
+    ``sum_i p_i = 1``. Exact on consistent matrices (complete or sparse) and
+    strictly positive even on strongly inconsistent cycles.
+    """
+    m = _as_matrix(m)
+    K = m.k
+    if K == 0:
+        raise ValueError("cannot couple an empty matrix")
+    if K == 1:
+        return Coupled(np.ones(1), "wlw", log_strength=np.zeros(1))
+
+    P = m.P
+    N = m.n.copy()
+    obs = m.observed
+    # Replace unobserved entries with 0.5; only add tiny prior edges if graph is disconnected.
+    R = np.where(obs, clip(np.nan_to_num(P, nan=0.5), eps), 0.5)
+    if m.connected_components() > 1 and prior > 0.0:
+        off = ~np.eye(K, dtype=bool)
+        N = N + prior * off
+
+    RT = R.T
+    Q = -N * R * RT
+    np.fill_diagonal(Q, (N * (RT ** 2)).sum(axis=1))
+
+    # KKT linear system: [[Q, 1], [1^T, 0]] [p, b]^T = [0, 1]^T
+    A = np.zeros((K + 1, K + 1), dtype=float)
+    A[:K, :K] = Q
+    A[:K, K] = 1.0
+    A[K, :K] = 1.0
+    rhs = np.zeros(K + 1, dtype=float)
+    rhs[K] = 1.0
+    try:
+        sol = np.linalg.solve(A, rhs)
+        post = sol[:K]
+    except np.linalg.LinAlgError:
+        A[:K, :K] += 1e-9 * np.eye(K)
+        post = np.linalg.lstsq(A, rhs, rcond=None)[0][:K]
+
+    post = np.where(np.isfinite(post) & (post > 0.0), post, 0.0)
+    total = float(post.sum())
+    post = post / total if total > 0.0 else np.full(K, 1.0 / K)
+    return Coupled(post, "wlw")
+
+
+def win_rate(m) -> Coupled:
     """Naive baseline: rank by mean soft win rate. Kept for comparisons only —
     raw win counts are not robust to intransitivity or uneven schedules."""
-    with np.errstate(invalid="ignore"):
-        r = m.wins.sum(axis=1) / np.maximum(m.n.sum(axis=1), 1e-12)
+    m = _as_matrix(m)
+    if m.k == 0:
+        raise ValueError("cannot couple an empty matrix")
+    if m.k == 1:
+        return Coupled(np.ones(1), "winrate", log_strength=np.zeros(1))
+    totals = m.n.sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.where(totals > 0, m.wins.sum(axis=1) / np.where(totals > 0, totals, 1.0), 0.5)
     r = np.clip(r, 1e-6, None)
     return Coupled(r / r.sum(), "winrate")
 
@@ -152,14 +379,11 @@ def couple(m, method: str = "auto", eps: float = EPS, max_pkpd_k: int = 12, **kw
     """Couple with the requested method.
 
     ``auto`` uses PKPD Eq.7 when the matrix is complete and K <= ``max_pkpd_k``
-    (the paper's regime) and the judge's answers are not mostly near-certain; Bradley–Terry otherwise
-    (sparse schedules, large K, or hard votes, where Eq.7 saturates).
+    (the paper's regime) and the judge's answers are not mostly near-certain;
+    Bradley–Terry otherwise (sparse schedules, large K, or hard votes, where
+    Eq.7 saturates).
     """
-    if not isinstance(m, PairwiseMatrix):
-        P = np.asarray(m, dtype=float)
-        mask = ~np.isnan(P)
-        np.fill_diagonal(mask, False)
-        m = PairwiseMatrix.from_probabilities(np.nan_to_num(P, nan=0.5), mask=mask)
+    m = _as_matrix(m)
     if method == "auto":
         P = m.P[m.observed]
         hard = P.size and float(np.mean((P < 0.02) | (P > 0.98))) > 0.5  # mostly near-certain votes: Eq. 7 saturates
@@ -168,6 +392,8 @@ def couple(m, method: str = "auto", eps: float = EPS, max_pkpd_k: int = 12, **kw
         return pkpd(m, eps=eps)
     if method == "bt":
         return bradley_terry(m, **kw)
+    if method == "wlw":
+        return wlw(m, eps=eps, **kw)
     if method == "winrate":
         return win_rate(m)
     raise ValueError(f"unknown coupling method {method!r}")

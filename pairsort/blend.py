@@ -21,8 +21,9 @@ prescribes:
 
 * **Option C — pairwise meta.** For *close* adjacent pairs in the fused
   ranking, ask "A vs B overall, given the dimension assessments", both orders,
-  and swap the pair when the debiased meta judgment disagrees with the fused
-  order. Only a handful of extra calls, spent exactly where the ranking is unsure.
+  and perform a Bayesian MAP update of the fused log-strengths weighted by
+  ``meta_weight``. Only a handful of extra calls, spent exactly where the
+  ranking is unsure.
 """
 
 from __future__ import annotations
@@ -34,8 +35,10 @@ from statistics import NormalDist
 import numpy as np
 
 from .backends.base import Choice
+from .calibrate import sigmoid
 from .couple import Coupled
-from .pairwise import symmetrize
+from .metrics import _rankdata
+from .pairwise import clip, symmetrize
 
 # ----------------------------------------------------------------------------
 # normalization
@@ -43,17 +46,21 @@ from .pairwise import symmetrize
 
 def zscore(x) -> np.ndarray:
     x = np.asarray(x, dtype=float)
-    sd = x.std()
+    if x.size == 0:
+        return x.copy()
+    sd = float(x.std())
     return (x - x.mean()) / sd if sd > 1e-12 else np.zeros_like(x)
 
 
 def rank_gauss(x) -> np.ndarray:
-    """Map ranks to standard-normal quantiles (robust to outliers/scale)."""
+    """Map average midranks to standard-normal quantiles (tie-preserving, robust to outliers/scale)."""
     x = np.asarray(x, dtype=float)
     k = len(x)
-    order = np.argsort(np.argsort(x, kind="stable"), kind="stable")
+    if k == 0:
+        return np.empty(0, dtype=float)
+    ranks = _rankdata(x)  # 1-based midranks, ties share exact average rank
     nd = NormalDist()
-    return np.array([nd.inv_cdf((r + 0.5) / k) for r in order])
+    return np.array([nd.inv_cdf((float(r) - 0.5) / k) for r in ranks], dtype=float)
 
 
 NORMALIZERS = {"z": zscore, "rankgauss": rank_gauss, "none": lambda x: np.asarray(x, dtype=float)}
@@ -61,6 +68,8 @@ NORMALIZERS = {"z": zscore, "rankgauss": rank_gauss, "none": lambda x: np.asarra
 
 def dimension_features(coupled: dict[str, Coupled], dims: list[str], norm: str = "z") -> np.ndarray:
     """K x D matrix of normalized per-dimension log-strengths (= logit/log P_i^(d))."""
+    if norm not in NORMALIZERS:
+        raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(NORMALIZERS)}")
     f = NORMALIZERS[norm]
     return np.column_stack([f(coupled[d].log_strength) for d in dims])
 
@@ -70,22 +79,52 @@ def dimension_features(coupled: dict[str, Coupled], dims: list[str], norm: str =
 
 
 def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 100):
-    """L2-regularized logistic regression by Newton / IRLS."""
+    """L2-regularized logistic regression by Armijo-damped Newton / IRLS."""
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
+    if X.ndim != 2:
+        raise ValueError(f"expected 2D design matrix, got shape {X.shape}")
+    n_feat = X.shape[1]
+    if len(X) == 0 or n_feat == 0:
+        return np.zeros(n_feat, dtype=float), 0.0
     if fit_intercept:
-        X = np.column_stack([X, np.ones(len(X))])
-    w = np.zeros(X.shape[1])
-    reg = np.full(X.shape[1], l2)
+        X = np.column_stack([X, np.ones(len(X), dtype=float)])
+    w = np.zeros(X.shape[1], dtype=float)
+    reg = np.full(X.shape[1], float(l2), dtype=float)
     if fit_intercept:
         reg[-1] = 0.0
+    eye = np.eye(len(w), dtype=float)
+
+    def loss(wv: np.ndarray) -> float:
+        z = X @ wv
+        return float(np.sum(np.logaddexp(0.0, z) - y * z) + 0.5 * np.sum(reg * wv * wv))
+
+    cur_loss = loss(w)
     for _ in range(iters):
-        p = 1 / (1 + np.exp(-(X @ w)))
+        p = sigmoid(X @ w)
         g = X.T @ (p - y) + reg * w
-        H = (X * (p * (1 - p))[:, None]).T @ X + np.diag(reg) + 1e-9 * np.eye(len(w))
-        step = np.linalg.solve(H, g)
-        w -= step
-        if np.max(np.abs(step)) < 1e-10:
+        if float(np.max(np.abs(g))) < 1e-10:
+            break
+        H = (X * (p * (1.0 - p))[:, None]).T @ X + np.diag(reg) + 1e-9 * eye
+        try:
+            step = np.linalg.solve(H, g)
+        except np.linalg.LinAlgError:
+            step = np.linalg.lstsq(H, g, rcond=None)[0]
+        g_dot_s = float(np.dot(g, step))
+        if g_dot_s <= 0.0:
+            break
+        alpha = 1.0
+        while alpha > 1e-8:
+            cand = w - alpha * step
+            cand_loss = loss(cand)
+            if cand_loss <= cur_loss - 1e-4 * alpha * g_dot_s + 1e-14:
+                w = cand
+                cur_loss = cand_loss
+                break
+            alpha *= 0.5
+        else:
+            break
+        if float(np.max(np.abs(alpha * step))) < 1e-10:
             break
     if fit_intercept:
         return w[:-1], float(w[-1])
@@ -105,15 +144,33 @@ class LinearBlend:
 
     def resolve_weights(self, coupled: dict[str, Coupled], dims: list[str]) -> np.ndarray:
         if self.weights:
-            return np.array([float(self.weights.get(d, 0.0)) for d in dims])
-        # Equal weights, scaled so that if every dimension agreed exactly the
-        # fused log-strength would equal the per-dimension log-strength.
-        sd = np.mean([np.std(coupled[d].log_strength) for d in dims]) if dims else 1.0
-        sd = sd if sd > 1e-9 else 1.0
+            return np.array([float(self.weights.get(d, 0.0)) for d in dims], dtype=float)
+        if not dims:
+            return np.zeros(0, dtype=float)
+        # Scale normalized features back to the coupled (Bradley–Terry) log-strength scale,
+        # so when every dimension agrees exactly, the fused log-strength equals the per-dimension
+        # log-strength. For norm="none", features are already on the log-strength scale.
+        if self.norm == "none":
+            scale = 1.0
+        else:
+            sd = float(np.mean([np.std(coupled[d].log_strength) for d in dims]))
+            scale = sd if sd > 1e-9 else 1.0
         if self.relative:
-            r = np.array([max(float(self.relative.get(d, 1.0)), 0.0) for d in dims])
-            return sd * r / (r.sum() or 1.0)
-        return np.full(len(dims), sd / max(len(dims), 1))
+            r = np.array([float(self.relative.get(d, 1.0)) for d in dims], dtype=float)
+            tot = float(np.sum(np.abs(r)))
+            return scale * r / tot if tot > 0.0 else np.zeros(len(dims), dtype=float)
+        return np.full(len(dims), scale / len(dims), dtype=float)
+
+    def _effective_multipliers(self, coupled: dict[str, Coupled], dims: list[str], w: np.ndarray) -> np.ndarray:
+        """Linear sensitivity d(lin)/d(log_strength_d) for propagating covariance."""
+        mult = np.zeros(len(dims), dtype=float)
+        for idx, d in enumerate(dims):
+            if self.norm == "none":
+                mult[idx] = w[idx]
+            else:
+                sd = float(np.std(coupled[d].log_strength))
+                mult[idx] = w[idx] / sd if sd > 1e-12 else 0.0
+        return mult
 
     def fuse(self, coupled: dict[str, Coupled], dims: list[str]) -> tuple[Coupled, np.ndarray, np.ndarray]:
         Z = dimension_features(coupled, dims, self.norm)
@@ -122,7 +179,20 @@ class LinearBlend:
         ls = lin - lin.mean()
         post = np.exp(ls - ls.max())
         post /= post.sum()
-        return Coupled(post, "linear", log_strength=ls), Z, w
+
+        # Propagate Laplace covariance / standard errors across dimensions cleanly.
+        mult = self._effective_multipliers(coupled, dims, w)
+        cov = None
+        stderr = None
+        if dims and all(coupled[d].cov is not None for d in dims):
+            cov = sum((float(c) ** 2) * coupled[d].cov for c, d in zip(mult, dims))
+            cov = 0.5 * (cov + cov.T)
+            stderr = np.sqrt(np.maximum(np.diag(cov), 0.0))
+        elif dims and all(coupled[d].stderr is not None for d in dims):
+            var = sum((float(c) ** 2) * (coupled[d].stderr ** 2) for c, d in zip(mult, dims))
+            stderr = np.sqrt(np.maximum(var, 0.0))
+
+        return Coupled(post, "linear", log_strength=ls, stderr=stderr, cov=cov), Z, w
 
     # -- fitting -------------------------------------------------------------
     def fit_pairwise(self, coupled: dict[str, Coupled], dims: list[str], truth, l2: float = 1e-2) -> "LinearBlend":
@@ -132,14 +202,21 @@ class LinearBlend:
         X, y = [], []
         K = len(truth)
         for i in range(K):
+            if not np.isfinite(truth[i]):
+                continue
             for j in range(i + 1, K):
-                if truth[i] == truth[j]:
+                if not np.isfinite(truth[j]) or truth[i] == truth[j]:
                     continue
                 X.append(Z[i] - Z[j])
                 y.append(float(truth[i] > truth[j]))
                 X.append(Z[j] - Z[i])
                 y.append(float(truth[j] > truth[i]))
-        w, _ = _logreg(np.array(X), np.array(y), l2=l2)
+        if not X:
+            self.weights = {d: 0.0 for d in dims}
+            self.bias = 0.0
+            self.fitted = True
+            return self
+        w, _ = _logreg(np.array(X, dtype=float), np.array(y, dtype=float), l2=l2)
         self.weights = {d: float(v) for d, v in zip(dims, w)}
         self.bias = 0.0
         self.fitted = True
@@ -148,7 +225,14 @@ class LinearBlend:
     def fit_pointwise(self, coupled: dict[str, Coupled], dims: list[str], labels, l2: float = 1e-2) -> "LinearBlend":
         """Fit w, b on binary item labels (e.g. accepted / rejected)."""
         Z = dimension_features(coupled, dims, self.norm)
-        w, b = _logreg(Z, np.asarray(labels, dtype=float), l2=l2, fit_intercept=True)
+        labels = np.asarray(labels, dtype=float)
+        valid = np.isfinite(labels)
+        if not np.any(valid):
+            self.weights = {d: 0.0 for d in dims}
+            self.bias = 0.0
+            self.fitted = True
+            return self
+        w, b = _logreg(Z[valid], labels[valid], l2=l2, fit_intercept=True)
         self.weights = {d: float(v) for d, v in zip(dims, w)}
         self.bias = b
         self.fitted = True
@@ -188,6 +272,29 @@ class MetaResult:
     changed: bool = False
 
 
+def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta_temperature: float):
+    p = np.array([(ans["meta_fwd"][items[i].id] + ans["meta_rev"][items[i].id]) / 2.0 for i in order], dtype=float)
+    p = p / p.sum()
+    prior = fused.posterior[order] / fused.posterior[order].sum()
+    pm = np.exp(np.log(np.maximum(p, 1e-12)) / meta_temperature)
+    pm = pm / pm.sum()
+    score = (1.0 - alpha) * np.log(np.maximum(prior, 1e-12)) + alpha * np.log(np.maximum(pm, 1e-12))
+    new_order = [order[n] for n in np.argsort(-score, kind="stable")]
+    values = np.sort(fused.posterior[order])[::-1]
+    post = fused.posterior.copy()
+    post[new_order] = values
+    ls = np.log(np.maximum(post, 1e-300))
+    new = Coupled(post, "linear+meta", log_strength=ls - ls.mean(), stderr=fused.stderr, cov=fused.cov)
+    res = MetaResult(
+        "meta",
+        candidates=[int(i) for i in order],
+        probs=[float(x) for x in p],
+        raw=[ans["meta_fwd"], ans["meta_rev"]],
+        changed=bool(new.order[0] != fused.order[0]),
+    )
+    return new, res
+
+
 def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                meta_temperature: float = 2.0):
     """Option B. Returns (new fused Coupled, MetaResult)."""
@@ -202,30 +309,24 @@ def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: 
     fwd = {items[i].id: f"[{items[i].id}] {items[i].text}" for i in order}
     rev = dict(reversed(list(fwd.items())))
     ans = backend.system_one(state, {"meta_fwd": Choice(META_QUESTION, fwd), "meta_rev": Choice(META_QUESTION, rev)})
-    p = np.array([(ans["meta_fwd"][items[i].id] + ans["meta_rev"][items[i].id]) / 2 for i in order])
-    p = p / p.sum()
-    # Soften the meta distribution (LLM-style judges are overconfident), blend it
-    # with the fused prior in log space, and use the result ONLY to re-order the
-    # top-m: the block keeps its posterior values, so the meta-judge can promote
-    # the best item without dragging runners-up below the rest of the list.
-    prior = fused.posterior[order] / fused.posterior[order].sum()
-    pm = np.exp(np.log(np.maximum(p, 1e-12)) / meta_temperature)
-    pm = pm / pm.sum()
-    score = (1 - alpha) * np.log(np.maximum(prior, 1e-12)) + alpha * np.log(np.maximum(pm, 1e-12))
-    new_order = [order[n] for n in np.argsort(-score, kind="stable")]
-    values = np.sort(fused.posterior[order])[::-1]
-    post = fused.posterior.copy()
-    post[new_order] = values
-    ls = np.log(np.maximum(post, 1e-300))
-    new = Coupled(post, "linear+meta", log_strength=ls - ls.mean())
-    res = MetaResult(
-        "meta",
-        candidates=[int(i) for i in order],
-        probs=[float(x) for x in p],
-        raw=[ans["meta_fwd"], ans["meta_rev"]],
-        changed=bool(new.order[0] != fused.order[0]),
-    )
-    return new, res
+    return _meta_judge_post(order, items, fused, ans, alpha, meta_temperature)
+
+
+async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
+                      meta_temperature: float = 2.0):
+    """Async counterpart to :func:`meta_judge`."""
+    order = list(fused.order[: min(top_m, len(items))])
+    if len(order) < 2:
+        return fused, MetaResult("meta")
+    state = {
+        "objective": objective,
+        "dimensions": dims,
+        "assessments": _assessments(items, order, coupled, dims),
+    }
+    fwd = {items[i].id: f"[{items[i].id}] {items[i].text}" for i in order}
+    rev = dict(reversed(list(fwd.items())))
+    ans = await backend.asystem_one(state, {"meta_fwd": Choice(META_QUESTION, fwd), "meta_rev": Choice(META_QUESTION, rev)})
+    return _meta_judge_post(order, items, fused, ans, alpha, meta_temperature)
 
 
 # ----------------------------------------------------------------------------
@@ -238,9 +339,122 @@ def close_pairs(fused: Coupled, top_n: int, margin: float) -> list[tuple[int, in
     order = list(fused.order[:top_n])
     out = []
     for a, b in zip(order, order[1:]):
-        if abs(fused.implied(a, b) - 0.5) < margin:
+        if abs(float(fused.implied(a, b)) - 0.5) < margin:
             out.append((int(a), int(b)))
     return out
+
+
+def _laplace_pairwise_update(theta0: np.ndarray, obs: list[tuple[int, int, float]], weight: float) -> np.ndarray:
+    """Strictly concave MAP update of log-strengths with Gaussian prior at ``theta0``.
+
+    Maximizes:
+        -0.5 * ||theta - theta0||^2 + weight * sum_{(a,b,p)} [p*(theta_a - theta_b) - log(1 + exp(theta_a - theta_b))]
+
+    Only items appearing in ``obs`` are perturbed; overlapping pairs are resolved
+    jointly and transitively without corrupting non-adjacent ranks.
+    """
+    if not obs or weight <= 0.0:
+        return theta0.copy()
+    involved = sorted({idx for a, b, _ in obs for idx in (a, b)})
+    pos = {idx: n for n, idx in enumerate(involved)}
+    m = len(involved)
+    t0 = theta0[involved].copy()
+    t = t0.copy()
+    eye = np.eye(m, dtype=float)
+    local_obs = [(pos[a], pos[b], float(clip(p, 1e-4))) for a, b, p in obs]
+
+    def objective(tv: np.ndarray) -> float:
+        val = -0.5 * float(np.sum((tv - t0) ** 2))
+        for ia, ib, p in local_obs:
+            d = float(tv[ia] - tv[ib])
+            val += weight * (p * d - float(np.logaddexp(0.0, d)))
+        return val
+
+    cur_obj = objective(t)
+    for _ in range(30):
+        g = -(t - t0)
+        H = eye.copy()
+        for ia, ib, p in local_obs:
+            pr = float(sigmoid(t[ia] - t[ib]))
+            diff = weight * (p - pr)
+            g[ia] += diff
+            g[ib] -= diff
+            w_curv = weight * pr * (1.0 - pr)
+            H[ia, ia] += w_curv
+            H[ib, ib] += w_curv
+            H[ia, ib] -= w_curv
+            H[ib, ia] -= w_curv
+        if float(np.max(np.abs(g))) < 1e-10:
+            break
+        step = np.linalg.solve(H, g)
+        g_dot_s = float(np.dot(g, step))
+        alpha = 1.0
+        while alpha > 1e-8:
+            cand = t + alpha * step
+            cand_obj = objective(cand)
+            if cand_obj >= cur_obj + 1e-4 * alpha * g_dot_s - 1e-14:
+                t = cand
+                cur_obj = cand_obj
+                break
+            alpha *= 0.5
+        else:
+            break
+        if float(np.max(np.abs(alpha * step))) < 1e-10:
+            break
+
+    out = theta0.copy()
+    out[involved] = t
+    return out - out.mean()
+
+
+def _pairwise_meta_prep(objective, items, coupled, dims, pairs):
+    reqs = []
+    for a, b in pairs:
+        state = {"objective": objective, "dimensions": dims, "assessments": _assessments(items, [a, b], coupled, dims)}
+        A = f"[{items[a].id}] {items[a].text}"
+        B = f"[{items[b].id}] {items[b].text}"
+        reqs.append((state, {"ab": Choice(PAIR_META_QUESTION, {"A": A, "B": B}), "ba": Choice(PAIR_META_QUESTION, {"A": B, "B": A})}))
+    return reqs
+
+
+def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: float):
+    obs: list[tuple[int, int, float]] = []
+    probs: list[float] = []
+    raw_rows = []
+    for (a, b), ans in zip(pairs, answers):
+        q_ab, q_ba = float(ans["ab"]["A"]), float(ans["ba"]["A"])
+        p = float(symmetrize(q_ab, q_ba))  # P(a beats b) overall, debiased
+        probs.append(p)
+        obs.append((a, b, p))
+        raw_rows.append((a, b, q_ab, q_ba, p))
+
+    new_ls = _laplace_pairwise_update(fused.log_strength, obs, weight=float(meta_weight))
+    post = np.exp(new_ls - new_ls.max())
+    post /= post.sum()
+    new = Coupled(post, fused.method + "+pairmeta", log_strength=new_ls, stderr=fused.stderr, cov=fused.cov)
+
+    old_ranks = fused.ranks
+    new_ranks = new.ranks
+    audit = []
+    for a, b, q_ab, q_ba, p in raw_rows:
+        swapped = bool((old_ranks[a] < old_ranks[b]) != (new_ranks[a] < new_ranks[b]))
+        audit.append({
+            "stage": "pairwise-meta",
+            "a": items[a].id,
+            "b": items[b].id,
+            "q_ab": q_ab,
+            "q_ba": q_ba,
+            "p": p,
+            "fused_implied": float(fused.implied(a, b)),
+            "swapped": swapped,
+        })
+    res = MetaResult(
+        "pairwise-meta",
+        candidates=[[int(a), int(b)] for a, b in pairs],
+        probs=probs,
+        changed=bool(list(new.order) != list(fused.order)),
+    )
+    return new, res, audit
 
 
 def pairwise_meta(
@@ -256,35 +470,27 @@ def pairwise_meta(
     """Option C. Returns (re-coupled Coupled, MetaResult, audit rows)."""
     if not pairs:
         return fused, MetaResult("pairwise-meta"), []
-    qs, states = {}, {}
-    for a, b in pairs:
-        state = {"objective": objective, "dimensions": dims, "assessments": _assessments(items, [a, b], coupled, dims)}
-        A = f"[{items[a].id}] {items[a].text}"
-        B = f"[{items[b].id}] {items[b].text}"
-        states[(a, b)] = state
-        qs[(a, b)] = {"ab": Choice(PAIR_META_QUESTION, {"A": A, "B": B}), "ba": Choice(PAIR_META_QUESTION, {"A": B, "B": A})}
-    answers = backend.system_one_many([(states[p], qs[p]) for p in pairs])
-    implied = fused.implied()
-    order = [int(x) for x in fused.order]
-    audit, probs = [], []
-    for (a, b), ans in zip(pairs, answers):
-        q_ab, q_ba = ans["ab"]["A"], ans["ba"]["A"]
-        p = float(symmetrize(q_ab, q_ba))  # P(a beats b) overall, debiased
-        probs.append(p)
-        swapped = p < 0.5
-        if swapped:  # local re-order: swap the two adjacent positions only
-            ia, ib = order.index(a), order.index(b)
-            order[ia], order[ib] = order[ib], order[ia]
-        audit.append({"stage": "pairwise-meta", "a": items[a].id, "b": items[b].id, "q_ab": q_ab, "q_ba": q_ba, "p": p,
-                      "fused_implied": float(implied[a, b]), "swapped": swapped})
-    # keep the fused posterior values, re-assigned along the new order
-    post = fused.posterior.copy()
-    post[order] = np.sort(fused.posterior)[::-1]
-    ls = np.log(np.maximum(post, 1e-300))
-    new = Coupled(post, fused.method + "+pairmeta", log_strength=ls - ls.mean())
-    res = MetaResult("pairwise-meta", candidates=[[int(a), int(b)] for a, b in pairs], probs=probs,
-                     changed=bool(order != [int(x) for x in fused.order]))
-    return new, res, audit
+    reqs = _pairwise_meta_prep(objective, items, coupled, dims, pairs)
+    answers = backend.system_one_many(reqs)
+    return _pairwise_meta_post(items, fused, pairs, answers, meta_weight)
+
+
+async def apairwise_meta(
+    backend,
+    objective,
+    items,
+    coupled,
+    dims,
+    fused: Coupled,
+    pairs: list[tuple[int, int]],
+    meta_weight: float = 3.0,
+):
+    """Async counterpart to :func:`pairwise_meta`."""
+    if not pairs:
+        return fused, MetaResult("pairwise-meta"), []
+    reqs = _pairwise_meta_prep(objective, items, coupled, dims, pairs)
+    answers = await backend.asystem_one_many(reqs)
+    return _pairwise_meta_post(items, fused, pairs, answers, meta_weight)
 
 
 def gap(post) -> float:
@@ -303,43 +509,71 @@ REFEREE_QUESTION = (
 )
 
 
-def referee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int):
-    """One referee call. Returns (chosen pairs, verdict dict for the audit log).
-
-    The referee sees the current fused ranking, each item's uncertainty, how many
-    pairs were used out of how many possible, the Kendall-tau trajectory between
-    successive rankings, and a shortlist of candidate pairs (pre-ranked by
-    expected information). It answers one Choice over ``pair_1..pair_n`` + ``STOP``.
-    """
+def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: int, history):
     order = list(fused.order)
+    rank_pos = {i: r + 1 for r, i in enumerate(order)}
     se = fused.stderr if fused.stderr is not None else np.full(len(items), float("nan"))
     ranking = [
-        {"rank": r + 1, "id": items[i].id, "posterior": round(float(fused.posterior[i]), 4),
-         "uncertainty": round(float(se[i]), 3), "summary": items[i].text.split("\n")[0][:120]}
+        {
+            "rank": r + 1,
+            "id": items[i].id,
+            "posterior": round(float(fused.posterior[i]), 4),
+            "uncertainty": round(float(se[i]), 3) if math.isfinite(float(se[i])) else None,
+            "summary": items[i].text.split("\n")[0][:120],
+        }
         for r, i in enumerate(order)
     ]
     info = {}
     options = {}
     for n, (i, j) in enumerate(candidates, 1):
         p = float(fused.implied(i, j))
-        score = p * (1 - p) * (se[i] ** 2 + se[j] ** 2) if np.isfinite(se).all() else p * (1 - p)
+        pair_se = fused.pair_stderr(i, j)
+        score = p * (1.0 - p) * (pair_se ** 2) if math.isfinite(pair_se) else p * (1.0 - p)
         info[f"pair_{n}"] = (i, j)
-        options[f"pair_{n}"] = (f"compare [{items[i].id}] (rank {order.index(i) + 1}) vs [{items[j].id}] "
-                                f"(rank {order.index(j) + 1}); current P(first wins)={p:.2f}; info={score:.4f}")
+        options[f"pair_{n}"] = (
+            f"compare [{items[i].id}] (rank {rank_pos[i]}) vs [{items[j].id}] "
+            f"(rank {rank_pos[j]}); current P(first wins)={p:.2f}; info={score:.4f}"
+        )
     options["STOP"] = "STOP: the ranking is stable enough; more comparisons have diminishing returns"
     state = {
         "objective": objective,
         "pairs_used": len(asked),
         "pairs_possible": total,
-        "stability": [{"pairs": h["pairs"], "kendall_tau_vs_previous": None if np.isnan(h["tau_vs_prev"]) else round(h["tau_vs_prev"], 4)}
-                      for h in history[-6:]],
+        "stability": [
+            {
+                "pairs": h["pairs"],
+                "kendall_tau_vs_previous": None if (h["tau_vs_prev"] is None or not math.isfinite(h["tau_vs_prev"])) else round(float(h["tau_vs_prev"]), 4),
+            }
+            for h in history[-6:]
+        ],
         "ranking": ranking,
     }
-    ans = backend.system_one(state, {"referee": Choice(REFEREE_QUESTION, options)})["referee"]
+    return state, options, info
+
+
+def _referee_post(items, ans: dict, info: dict, n_pick: int):
     p_stop = float(ans.get("STOP", 0.0))
     ranked = sorted((k for k in info), key=lambda k: -ans.get(k, 0.0))
     stop = p_stop >= 0.5 or not ranked
     picks = [] if stop else [info[k] for k in ranked[:n_pick]]
-    verdict = {"p_stop": p_stop, "stop": stop, "picked": [[items[i].id, items[j].id] for i, j in picks],
-               "probs": {k: round(float(v), 4) for k, v in ans.items()}}
+    verdict = {
+        "p_stop": p_stop,
+        "stop": stop,
+        "picked": [[items[i].id, items[j].id] for i, j in picks],
+        "probs": {k: round(float(v), 4) for k, v in ans.items()},
+    }
     return picks, verdict
+
+
+def referee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int):
+    """One referee call. Returns (chosen pairs, verdict dict for the audit log)."""
+    state, options, info = _referee_prep(objective, items, fused, candidates, asked, total, history)
+    ans = backend.system_one(state, {"referee": Choice(REFEREE_QUESTION, options)})["referee"]
+    return _referee_post(items, ans, info, n_pick)
+
+
+async def areferee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int):
+    """Async counterpart to :func:`referee`."""
+    state, options, info = _referee_prep(objective, items, fused, candidates, asked, total, history)
+    ans = (await backend.asystem_one(state, {"referee": Choice(REFEREE_QUESTION, options)}))["referee"]
+    return _referee_post(items, ans, info, n_pick)

@@ -41,6 +41,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .calibrate import sigmoid
 from .couple import bradley_terry
 from .metrics import kendall_tau, spearman
 from .pairwise import PairwiseMatrix
@@ -78,7 +79,7 @@ def ballots_from_files(patterns) -> list[dict]:
     out = []
     for pat in patterns:
         for path in sorted(glob.glob(pat)):
-            b = parse_ballot(Path(path).read_text())
+            b = parse_ballot(Path(path).read_text(encoding="utf-8"))
             if b:
                 b.setdefault("ballot_id", Path(path).stem)
                 out.append(b)
@@ -111,11 +112,18 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
             continue
         seen.add(bid)
         for v in b.get("votes", []):
+            if not isinstance(v, dict):
+                continue
             pick = str(v.get("pick", "")).upper()
             if pick not in ("A", "B"):
                 continue
-            a, bb, d = str(v.get("a")), str(v.get("b")), str(v.get("dim"))
-            if a == bb or (valid_ids and (a not in valid_ids or bb not in valid_ids)) or (dims and d not in dims):
+            raw_a, raw_b, raw_d = v.get("a"), v.get("b"), v.get("dim")
+            if raw_a is None or raw_b is None or raw_d is None:
+                continue
+            a, bb, d = str(raw_a), str(raw_b), str(raw_d)
+            if not a or not bb or not d or a == bb:
+                continue
+            if (valid_ids and (a not in valid_ids or bb not in valid_ids)) or (dims and d not in dims):
                 continue
             out.append(Vote(bid, a, bb, d, pick == "A"))
     return out
@@ -151,7 +159,7 @@ def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
     ls = judge["log_strength"].get(dim) or judge["log_strength"].get("overall")
     if ls is None or a not in ls or b not in ls:
         return None
-    return 1.0 / (1.0 + math.exp(-(ls[a] - ls[b])))
+    return float(sigmoid(float(ls[a]) - float(ls[b])))
 
 
 def human_bt(votes: list[Vote], ids: list[str]):
@@ -174,17 +182,19 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
     human = np.array([v.a_wins for v in votes], dtype=bool)
     for name, j in judges.items():
         probs = [judge_prob(j, v.dim, v.a, v.b) for v in votes]
-        mask = np.array([p is not None for p in probs])
-        jp = np.array([p if p is not None else 0.5 for p in probs])
+        mask = np.array([p is not None for p in probs], dtype=bool)
+        jp = np.array([p if p is not None else 0.5 for p in probs], dtype=float)
+        decisive = mask & (np.abs(jp - 0.5) > 1e-12)
         jpick = jp > 0.5
-        n = int(mask.sum())
-        k = int((jpick[mask] == human[mask]).sum())
+        n_scored = int(mask.sum())
+        n = int(decisive.sum())
+        k = int((jpick[decisive] == human[decisive]).sum())
         lo, hi = wilson(k, n)
-        ll = float(-np.mean(np.log(np.clip(np.where(human[mask], jp[mask], 1 - jp[mask]), 1e-6, 1)))) if n else float("nan")
-        row = {"votes": n, "agree": k, "agreement": k / n if n else float("nan"), "ci95": [lo, hi],
-               "kappa": cohen_kappa(human[mask], jpick[mask]), "log_loss": ll, "per_dim": {}}
+        ll = float(-np.mean(np.log(np.clip(np.where(human[mask], jp[mask], 1 - jp[mask]), 1e-6, 1)))) if n_scored else float("nan")
+        row = {"votes": n, "ties": n_scored - n, "agree": k, "agreement": k / n if n else float("nan"), "ci95": [lo, hi],
+               "kappa": cohen_kappa(human[decisive], jpick[decisive]), "log_loss": ll, "per_dim": {}}
         for d in dims:
-            sel = mask & np.array([v.dim == d for v in votes])
+            sel = decisive & np.array([v.dim == d for v in votes], dtype=bool)
             nd = int(sel.sum())
             kd = int((jpick[sel] == human[sel]).sum())
             row["per_dim"][d] = {"votes": nd, "agreement": kd / nd if nd else float("nan"),
@@ -200,7 +210,8 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
             ids = sorted(s for s, c in counts.items() if c >= min_votes_for_rank)
             ls = j["log_strength"].get("overall" if d == "pooled" else d) or j["log_strength"].get("overall")
             ids = [s for s in ids if ls and s in ls]
-            dv = [v for v in dv if v.a in ids and v.b in ids]
+            id_set = set(ids)
+            dv = [v for v in dv if v.a in id_set and v.b in id_set]
             if len(ids) < 3 or not dv:
                 continue
             c, _ = human_bt(dv, ids)
@@ -218,7 +229,11 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
                 continue
             px = [judge_prob(judges[x], v.dim, v.a, v.b) for v in votes]
             py = [judge_prob(judges[y], v.dim, v.a, v.b) for v in votes]
-            pairs = [(p > 0.5, q > 0.5) for p, q in zip(px, py) if p is not None and q is not None]
+            pairs = [
+                (p > 0.5, q > 0.5)
+                for p, q in zip(px, py)
+                if p is not None and q is not None and abs(p - 0.5) > 1e-12 and abs(q - 0.5) > 1e-12
+            ]
             if pairs:
                 a_, b_ = zip(*pairs)
                 out["judge_vs_judge"][f"{x} | {y}"] = {"agreement": float(np.mean(np.array(a_) == np.array(b_))),
@@ -286,7 +301,7 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="docs/data/agreement.json")
     ap.add_argument("--figure", default="docs/figures/agreement.png")
     args = ap.parse_args(argv)
-    site = json.loads(Path(args.judges).read_text())
+    site = json.loads(Path(args.judges).read_text(encoding="utf-8"))
     judges = site["judges"]
     ballots = ballots_from_files(args.ballots)
     if args.github:
@@ -295,7 +310,7 @@ def main(argv=None) -> int:
     votes = votes_from_ballots(ballots, valid_ids=ids, dims={d["name"] for d in site["dimensions"]})
     rep = agreement_report(judges, votes)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(_finite(rep), indent=1) + "\n")
+    Path(args.out).write_text(json.dumps(_finite(rep), indent=1) + "\n", encoding="utf-8")
     if rep["n_votes"]:
         Path(args.figure).parent.mkdir(parents=True, exist_ok=True)
         plot_agreement(rep, args.figure)

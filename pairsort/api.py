@@ -13,30 +13,50 @@ OpenRouter, falling back to an LLM judge), a spec string (``"llm:openai/gpt-5.6-
 :class:`~pairsort.backends.JudgeBackend`, or any plain function ``f(question, a, b) -> P(a is better)``.
 
 Nothing here hides power: every keyword of :class:`~pairsort.sorter.PairSorter` is accepted too, and
-``pairsort.sorter()`` is a fluent builder over the same options.
+``pairsort.sorter()`` is an immutable fluent builder over the same options.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
+import math
 import os
 import re
 import sys
 import warnings
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 import numpy as np
 
-from .backends import Choice, JudgeBackend, make_backend
+from .backends import Choice, JudgeBackend, JuryJudge, make_backend
 from .sorter import PRESETS, Dimension, Item, PairSorter, SortResult
 
-__all__ = ["sort", "compare", "sorter", "reserved_names", "as_dimensions", "as_items", "as_judge", "FunctionJudge", "Sorter"]
+__all__ = [
+    "sort",
+    "asort",
+    "insert",
+    "ainsert",
+    "sort_dataframe",
+    "compare",
+    "acompare",
+    "estimate",
+    "sorter",
+    "reserved_names",
+    "as_dimensions",
+    "as_items",
+    "as_judge",
+    "FunctionJudge",
+    "Sorter",
+]
 
 _STOP = set("""which what who whose whom is are was were be been would will could should can do does did the a an of
 for to in on at by with from than that this these those it its more most less least better best worse worst one two
 item items option options thing things summary summaries answer answers text texts has have having make makes
 likely probably really very your you i we they them their our""".split())
+
+_OPENROUTER_KINDS = frozenset({"openrouter", "llm", "jev-openrouter", "openrouter-jev", "openrouter-llm", "generic-llm"})
 
 
 # --------------------------------------------------------------------------------------------- normalizers
@@ -46,14 +66,14 @@ def _slug(question: str) -> str:
 
 
 def as_dimensions(by) -> list[Dimension]:
-    """Anything question-like -> a list of Dimension (names auto-generated and de-duplicated)."""
+    """Anything question-like -> a list of Dimension (names auto-generated and de-duplicated without mutating inputs)."""
     if by is None:
         raise ValueError('say what to sort by, e.g. pairsort.sort(items, "Which is clearer?")')
     if isinstance(by, Dimension):
         by = [by]
     elif isinstance(by, str):
         if by in PRESETS:
-            return list(PRESETS[by])
+            return [dataclasses.replace(d) for d in PRESETS[by]]
         by = [by]
     elif isinstance(by, dict) and not {"question"} <= set(by):
         by = [_dim_from_value(name, q) for name, q in by.items()]
@@ -62,7 +82,7 @@ def as_dimensions(by) -> list[Dimension]:
     out: list[Dimension] = []
     for d in by:
         if isinstance(d, Dimension):
-            out.append(d)
+            out.append(dataclasses.replace(d))
         elif isinstance(d, str):
             out.append(Dimension(_slug(d), d))
         elif isinstance(d, dict):
@@ -72,13 +92,15 @@ def as_dimensions(by) -> list[Dimension]:
         else:
             raise TypeError(f"can't turn {d!r} into a question")
     seen: dict[str, int] = {}
-    for d in out:  # unique names
+    deduped: list[Dimension] = []
+    for d in out:  # unique names without mutating caller's Dimension objects
         if d.name in seen:
             seen[d.name] += 1
-            d.name = f"{d.name}_{seen[d.name]}"
+            deduped.append(dataclasses.replace(d, name=f"{d.name}_{seen[d.name]}"))
         else:
             seen[d.name] = 1
-    return out
+            deduped.append(d)
+    return deduped
 
 
 def _dim_from_dict(d: dict) -> Dimension:
@@ -91,7 +113,7 @@ def _dim_from_dict(d: dict) -> Dimension:
 def _dim_from_value(name: str, q) -> Dimension:
     """A named question: "Which ...?", ("Which ...?", weight), {"question": ..., "weight": ...} or a Dimension."""
     if isinstance(q, Dimension):
-        return q
+        return dataclasses.replace(q, name=name) if q.name != name else dataclasses.replace(q)
     if isinstance(q, str):
         return Dimension(name, q)
     if isinstance(q, tuple) and len(q) == 2 and isinstance(q[0], str) and isinstance(q[1], (int, float)):
@@ -99,6 +121,13 @@ def _dim_from_value(name: str, q) -> Dimension:
     if isinstance(q, dict):
         return _dim_from_dict({"name": name, **q})
     raise TypeError(f"can't turn {name}={q!r} into a question; use \"Which ...?\" or (\"Which ...?\", weight)")
+
+
+def _path_exists_safe(val: str | os.PathLike) -> bool:
+    try:
+        return Path(val).exists()
+    except OSError:
+        return False
 
 
 def as_items(items) -> tuple[list[Item], list[Any], dict]:
@@ -110,10 +139,16 @@ def as_items(items) -> tuple[list[Item], list[Any], dict]:
     from .io import _item_from, load_items
 
     extra: dict = {}
-    if isinstance(items, (str, os.PathLike)) and Path(items).exists():
-        its, extra = load_items(items)
+    if isinstance(items, os.PathLike):
+        p = Path(items)
+        if not p.exists():
+            raise FileNotFoundError(f"no such file: {p}")
+        its, extra = load_items(p)
         return its, [it.text for it in its], extra
     if isinstance(items, str):
+        if _path_exists_safe(items):
+            its, extra = load_items(items)
+            return its, [it.text for it in its], extra
         raise ValueError(f"{items!r} is not a file; pass a list of items")
     if isinstance(items, dict):
         pairs = list(items.items())
@@ -136,15 +171,16 @@ def as_items(items) -> tuple[list[Item], list[Any], dict]:
 class FunctionJudge(JudgeBackend):
     """Turn a plain function into a judge.
 
-    ``fn(question, a, b)`` returns P(a is better) as a float, or ``"A"``/``"B"``, or a bool (True = a). If the
-    function also takes a ``context`` argument it receives the objective / per-question context.
+    ``fn(question, a, b)`` returns P(a is better) as a float in ``[0, 1]``, or
+    ``"A"`` / ``"B"`` / ``"tie"``, or a bool (True = a). If the function also
+    takes a ``context`` argument it receives the objective / per-question context.
     """
 
     name = "function"
     max_concurrency = 8
 
-    def __init__(self, fn: Callable, name: str | None = None, cache_dir=None):
-        super().__init__(cache_dir=cache_dir)
+    def __init__(self, fn: Callable, name: str | None = None, cache_dir=None, **kw):
+        super().__init__(cache_dir=cache_dir, **kw)
         self.fn = fn
         self.name = name or f"function:{getattr(fn, '__name__', 'judge')}"
         try:
@@ -164,42 +200,98 @@ class FunctionJudge(JudgeBackend):
             question = instr.split("\n")[0]
             r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
             if isinstance(r, str):
-                p = 1.0 if r.strip().upper().startswith("A") else 0.0
+                tok = r.strip().upper()
+                if tok in ("A", "1", "FIRST") or tok.startswith("A ") or tok.startswith("A:") or tok.startswith("A."):
+                    p = 1.0
+                elif tok in ("B", "2", "SECOND") or tok.startswith("B ") or tok.startswith("B:") or tok.startswith("B."):
+                    p = 0.0
+                elif tok in ("TIE", "DRAW", "EQUAL", "BOTH", "NEITHER"):
+                    p = 0.5
+                else:
+                    raise ValueError(
+                        f"function judge returned unrecognized string {r!r}; return a float in [0, 1], bool, 'A', 'B', or 'tie'"
+                    )
             elif isinstance(r, (bool, np.bool_)):
                 p = 1.0 if r else 0.0
             else:
                 p = float(r)
+                if not math.isfinite(p):
+                    raise ValueError(f"function judge returned non-finite probability {r!r}")
             p = min(max(p, 0.0), 1.0)
-            out[key] = {opts[0]: p, opts[1]: 1 - p}
+            out[key] = {opts[0]: p, opts[1]: 1.0 - p}
             self.usage.add(requests=1)
         return out
 
 
 def _warn(err: str) -> None:
-    warnings.warn(f"Jev via OpenRouter is unavailable ({err[:160]}); using the generic LLM judge. "
-                  f"Pass judge='llm' to silence this, or allow the TypeSafe provider on OpenRouter.", stacklevel=4)
+    warnings.warn(
+        f"Jev via OpenRouter is unavailable ({err[:160]}); using the generic LLM judge. "
+        f"Pass judge='llm' to silence this, or allow the TypeSafe provider on OpenRouter.",
+        stacklevel=4,
+    )
 
 
-def as_judge(judge=None, *, model: str | None = None, cache: str | os.PathLike | None | bool = True) -> JudgeBackend:
-    """None -> Jev via OpenRouter (falls back to an LLM judge); str -> backend spec; callable -> FunctionJudge."""
-    cache_dir = (os.environ.get("PAIRSORT_CACHE", ".pairsort_cache") if cache is True else (cache or None))
+def _missing_openrouter_hint() -> str:
+    alt = [
+        ("OPENAI_API_KEY", "openai"),
+        ("ANTHROPIC_API_KEY", "anthropic"),
+        ("GEMINI_API_KEY", "gemini"),
+        ("GOOGLE_API_KEY", "gemini"),
+        ("DEEPSEEK_API_KEY", "deepseek"),
+        ("GROQ_API_KEY", "groq"),
+        ("CEREBRAS_API_KEY", "cerebras"),
+        ("TOGETHER_API_KEY", "together"),
+        ("FIREWORKS_API_KEY", "fireworks"),
+        ("XAI_API_KEY", "xai"),
+        ("MISTRAL_API_KEY", "mistral"),
+    ]
+    found = [f"judge={spec!r} ({env})" for env, spec in alt if os.environ.get(env)]
+    if found:
+        return (
+            f"set OPENROUTER_API_KEY for Jev — or use a provider key already in your environment: "
+            f"{', '.join(found[:3])}"
+        )
+    return "set OPENROUTER_API_KEY (or pass judge='openai'/'anthropic'/'gemini'/'ollama' or a Python function)"
+
+
+def as_judge(
+    judge=None,
+    *,
+    model: str | None = None,
+    cache: str | os.PathLike | None | bool = True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+) -> JudgeBackend:
+    """None -> Jev via OpenRouter; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
+    cache_dir = os.environ.get("PAIRSORT_CACHE", ".pairsort_cache") if cache is True else (cache or None)
     if isinstance(judge, JudgeBackend):
         return judge
+    if isinstance(judge, (list, tuple)):
+        members = [as_judge(j, cache=cache) for j in judge]
+        return JuryJudge(members, cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
     if judge is None:
         judge = "openrouter"
     if isinstance(judge, str):
-        if not os.environ.get("OPENROUTER_API_KEY") and judge.split(":")[0] in ("openrouter", "llm", "jev-openrouter"):
-            raise RuntimeError("set OPENROUTER_API_KEY (or pass judge=<your function> / another backend)")
-        return make_backend(judge, model=model, cache_dir=cache_dir, warn=_warn)
+        kind = judge.partition(":")[0].strip().lower()
+        if not os.environ.get("OPENROUTER_API_KEY") and kind in _OPENROUTER_KINDS:
+            raise RuntimeError(_missing_openrouter_hint())
+        return make_backend(
+            judge,
+            model=model,
+            cache_dir=cache_dir,
+            warn=_warn,
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
     if callable(judge):
-        return FunctionJudge(judge)
+        return FunctionJudge(judge, max_cost_usd=max_cost_usd, max_requests=max_requests)
     raise TypeError(f"can't use {judge!r} as a judge")
 
 
 # --------------------------------------------------------------------------------------------- one-liners
-def reserved_names() -> frozenset:
+def reserved_names() -> frozenset[str]:
     """Keyword names that are options, never questions: sort()'s own parameters plus every PairSorter option."""
-    own = {p for p in inspect.signature(sort).parameters if p not in ("items", "questions")}
+    own = {p for p in inspect.signature(sort).parameters if p not in ("items", "questions_and_options")}
     sorter_opts = {p for p in inspect.signature(PairSorter.__init__).parameters if p not in ("self", "backend", "dimensions")}
     return frozenset(own | sorter_opts)
 
@@ -215,10 +307,15 @@ def _split_kwargs(kwargs: dict) -> tuple[dict, dict]:
         if k in reserved:
             options[k] = v
         elif close and isinstance(v, str):
-            raise TypeError(f"{k}={v!r} looks like a misspelled option {close[0]!r}. If you meant a question named {k!r}, "
-                            f"pass it as by={{{k!r}: {v!r}}}.")
-        elif (isinstance(v, (str, Dimension)) or (isinstance(v, dict) and "question" in v)
-              or (isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)))):
+            raise TypeError(
+                f"{k}={v!r} looks like a misspelled option {close[0]!r}. If you meant a question named {k!r}, "
+                f"pass it as by={{{k!r}: {v!r}}}."
+            )
+        elif (
+            isinstance(v, (str, Dimension))
+            or (isinstance(v, dict) and "question" in v)
+            or (isinstance(v, tuple) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)))
+        ):
             questions[k] = v
         else:
             close = difflib.get_close_matches(k, sorted(reserved), n=1)
@@ -227,8 +324,20 @@ def _split_kwargs(kwargs: dict) -> tuple[dict, dict]:
     return questions, options
 
 
-def sort(items, by=None, *, judge=None, objective: str | None = None, budget: int | None = None,
-         model: str | None = None, verbose: bool = False, cache=True, **questions_and_options) -> SortResult:
+def sort(
+    items,
+    by=None,
+    *,
+    judge=None,
+    objective: str | None = None,
+    budget: int | None = None,
+    model: str | None = None,
+    verbose: bool = False,
+    cache=True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **questions_and_options,
+) -> SortResult:
     """Rank ``items`` by one or more pairwise questions. Returns a :class:`SortResult`.
 
         pairsort.sort(ideas, "Which is more useful?")                                   # one question
@@ -236,15 +345,16 @@ def sort(items, by=None, *, judge=None, objective: str | None = None, budget: in
         pairsort.sort(ideas, {"useful": "...", "easy": "..."})                          # same, as a dict
         pairsort.sort(ideas, useful=("Which is more useful?", 2), easy="Which is easier?")  # useful counts double
 
-    items      list of strings / dicts / Items, a ``{id: text}`` dict, or a path to a file
-    by         a question string, a list of them, ``{name: question}``, dicts, Dimensions, or a preset (``"papers"``)
-    **name     name="question" keywords add named questions (any name that isn't an option; for a question named
-               like an option, e.g. ``judge``, use the dict form: ``by={"judge": "..."}``)
-    judge      None (Jev via OpenRouter), a spec like ``"llm:deepseek/deepseek-v4.1-flash"``, a backend, or a function
-    objective  context every judgment sees ("Pick talks for a beginner audience")
-    budget     max pairs to compare (default: all pairs up to 12 items, else ~K·log2 K with adaptive stopping)
-    options    any other :class:`PairSorter` keyword (pair_strategy, fusion, coupling, profile, seed, ...);
-               ``pairsort.reserved_names()`` lists them all
+    items         list of strings / dicts / Items, a ``{id: text}`` dict, or a path to a file
+    by            a question string, a list of them, ``{name: question}``, dicts, Dimensions, or a preset (``"papers"``)
+    **name        name="question" keywords add named questions (any name that isn't an option; for a question named
+                  like an option, e.g. ``judge``, use the dict form: ``by={"judge": "..."}``)
+    judge         None (Jev via OpenRouter), a spec like ``"llm:deepseek/deepseek-v4.1-flash"``, a backend, or a function
+    objective     context every judgment sees ("Pick talks for a beginner audience")
+    budget        max pairs to compare (default: all pairs up to 12 items, else ~K·log2 K with adaptive stopping)
+    max_cost_usd  optional hard spend circuit breaker in USD
+    options       any other :class:`PairSorter` keyword (pair_strategy, focus_top_k, fusion, coupling, norm, profile, seed, ...);
+                  ``pairsort.reserved_names()`` lists them all
     """
     named, options = _split_kwargs(questions_and_options)
     its, originals, extra = as_items(items)
@@ -252,57 +362,395 @@ def sort(items, by=None, *, judge=None, objective: str | None = None, budget: in
         by = extra.get("questions") or extra.get("dimensions") or extra.get("preset")
     dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
     dims = as_dimensions(dims) if dims else as_dimensions(None)  # de-duplicate names / clear error if empty
-    sorter_ = PairSorter(as_judge(judge, model=model, cache=cache), dims,
-                         objective if objective is not None else extra.get("objective", ""),
-                         max_pairs=options.pop("max_pairs", budget),
-                         progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
-                         **options)
-    res = sorter_.sort(its)
-    res.originals = originals
-    return res
+    owns_backend = not isinstance(judge, JudgeBackend)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
+    try:
+        sorter_ = PairSorter(
+            backend,
+            dims,
+            objective if objective is not None else extra.get("objective", ""),
+            max_pairs=options.pop("max_pairs", budget),
+            progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
+            **options,
+        )
+        res = sorter_.sort(its)
+        res.originals = originals
+        return res
+    finally:
+        if owns_backend:
+            backend.close()
 
 
-def compare(a, b, question: str = "Which is better?", *, judge=None, objective: str = "", model: str | None = None,
-            cache=True) -> float:
-    """P(``a`` is better than ``b``), asked in both orders and averaged (position bias cancels)."""
-    j = as_judge(judge, model=model, cache=cache)
+async def asort(
+    items,
+    by=None,
+    *,
+    judge=None,
+    objective: str | None = None,
+    budget: int | None = None,
+    model: str | None = None,
+    verbose: bool = False,
+    cache=True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **questions_and_options,
+) -> SortResult:
+    """Async counterpart to :func:`sort` (non-blocking I/O for FastAPI, agents, and async pipelines)."""
+    named, options = _split_kwargs(questions_and_options)
+    its, originals, extra = as_items(items)
+    if by is None and not named:
+        by = extra.get("questions") or extra.get("dimensions") or extra.get("preset")
+    dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
+    dims = as_dimensions(dims) if dims else as_dimensions(None)
+    owns_backend = not isinstance(judge, JudgeBackend)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
+    try:
+        sorter_ = PairSorter(
+            backend,
+            dims,
+            objective if objective is not None else extra.get("objective", ""),
+            max_pairs=options.pop("max_pairs", budget),
+            progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
+            **options,
+        )
+        res = await sorter_.asort(its)
+        res.originals = originals
+        return res
+    finally:
+        if owns_backend:
+            await backend.aclose()
+
+
+def compare(
+    a,
+    b,
+    question: str = "Which is better?",
+    *,
+    judge=None,
+    objective: str = "",
+    model: str | None = None,
+    cache=True,
+    max_cost_usd: float | None = None,
+) -> float:
+    """P(``a`` is better than ``b``), asked in both orders in one batched call and averaged (position bias cancels)."""
+    owns_backend = not isinstance(judge, JudgeBackend)
+    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
     from .pairwise import symmetrize
 
-    ab = j.judge(objective, question, [str(a), str(b)])
-    ba = j.judge(objective, question, [str(b), str(a)])
-    return float(symmetrize(ab[0], ba[0]))
+    try:
+        state = objective or "Compare the two options."
+        ans = j.system_one(
+            state,
+            {
+                "ab": Choice(question, {"A": str(a), "B": str(b)}),
+                "ba": Choice(question, {"A": str(b), "B": str(a)}),
+            },
+        )
+        return float(symmetrize(ans["ab"]["A"], ans["ba"]["A"]))
+    finally:
+        if owns_backend:
+            j.close()
+
+
+async def acompare(
+    a,
+    b,
+    question: str = "Which is better?",
+    *,
+    judge=None,
+    objective: str = "",
+    model: str | None = None,
+    cache=True,
+    max_cost_usd: float | None = None,
+) -> float:
+    """Async counterpart to :func:`compare`."""
+    owns_backend = not isinstance(judge, JudgeBackend)
+    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
+    from .pairwise import symmetrize
+
+    try:
+        state = objective or "Compare the two options."
+        ans = await j.asystem_one(
+            state,
+            {
+                "ab": Choice(question, {"A": str(a), "B": str(b)}),
+                "ba": Choice(question, {"A": str(b), "B": str(a)}),
+            },
+        )
+        return float(symmetrize(ans["ab"]["A"], ans["ba"]["A"]))
+    finally:
+        if owns_backend:
+            await j.aclose()
+
+
+def estimate(
+    n_items: int,
+    n_dims: int = 1,
+    *,
+    pair_strategy: str = "auto",
+    max_pairs: int | None = None,
+    both_orders: bool = True,
+    model: str | None = None,
+    avg_item_chars: int = 300,
+    context_chars: int = 0,
+    max_round_robin: int = 12,
+    input_usd_per_1m: float | None = None,
+    output_usd_per_1m: float | None = None,
+) -> dict[str, Any]:
+    """Pre-flight estimate of pairs, judgments, and approximate tokens before making any API calls.
+
+    Supply ``input_usd_per_1m`` / ``output_usd_per_1m`` to also compute an explicit USD cost
+    estimate (we intentionally avoid hardcoded price tables that would go stale).
+    """
+    from .backends import DEFAULT_MODEL
+    from .backends.providers import estimate_token_cost
+    from .schedule import default_budget
+
+    k = max(0, int(n_items))
+    d = max(1, int(n_dims))
+    total = k * (k - 1) // 2
+    strat = pair_strategy.replace("-", "_")
+    if strat == "auto":
+        strat = "round_robin" if ((max_pairs is None and k <= max_round_robin) or (max_pairs is not None and max_pairs >= total)) else "active"
+    pairs_max = min(max_pairs if max_pairs is not None else default_budget(k, strat), total)
+    orders = 2 if both_orders else 1
+    judgments_max = pairs_max * d * orders
+
+    eff_model = model or DEFAULT_MODEL
+    is_jev = eff_model.startswith("typesafe/") or eff_model.startswith("jev") or eff_model.startswith("fastino/")
+    tok_per_item = max(10, avg_item_chars // 4)
+    tok_context = max(0, context_chars // 4)
+
+    if is_jev:
+        n_chunks = max(1, math.ceil(judgments_max / 64)) if judgments_max else 0
+        est_in = n_chunks * (k * tok_per_item + tok_context + 120) + judgments_max * 35
+        est_out = 0
+    else:
+        est_in = judgments_max * (2 * tok_per_item + tok_context + 140)
+        est_out = judgments_max * 2
+
+    est_cost: float | None = None
+    if input_usd_per_1m is not None or output_usd_per_1m is not None:
+        est_cost = round(
+            float(
+                estimate_token_cost(
+                    est_in,
+                    est_out,
+                    input_usd_per_1m=input_usd_per_1m or 0.0,
+                    output_usd_per_1m=output_usd_per_1m or 0.0,
+                )
+            ),
+            6,
+        )
+    return {
+        "n_items": k,
+        "n_dims": d,
+        "pair_strategy": strat,
+        "pairs_possible": total,
+        "pairs_max": pairs_max,
+        "orders": orders,
+        "judgments_max": judgments_max,
+        "model": eff_model,
+        "estimated_input_tokens": int(est_in),
+        "estimated_output_tokens": int(est_out),
+        "estimated_cost_usd": est_cost,
+    }
+
+
+def _reconstruct_dims_for_insert(result: SortResult, by, named: dict) -> list[Dimension]:
+    if by is not None or named:
+        dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
+        return as_dimensions(dims)
+    raise ValueError("pass the same question(s) used to create `result` when calling pairsort.insert()")
+
+
+def insert(
+    result: SortResult,
+    new_items,
+    by=None,
+    *,
+    judge=None,
+    objective: str | None = None,
+    pairs_per_item: int | None = None,
+    model: str | None = None,
+    verbose: bool = False,
+    cache=True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **questions_and_options,
+) -> SortResult:
+    """Incrementally insert ``new_items`` into an existing :class:`SortResult` in O(M log K) pairs."""
+    named, options = _split_kwargs(questions_and_options)
+    dims = _reconstruct_dims_for_insert(result, by, named)
+    owns_backend = not isinstance(judge, JudgeBackend)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
+    try:
+        obj = objective if objective is not None else result.config.get("objective", "")
+        sorter_ = PairSorter(
+            backend,
+            dims,
+            obj,
+            coupling=options.pop("coupling", result.config.get("coupling", "auto")),
+            norm=options.pop("norm", result.config.get("norm", "z")),
+            both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
+            **options,
+        )
+        return sorter_.insert(result, new_items, pairs_per_item=pairs_per_item)
+    finally:
+        if owns_backend:
+            backend.close()
+
+
+async def ainsert(
+    result: SortResult,
+    new_items,
+    by=None,
+    *,
+    judge=None,
+    objective: str | None = None,
+    pairs_per_item: int | None = None,
+    model: str | None = None,
+    verbose: bool = False,
+    cache=True,
+    max_cost_usd: float | None = None,
+    max_requests: int | None = None,
+    **questions_and_options,
+) -> SortResult:
+    """Async counterpart to :func:`insert`."""
+    named, options = _split_kwargs(questions_and_options)
+    dims = _reconstruct_dims_for_insert(result, by, named)
+    owns_backend = not isinstance(judge, JudgeBackend)
+    backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
+    try:
+        obj = objective if objective is not None else result.config.get("objective", "")
+        sorter_ = PairSorter(
+            backend,
+            dims,
+            obj,
+            coupling=options.pop("coupling", result.config.get("coupling", "auto")),
+            norm=options.pop("norm", result.config.get("norm", "z")),
+            both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
+            **options,
+        )
+        return await sorter_.ainsert(result, new_items, pairs_per_item=pairs_per_item)
+    finally:
+        if owns_backend:
+            await backend.aclose()
+
+
+def sort_dataframe(
+    df,
+    by=None,
+    *,
+    text_col: str | list[str] | None = None,
+    id_col: str | None = None,
+    score_col: str = "pairsort_score",
+    rank_col: str = "pairsort_rank",
+    return_result: bool = False,
+    **sort_kwargs,
+):
+    """Sort a Pandas DataFrame, Polars DataFrame, or list of dicts with zero extra dependencies.
+
+    Attaches calibrated ``score_col`` (``P(best)``) and 1-based ``rank_col`` columns
+    and returns the sorted frame (or ``(sorted_df, SortResult)`` when ``return_result=True``).
+    """
+    is_polars = hasattr(df, "to_dicts") and hasattr(df, "with_columns")
+    is_pandas = (not is_polars) and hasattr(df, "to_dict") and hasattr(df, "iloc")
+    if is_polars:
+        records = df.to_dicts()
+    elif is_pandas:
+        records = df.to_dict(orient="records")
+    elif isinstance(df, list):
+        records = list(df)
+    else:
+        raise TypeError(f"sort_dataframe expects a Pandas/Polars DataFrame or list[dict], got {type(df).__name__}")
+
+    items: list[Item] = []
+    for idx, row in enumerate(records):
+        iid = str(row[id_col]) if (id_col and id_col in row and row[id_col] is not None) else f"row{idx}"
+        if isinstance(text_col, list):
+            text = "\n".join(f"{c}: {row.get(c, '')}" for c in text_col if row.get(c) not in (None, ""))
+        elif isinstance(text_col, str):
+            text = str(row.get(text_col, ""))
+        else:
+            from .io import _item_from
+
+            it = _item_from(row, idx)
+            iid = it.id if id_col is None else iid
+            text = it.text
+        items.append(Item(iid, text))
+
+    res = sort(items, by, **sort_kwargs)
+    res.originals = records
+    order = res.order
+    scores_ordered = [float(res.fused.posterior[i]) for i in order]
+    ranks_ordered = list(range(1, len(order) + 1))
+
+    if is_polars:
+        # Duck-typed Polars reordering + column addition without importing polars directly.
+        pl_mod = sys.modules.get(type(df).__module__.split(".")[0])
+        reordered = df[order]
+        if pl_mod is not None and hasattr(pl_mod, "Series"):
+            out_df = reordered.with_columns([
+                pl_mod.Series(rank_col, ranks_ordered),
+                pl_mod.Series(score_col, scores_ordered),
+            ])
+        else:
+            out_df = reordered.with_columns(**{rank_col: ranks_ordered, score_col: scores_ordered})
+    elif is_pandas:
+        out_df = df.iloc[order].copy()
+        out_df[rank_col] = ranks_ordered
+        out_df[score_col] = scores_ordered
+    else:
+        out_df = [
+            {**records[i], rank_col: r, score_col: s}
+            for r, (i, s) in enumerate(zip(order, scores_ordered), 1)
+        ]
+    return (out_df, res) if return_result else out_df
 
 
 # --------------------------------------------------------------------------------------------- builder
 class Sorter:
-    """Fluent builder: ``pairsort.sorter().by("Which is clearer?").judge("llm").budget(60).sort(items)``.
+    """Immutable fluent builder: ``pairsort.sorter().by("Which is clearer?").judge("llm").budget(60).sort(items)``.
 
-    Every method returns the builder; ``.sort(items)`` runs it. Any :class:`PairSorter` option is reachable through
-    a named method or ``.option(name=value)``.
+    Every method returns a new builder copy (safe to reuse templates); ``.sort(items)`` runs it.
+    Any :class:`PairSorter` option is reachable through a named method or ``.option(name=value)``.
     """
 
-    def __init__(self):
-        self._dims: list = []
-        self._judge = None
-        self._model = None
-        self._opts: dict = {}
-        self._cache = True
+    def __init__(self, *, _dims=None, _judge=None, _model=None, _opts=None, _cache=True):
+        self._dims: list = list(_dims) if _dims is not None else []
+        self._judge = _judge
+        self._model = _model
+        self._opts: dict = dict(_opts) if _opts is not None else {}
+        self._cache = _cache
+
+    def _clone(self, *, dims=None, judge=..., model=..., opts=None, cache=...) -> "Sorter":
+        return Sorter(
+            _dims=self._dims if dims is None else dims,
+            _judge=self._judge if judge is ... else judge,
+            _model=self._model if model is ... else model,
+            _opts=self._opts if opts is None else opts,
+            _cache=self._cache if cache is ... else cache,
+        )
 
     def by(self, *questions, **named) -> "Sorter":
-        """Add questions: strings, Dimensions, dicts, or ``name="question"`` keywords."""
+        """Add questions: strings, Dimensions, dicts, or ``name="question"`` / ``name=("question", weight)`` keywords."""
+        dims = list(self._dims)
         for q in questions:
-            self._dims += as_dimensions(q)
+            dims += as_dimensions(q)
         for name, q in named.items():
-            self._dims.append(Dimension(name, q))
-        return self
+            dims.append(_dim_from_value(name, q))
+        return self._clone(dims=dims)
 
-    def ask(self, question: str, name: str | None = None, guidance: str = "", context=None) -> "Sorter":
-        self._dims.append(Dimension(name or _slug(question), question, guidance, context))
-        return self
+    def ask(self, question: str, name: str | None = None, guidance: str = "", context=None, weight: float = 1.0) -> "Sorter":
+        dims = list(self._dims)
+        dims.append(Dimension(name or _slug(question), question, guidance, context, weight=float(weight)))
+        return self._clone(dims=dims)
 
     def judge(self, judge=None, model: str | None = None) -> "Sorter":
-        self._judge, self._model = judge, model
-        return self
+        return self._clone(judge=judge, model=model)
 
     def objective(self, text: str) -> "Sorter":
         return self.option(objective=text)
@@ -310,11 +758,23 @@ class Sorter:
     def budget(self, max_pairs: int) -> "Sorter":
         return self.option(max_pairs=max_pairs)
 
+    def max_cost(self, usd: float) -> "Sorter":
+        """Hard spend circuit breaker in USD."""
+        return self.option(max_cost_usd=float(usd))
+
+    def focus_top_k(self, k: int) -> "Sorter":
+        """Focus active pair selection on the top-k boundary."""
+        return self.option(focus_top_k=int(k))
+
+    def norm(self, name: str) -> "Sorter":
+        """Per-dimension normalization before blending: 'z', 'rankgauss', or 'none'."""
+        return self.option(norm=name)
+
     def strategy(self, name: str) -> "Sorter":
         return self.option(pair_strategy=name)
 
     def adaptive(self, on: bool = True, tau_threshold: float | None = None, patience: int | None = None) -> "Sorter":
-        kw = {"adaptive": on}
+        kw: dict[str, Any] = {"adaptive": on}
         if tau_threshold is not None:
             kw["tau_threshold"] = tau_threshold
         if patience is not None:
@@ -334,15 +794,22 @@ class Sorter:
         return self.option(verbose=on)
 
     def no_cache(self) -> "Sorter":
-        self._cache = False
-        return self
+        return self._clone(cache=False)
+
+    def on_event(self, callback: Callable[[dict], None]) -> "Sorter":
+        """Attach a structured lifecycle event callback (for tracing, OpenTelemetry, Langfuse, UI streaming)."""
+        return self.option(on_event=callback)
 
     def option(self, **kw) -> "Sorter":
-        self._opts.update(kw)
-        return self
+        opts = dict(self._opts)
+        opts.update(kw)
+        return self._clone(opts=opts)
 
     def sort(self, items) -> SortResult:
         return sort(items, self._dims or None, judge=self._judge, model=self._model, cache=self._cache, **self._opts)
+
+    async def asort(self, items) -> SortResult:
+        return await asort(items, self._dims or None, judge=self._judge, model=self._model, cache=self._cache, **self._opts)
 
 
 def sorter() -> Sorter:

@@ -1,6 +1,6 @@
 # pairsort — progress
 
-_Last updated: 2026-09-22_
+_Last updated: 2026-12-05_
 
 ## Works (all committed + pushed to github.com/ericflo/pairsort)
 - **Core**: `pairwise.py` (P_ij matrix, symmetrize, clip), `couple.py` (PKPD Eq.7 — exact on consistent
@@ -21,7 +21,7 @@ _Last updated: 2026-09-22_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | judge | calibrate | eval | backends | serve | demo`.
-- **Tests**: 35 passing (`pytest`, offline, ~2 s).
+- **Tests**: 104 passing (`pytest`, offline, ~3.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -76,6 +76,26 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   `useful:2="Which ...?"`. `SortResult.table()` shows P(best) + each question's rank; `SortResult.shares()`.
   CLI footer in plain English (blend shares, judgments + cost, clear/too-close verdict); help text without
   "(default: None)" noise; shell-split questions are rejected with a hint. Released as 0.3.0.
+
+## Audit & Craft Cycles (2026-12-05)
+- **Cycle 1 — Core Math, Algorithms & Speed**:
+  - `couple.py`: safeguarded damped Newton–Raphson Bradley–Terry (converges in ~5–12 iters, exact MAP without mid-loop scale drift), exact centered Laplace covariance `Coupled.cov` + `pair_stderr()` + `ci()`, fast $O(1)$ overflow-safe `implied(i, j)`, and Wu–Lin–Weng (JMLR 2004, Eq. 14) coupler (`wlw`).
+  - `schedule.py`: vectorized D-optimal batch `active_pairs` using full Laplace covariance $\Sigma_{ii}+\Sigma_{jj}-2\Sigma_{ij}$ with sequential Sherman–Morrison rank-1 batch updates (prevents batch clustering, auto-bridges disconnected components), `focus_top_k` acquisition weighting, large-$K$ ($>800$) candidate-pool fallback, and scale-invariant `swiss_pairs`.
+  - `metrics.py` & `calibrate.py` & `pairwise.py`: $O(K \log K)$ Knight's algorithm for exact `kendall_tau` (~2,000× faster at $K=2000$), NaN-safe metrics, `ndcg` & `rbo`, safeguarded Newton `fit_temperature`, `adaptive_ece`, `brier_skill_score`, forward-compatible `Profile.load`, `position_bias`, `connected_components`, and exact matrix-trace `intransitivity_rate`.
+  - `blend.py` & `sorter.py`: tie-preserving midrank `rank_gauss`, Armijo-damped `_logreg`, exact multi-dim covariance propagation in `LinearBlend.fuse()`, Bayesian Laplace `pairwise_meta` update (uses `meta_weight`, fixes overlapping-pair rank corruption), eliminated double BT fits & repeated `json.dumps`, per-run delta `usage`, `K=1` support, budget-safe `refine_rounds`, strict JSON `referee`, `SortResult.diagnostics()`, `win_prob(..., ci=True)`, correlated `rank_intervals()`, `markdown()`, and synthetic eval (`--quick --k 24`) sped up 2.7× (13.0s → 4.8s) with `active_adaptive` using fewer pairs (222 → 204) at higher τ (0.779 → 0.797).
+- **Cycle 2 — Reliability, Security, Prompt Engineering & DX**:
+  - Fixed `httpx.HTTPError` retry bypass in `jev.py` and `openrouter.py` + added HTTP `Retry-After` parsing, thread-safe `_http_lock` / `_probe_lock`, `close()` lifecycle, `BudgetExceededError` / `max_cost_usd` / `max_requests` circuit breakers, multi-process atomic disk caching + in-memory LRU + in-batch deduplication, and fixed a silent pre-existing cache-key bug where `sort_keys=True` collapsed `meta_fwd`/`meta_rev`.
+  - Hardened prompts (`PROMPT_VERSION = "pairsort-choice-v2"`, XML delimiters & tag escaping, prefix-cache layout), whitespace-token-0 logprob rescue, non-greedy verbal JSON + valid-letter-only parsing, lazy zero-probe `FallbackJudge` with shared-state unpacking, and `HFCausalChoiceJudge` multi-token letter aggregation + base-model fallback.
+  - Fixed `api.py` (immutable copy-on-write `Sorter` + weighted tuples, non-mutating `as_dimensions`, single-batch `compare()`, `FunctionJudge` validation, `reserved_names()`), `io.py` (`id=0`, uppercase suffixes, UTF-8), `cli.py` (`--top` table, `1 order` footer, accurate `--dry-run`, NaN-safe `calibrate`), `serve.py` (413 body limit, real delta usage, `/alpha/decisions`), and `agreement.py` (missing fields, overflow-safe `sigmoid`, tie tracking).
+- **Cycle 3 — Direct Providers, Multi-Judge Juries & Native Async**:
+  - Zero-dependency REST backends (`providers.py`): `OpenAICompatJudge` (13 presets: `openai`, `deepseek`, `groq`, `cerebras`, `together`, `fireworks`, `xai`/`grok`, `mistral`, `ollama`, `lmstudio`, `vllm`, `sglang`, `litellm`, plus `openai-compat:URL#MODEL`), `AnthropicJudge` (ephemeral prompt caching + forced tool output), `GeminiJudge` (`responseLogprobs` + JSON fallback), and `FastinoJudge` (`fastino` / GLiDE System One API). Caller-supplied `pricing=(in, out)` only (no hardcoded stale pricing tables).
+  - `JuryJudge` (`jury.py`): parallel multi-judge ensemble with calibrated log-odds (`logit`) or linear (`mean`) pooling, per-judge temperatures, fault tolerance (`min_judges`), Jensen–Shannon disagreement tracking, `jury:A+B` spec, and `judge=[j1, j2]` list shorthand.
+  - End-to-end native `async`/`await` (`asort`, `acompare`, `ainsert`, `PairSorter.asort`, `JudgeBackend.asystem_one`, `httpx.AsyncClient`), structured `on_event` hooks, and `pairsort.estimate` / `pairsort estimate`.
+- **Cycle 4 — Optimal Agentic Use, MCP Server, Incremental Insertion & Jev Decision Index Refresh**:
+  - Zero-dependency stdio MCP server (`pairsort/mcp.py`, `pairsort mcp`) + native OpenAI/Anthropic/Gemini agent tool schemas & dispatcher (`pairsort/tools.py`).
+  - Incremental $O(M \log K)$ insertion (`pairsort.insert` / `ainsert` / `PairSorter.insert`) expanding existing `PairwiseMatrix` objects without re-judging old pairs.
+  - Zero-dependency duck-typed `pairsort.sort_dataframe` (Pandas, Polars, list-of-dicts), CLI `--format jsonl|csv|markdown`, and `pairsort cache stats|clear`.
+  - Refreshed `open_models.py` against the live December 2026 **Jev Decision Index** (edition 0.4.1, 300+ models): added `reax-1.4`, `karpo-31b`, `glide-27b/9b`, `strands-31b`, `d3-ultra/nano`, `nimble-27b`, `decider-31b`, `meteor-9b`, new `hf_systemone_judge` / `d3_judge` / `meteor_judge` adapters, and live `fetch_decision_index()` (`pairsort backends --leaderboard`).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.

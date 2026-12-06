@@ -1,0 +1,347 @@
+"""Agent tool schemas & dispatcher for OpenAI, Anthropic, Gemini, and MCP.
+
+Zero extra dependencies. Drop pairsort straight into any agent loop:
+
+    from pairsort.tools import openai_tools, anthropic_tools, gemini_tools, dispatch_tool
+
+    # OpenAI / LangGraph / PydanticAI / OpenAI Agents SDK:
+    tools = openai_tools()
+    # Anthropic Messages API:
+    tools = anthropic_tools()
+    # Execute a tool call from the model:
+    output = dispatch_tool(call.name, call.arguments)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from .api import acompare, asort, compare, estimate, sort
+from .backends import PROVIDER_PRESETS, AnthropicJudge, FastinoJudge, GeminiJudge, OpenRouterJevJudge, TypeSafeJevJudge
+
+_TOOL_SPECS: list[dict[str, Any]] = [
+    {
+        "name": "pairsort_sort",
+        "description": (
+            "Rank a list of candidate items using calibrated pairwise comparisons (PKPD / Bradley-Terry). "
+            "Each pair is judged in both orders to cancel position bias, and multiple questions can be "
+            "blended with optional weights. Prefer this over asking an LLM to assign raw 1-10 scores."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "description": "Candidate items to rank (strings, or objects with id/text or title/body).",
+                    "items": {},
+                    "minItems": 1,
+                },
+                "questions": {
+                    "description": (
+                        "One pairwise question string (e.g. 'Which is clearer?'), a list of question strings, "
+                        "or a mapping of {name: question} or {name: [question, weight]}."
+                    ),
+                },
+                "objective": {
+                    "type": "string",
+                    "description": "Optional shared task context every judgment sees.",
+                },
+                "judge": {
+                    "type": "string",
+                    "description": (
+                        "Optional judge backend spec: 'openrouter' (Jev, default), 'fastino' (GLiDE), "
+                        "'openai', 'anthropic', 'gemini', 'groq', 'ollama:MODEL', 'llm:MODEL', or 'jury:A+B'."
+                    ),
+                },
+                "budget": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Maximum unique pairs to compare (defaults to all pairs for K<=12, else ~K log2 K).",
+                },
+                "focus_top_k": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Focus active comparison budget on identifying and ordering the top K items.",
+                },
+                "top": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Limit returned ranking rows to the best N items.",
+                },
+                "max_cost_usd": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "description": "Optional hard spend cap in USD (aborts before exceeding).",
+                },
+                "coupling": {
+                    "type": "string",
+                    "enum": ["auto", "pkpd", "bt", "wlw"],
+                    "description": "Coupling algorithm (default: 'auto').",
+                },
+                "both_orders": {
+                    "type": "boolean",
+                    "description": "Ask each pair in both orders to cancel position bias (default: true).",
+                },
+            },
+            "required": ["items", "questions"],
+        },
+    },
+    {
+        "name": "pairsort_compare",
+        "description": (
+            "Compare two candidates head-to-head on a pairwise question in both orders to cancel position bias. "
+            "Returns the calibrated probability P(a is better than b)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "a": {"type": "string", "description": "First candidate item."},
+                "b": {"type": "string", "description": "Second candidate item."},
+                "question": {"type": "string", "description": "Pairwise comparison question (default: 'Which is better?')."},
+                "objective": {"type": "string", "description": "Optional shared context."},
+                "judge": {"type": "string", "description": "Optional judge backend spec."},
+                "max_cost_usd": {"type": "number", "minimum": 0.0, "description": "Optional hard spend cap in USD."},
+            },
+            "required": ["a", "b"],
+        },
+    },
+    {
+        "name": "pairsort_estimate",
+        "description": (
+            "Pre-flight estimate of maximum pairs, judgments, and approximate token usage for a sort run "
+            "before making any network calls."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "n_items": {"type": "integer", "minimum": 1, "description": "Number of items to rank."},
+                "n_dims": {"type": "integer", "minimum": 1, "description": "Number of questions/dimensions (default: 1)."},
+                "pair_strategy": {
+                    "type": "string",
+                    "enum": ["auto", "round_robin", "random", "swiss", "active", "referee"],
+                },
+                "max_pairs": {"type": "integer", "minimum": 1},
+                "both_orders": {"type": "boolean"},
+                "avg_item_chars": {"type": "integer", "minimum": 1},
+                "context_chars": {"type": "integer", "minimum": 0},
+                "input_usd_per_1m": {"type": "number", "minimum": 0.0},
+                "output_usd_per_1m": {"type": "number", "minimum": 0.0},
+            },
+            "required": ["n_items"],
+        },
+    },
+    {
+        "name": "pairsort_backends",
+        "description": "Inspect which AI judge backends (Jev, Fastino GLiDE, OpenAI, Anthropic, Gemini, local Ollama, etc.) are configured and ready in this environment.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+
+def tool_schemas() -> list[dict[str, Any]]:
+    """Canonical MCP-compatible tool descriptors (``name``, ``description``, ``inputSchema``)."""
+    return [dict(s) for s in _TOOL_SPECS]
+
+
+def openai_tools() -> list[dict[str, Any]]:
+    """Tool list formatted for OpenAI Chat Completions / Responses / Agents SDK."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": s["name"],
+                "description": s["description"],
+                "parameters": s["inputSchema"],
+            },
+        }
+        for s in _TOOL_SPECS
+    ]
+
+
+def anthropic_tools() -> list[dict[str, Any]]:
+    """Tool list formatted for Anthropic Messages API / Claude Agent SDK."""
+    return [
+        {
+            "name": s["name"],
+            "description": s["description"],
+            "input_schema": s["inputSchema"],
+        }
+        for s in _TOOL_SPECS
+    ]
+
+
+def gemini_tools() -> list[dict[str, Any]]:
+    """Function declarations formatted for Google Gemini API."""
+    return [
+        {
+            "name": s["name"],
+            "description": s["description"],
+            "parameters": s["inputSchema"],
+        }
+        for s in _TOOL_SPECS
+    ]
+
+
+def _parse_args(arguments: dict[str, Any] | str | None) -> dict[str, Any]:
+    if arguments is None:
+        return {}
+    if isinstance(arguments, str):
+        parsed = json.loads(arguments) if arguments.strip() else {}
+        if not isinstance(parsed, dict):
+            raise ValueError("tool arguments JSON must be an object")
+        return parsed
+    if isinstance(arguments, dict):
+        return arguments
+    raise TypeError(f"expected dict or JSON string arguments, got {type(arguments).__name__}")
+
+
+def _normalize_questions_arg(q):
+    # JSON arrays of [question, weight] inside a dict become (question, weight) tuples for as_dimensions.
+    if isinstance(q, dict) and "question" not in q:
+        out = {}
+        for k, v in q.items():
+            if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)):
+                out[k] = (v[0], float(v[1]))
+            else:
+                out[k] = v
+        return out
+    return q
+
+
+def _backends_snapshot() -> dict[str, Any]:
+    providers: dict[str, dict[str, Any]] = {
+        "openrouter": {"ready": OpenRouterJevJudge().available(), "kind": "jev"},
+        "fastino": {"ready": FastinoJudge().available(), "kind": "jev-glide"},
+        "typesafe": {"ready": TypeSafeJevJudge().available(), "kind": "jev"},
+        "anthropic": {"ready": AnthropicJudge().available(), "default_model": AnthropicJudge.DEFAULT_MODEL},
+        "gemini": {"ready": GeminiJudge().available(), "default_model": GeminiJudge.DEFAULT_MODEL},
+    }
+    for key, p in PROVIDER_PRESETS.items():
+        ready = p.is_local or bool(p.env_key and os.environ.get(p.env_key))
+        providers[key] = {"ready": ready, "local": p.is_local, "default_model": p.default_model}
+    return {
+        "ready": [k for k, v in providers.items() if v["ready"]],
+        "providers": providers,
+    }
+
+
+def _format_sort_output(res, top: int | None) -> dict[str, Any]:
+    rows = res.rows()
+    if top is not None:
+        rows = rows[: int(top)]
+    items_by_id = {it.id: it.text for it in res.items}
+    for r in rows:
+        r["text"] = items_by_id[r["id"]]
+    return {
+        "best": res.best,
+        "ranking": rows,
+        "scores": res.scores,
+        "abstained": res.abstained,
+        "reason": res.reason,
+        "diagnostics": res.diagnostics(),
+        "usage": res.usage,
+    }
+
+
+def dispatch_tool(
+    name: str,
+    arguments: dict[str, Any] | str | None = None,
+    *,
+    default_judge=None,
+    default_max_cost_usd: float | None = None,
+) -> dict[str, Any]:
+    """Execute one pairsort agent tool call synchronously and return a JSON-serializable dict."""
+    args = _parse_args(arguments)
+    if name == "pairsort_backends":
+        return _backends_snapshot()
+    if name == "pairsort_estimate":
+        return estimate(
+            int(args["n_items"]),
+            int(args.get("n_dims", 1)),
+            pair_strategy=str(args.get("pair_strategy", "auto")),
+            max_pairs=args.get("max_pairs"),
+            both_orders=bool(args.get("both_orders", True)),
+            avg_item_chars=int(args.get("avg_item_chars", 300)),
+            context_chars=int(args.get("context_chars", 0)),
+            input_usd_per_1m=args.get("input_usd_per_1m"),
+            output_usd_per_1m=args.get("output_usd_per_1m"),
+        )
+    if name == "pairsort_compare":
+        judge = args.get("judge", default_judge)
+        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        q = str(args.get("question") or "Which is better?")
+        p = compare(
+            args["a"],
+            args["b"],
+            q,
+            judge=judge,
+            objective=str(args.get("objective") or ""),
+            max_cost_usd=max_cost,
+        )
+        verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
+        return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
+    if name == "pairsort_sort":
+        judge = args.get("judge", default_judge)
+        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        extra_kw: dict[str, Any] = {}
+        for opt in ("focus_top_k", "coupling", "both_orders"):
+            if opt in args and args[opt] is not None:
+                extra_kw[opt] = args[opt]
+        res = sort(
+            args["items"],
+            _normalize_questions_arg(args["questions"]),
+            judge=judge,
+            objective=args.get("objective"),
+            budget=args.get("budget"),
+            max_cost_usd=max_cost,
+            **extra_kw,
+        )
+        return _format_sort_output(res, args.get("top"))
+    raise ValueError(f"unknown pairsort tool {name!r}")
+
+
+async def adispatch_tool(
+    name: str,
+    arguments: dict[str, Any] | str | None = None,
+    *,
+    default_judge=None,
+    default_max_cost_usd: float | None = None,
+) -> dict[str, Any]:
+    """Async counterpart to :func:`dispatch_tool`."""
+    args = _parse_args(arguments)
+    if name in ("pairsort_backends", "pairsort_estimate"):
+        return dispatch_tool(name, args, default_judge=default_judge, default_max_cost_usd=default_max_cost_usd)
+    if name == "pairsort_compare":
+        judge = args.get("judge", default_judge)
+        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        q = str(args.get("question") or "Which is better?")
+        p = await acompare(
+            args["a"],
+            args["b"],
+            q,
+            judge=judge,
+            objective=str(args.get("objective") or ""),
+            max_cost_usd=max_cost,
+        )
+        verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
+        return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
+    if name == "pairsort_sort":
+        judge = args.get("judge", default_judge)
+        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        extra_kw: dict[str, Any] = {}
+        for opt in ("focus_top_k", "coupling", "both_orders"):
+            if opt in args and args[opt] is not None:
+                extra_kw[opt] = args[opt]
+        res = await asort(
+            args["items"],
+            _normalize_questions_arg(args["questions"]),
+            judge=judge,
+            objective=args.get("objective"),
+            budget=args.get("budget"),
+            max_cost_usd=max_cost,
+            **extra_kw,
+        )
+        return _format_sort_output(res, args.get("top"))
+    raise ValueError(f"unknown pairsort tool {name!r}")

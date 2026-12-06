@@ -150,3 +150,85 @@ def test_cli_rejects_shell_split_questions():
     r = subprocess.run([sys.executable, "-m", "pairsort", "sort", "-", "useful=Which", "is", "more", "useful?"],
                        input="a\nb\n", capture_output=True, text=True)
     assert r.returncode != 0 and "split your quotes" in r.stderr
+
+
+# ---------------------------------------------------------------- Cycle 2 DX, builder, IO, CLI tests
+def test_sorter_builder_immutability_and_weighted_tuples():
+    base = pairsort.sorter().judge(longer)
+    b1 = base.by(long=("Which is longer?", 3), short="Which is shorter?")
+    b2 = base.ask("Which is shorter?", name="brevity", weight=2.0)
+    r1 = b1.sort(["a", "bbbb", "cc"])
+    r2 = b2.sort(["a", "bbbb", "cc"])
+    assert r1.dims == ["long", "short"] and r1.shares()["long"] == pytest.approx(0.75)
+    assert r2.dims == ["brevity"]  # base was NOT mutated by b1!
+
+
+def test_as_dimensions_does_not_mutate_inputs():
+    d = Dimension("clarity", "Which is clearer?")
+    out = as_dimensions([d, d])
+    assert [x.name for x in out] == ["clarity", "clarity_2"]
+    assert d.name == "clarity"  # caller's object untouched!
+
+
+def test_as_items_missing_path_long_string_and_io_edge_cases(tmp_path):
+    from pathlib import Path
+
+    with pytest.raises(FileNotFoundError):
+        as_items(Path(tmp_path / "does_not_exist.txt"))
+    with pytest.raises(ValueError, match="not a file"):
+        as_items("x" * 500)
+
+    # id=0 preserved, uppercase .JSON handled, fallback text fields work
+    p = tmp_path / "ITEMS.JSON"
+    p.write_text('[{"id": 0, "name": "Alpha", "summary": "First summary"}, {"id": 1, "content": "Second body"}]', encoding="utf-8")
+    its, _, _ = as_items(p)
+    assert [it.id for it in its] == ["0", "1"]
+    assert its[0].text == "First summary" and its[1].text == "Second body"
+
+
+def test_compare_batches_both_orders_in_one_call():
+    calls = []
+
+    class OneShotBackend(pairsort.JudgeBackend):
+        name = "oneshot"
+        max_questions_per_request = 10
+
+        def _answer(self, state, questions):
+            calls.append(set(questions))
+            return {k: {"A": 0.8 if k == "ab" else 0.2, "B": 0.2 if k == "ab" else 0.8} for k in questions}
+
+    p = pairsort.compare("alpha", "beta", "Which is better?", judge=OneShotBackend())
+    assert len(calls) == 1 and calls[0] == {"ab", "ba"}
+    assert p == pytest.approx(0.8)
+
+
+def test_function_judge_validation_and_reserved_names():
+    assert "questions_and_options" not in pairsort.reserved_names()
+    assert pairsort.compare("a", "b", "Q?", judge=lambda q, a, b: "tie") == pytest.approx(0.5)
+    with pytest.raises(ValueError, match="non-finite"):
+        pairsort.compare("a", "b", "Q?", judge=lambda q, a, b: float("nan"))
+    with pytest.raises(ValueError, match="unrecognized string"):
+        pairsort.compare("a", "b", "Q?", judge=lambda q, a, b: "maybe?")
+
+
+def test_cli_dry_run_budget_and_table_top_and_one_order(tmp_path):
+    # Dry-run on 25 items should use active default_budget (116), not 300!
+    f = tmp_path / "many.txt"
+    f.write_text("\n".join(f"idea {i}" for i in range(25)) + "\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pairsort", "sort", str(f), "Which is better?", "--dry-run"],
+                       capture_output=True, text=True, check=True)
+    assert "116 of 300 pairs" in r.stdout
+
+    # SortResult.table(top=2) truncates rows cleanly
+    res = pairsort.sort(["a", "bbbb", "cc", "ddd"], "Which is longer?", judge=longer, both_orders=False)
+    lines = res.table(top=2).splitlines()
+    assert len(lines) == 4  # header + rule + 2 rows
+    # CLI _summary displays "1 order" when both_orders=False
+    import io as _io
+    from contextlib import redirect_stdout
+    from pairsort.cli import _summary
+
+    buf = _io.StringIO()
+    with redirect_stdout(buf):
+        _summary(res)
+    assert "1 order:" in buf.getvalue()

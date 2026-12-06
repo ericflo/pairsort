@@ -2,14 +2,14 @@
 
 Pipeline (one call to :meth:`PairSorter.sort`):
 
-1. **Schedule** pairs (round robin for small K, else random + Swiss/active).
+1. **Schedule** pairs (round robin for small K, else random + Swiss/active/referee).
 2. **Judge** every scheduled pair on every dimension, in *both* orders, as
    typed Choice questions. All questions that share a state go to the backend
    in one ``system_one`` call.
 3. **Debias + calibrate**: symmetrize the two orders, temperature-scale per
    dimension (if a profile is loaded).
-4. **Couple** each dimension's K x K matrix into posteriors (PKPD Eq.7 or
-   Bradley–Terry).
+4. **Couple** each dimension's K x K matrix into posteriors (PKPD Eq.7,
+   Bradley–Terry, or Wu–Lin–Weng).
 5. **Fuse** dimensions (Option A linear blend; optionally Option B Jev
    meta-judge and/or Option C pairwise meta), tie-break, and decide whether
    to accept or abstain (fetching more pairs if budget allows).
@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -29,9 +30,12 @@ from . import blend as B
 from . import schedule as S
 from .backends.base import Choice, JudgeBackend
 from .calibrate import Profile, apply_temperature
-from .metrics import kendall_tau
 from .couple import Coupled, couple
-from .pairwise import EPS, PairwiseMatrix, symmetrize
+from .metrics import kendall_tau
+from .pairwise import EPS, PairwiseMatrix, position_bias, symmetrize
+
+VALID_FUSIONS = frozenset({"linear", "meta", "pairwise"})
+VALID_COUPLINGS = frozenset({"auto", "pkpd", "bt", "wlw", "winrate"})
 
 
 @dataclass
@@ -81,6 +85,10 @@ PAPER_DIMENSIONS = [
 PRESETS = {"papers": PAPER_DIMENSIONS}
 
 
+def _finite_or_none(v: float) -> float | None:
+    return float(v) if math.isfinite(float(v)) else None
+
+
 @dataclass
 class SortResult:
     items: list[Item]
@@ -127,6 +135,8 @@ class SortResult:
 
     @property
     def best(self):
+        if not self.order:
+            raise ValueError("SortResult is empty")
         return self.sorted[0]
 
     def __iter__(self):
@@ -158,12 +168,56 @@ class SortResult:
         tot = sum(abs(w) for w in self.weights.values()) or 1.0
         return {d: abs(self.weights.get(d, 0.0)) / tot for d in self.dims}
 
-    def table(self, width: int | None = None) -> str:
+    def diagnostics(self) -> dict:
+        """Statistical health diagnostics: position bias, intransitivity, connectivity and model fit RMSE."""
+        per_dim_bias: dict[str, list[float]] = {d: [] for d in self.dims}
+        all_bias: list[float] = []
+        for row in self.audit:
+            if row.get("stage") == "pair" and row.get("q_ab") is not None and row.get("q_ba") is not None:
+                b = float(position_bias(row["q_ab"], row["q_ba"]))
+                if math.isfinite(b):
+                    all_bias.append(b)
+                    if row["dim"] in per_dim_bias:
+                        per_dim_bias[row["dim"]].append(b)
+
+        def _bias_summary(vals: list[float]) -> dict:
+            if not vals:
+                return {"mean": None, "std": None, "n_pairs": 0}
+            arr = np.asarray(vals, dtype=float)
+            return {"mean": round(float(arr.mean()), 5), "std": round(float(arr.std()), 5), "n_pairs": len(vals)}
+
+        intrans = {}
+        comps = {}
+        rmse = {}
+        for d in self.dims:
+            m = self.matrices[d]
+            intrans[d] = _finite_or_none(m.intransitivity_rate())
+            comps[d] = m.connected_components()
+            obs = np.triu(m.observed, 1)
+            if np.any(obs):
+                diff = m.P[obs] - self.per_dim[d].implied()[obs]
+                rmse[d] = round(float(np.sqrt(np.mean(diff * diff))), 5)
+            else:
+                rmse[d] = None
+
+        return {
+            "position_bias": {
+                **_bias_summary(all_bias),
+                "per_dim": {d: _bias_summary(per_dim_bias[d]) for d in self.dims},
+            },
+            "intransitivity_rate": intrans,
+            "connected_components": comps,
+            "coupling_rmse": rmse,
+        }
+
+    def table(self, width: int | None = None, top: int | None = None) -> str:
         """The ranking as a table: P(best) overall, each question's own rank when there are several, then the item."""
         import re as _re
         import shutil
 
         rows = self.rows()
+        if top is not None:
+            rows = rows[:top]
         show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
         multi = len(self.dims) > 1
         idw = min(max((len(r["id"]) for r in rows), default=2), 14)
@@ -186,6 +240,118 @@ class SortResult:
             lines.append("  ".join(cells) + "  " + text)
         return "\n".join(lines)
 
+    def markdown(self, top: int | None = None) -> str:
+        """Render the ranking as a GitHub-Flavored Markdown table."""
+        import re as _re
+
+        rows = self.rows()
+        if top is not None:
+            rows = rows[:top]
+        show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
+        multi = len(self.dims) > 1
+        headers = ["#"] + (["id"] if show_id else []) + ["P(best)"]
+        if multi:
+            shares = self.shares()
+            even = max(shares.values()) - min(shares.values()) < 0.02
+            headers += [d if even else f"{d} ({round(100 * shares[d])}%)" for d in self.dims]
+        headers.append("item")
+        aligns = ["---:"] + ([":---"] if show_id else []) + ["---:"] + (["---:"] * len(self.dims) if multi else []) + [":---"]
+        lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(aligns) + " |"]
+        for r in rows:
+            text = self.items[self.order[r["rank"] - 1]].text.replace("\n", " ").replace("|", "\\|").strip()
+            cells = [str(r["rank"])] + ([r["id"]] if show_id else []) + [f"{r['fused']:.1%}"]
+            if multi:
+                cells += [f"#{r['ranks'][d]}" for d in self.dims]
+            cells.append(text)
+            lines.append("| " + " | ".join(cells) + " |")
+        return "\n".join(lines)
+
+    def _index_of(self, item_ref: str | int) -> int:
+        if isinstance(item_ref, (int, np.integer)):
+            idx = int(item_ref)
+            if 0 <= idx < len(self.items):
+                return idx
+            raise IndexError(f"item index {idx} out of range")
+        for idx, it in enumerate(self.items):
+            if it.id == item_ref:
+                return idx
+        raise KeyError(f"unknown item id {item_ref!r}")
+
+    def win_prob(self, a: str | int, b: str | int, *, ci: bool = False, level: float = 0.95):
+        """Coupled probability ``P(a beats b)``; with ``ci=True`` returns ``(p, lo, hi)`` via Laplace delta method."""
+        from statistics import NormalDist
+        from .calibrate import sigmoid
+
+        ia, ib = self._index_of(a), self._index_of(b)
+        diff = float(self.fused.log_strength[ia] - self.fused.log_strength[ib])
+        p = float(sigmoid(diff))
+        if not ci:
+            return p
+        if not (0.0 < level < 1.0):
+            raise ValueError(f"level must be in (0, 1), got {level!r}")
+        se = self.fused.pair_stderr(ia, ib)
+        if not math.isfinite(se):
+            # Fall back to BT fit on the stored matrices if fused came from PKPD without covariance.
+            bt_dims = {d: couple(self.matrices[d], "bt") for d in self.dims}
+            bt_fused = B.LinearBlend(weights=self.weights or None).fuse(bt_dims, self.dims)[0]
+            se = bt_fused.pair_stderr(ia, ib)
+        z = NormalDist().inv_cdf(0.5 + level / 2.0)
+        return p, float(sigmoid(diff - z * se)), float(sigmoid(diff + z * se))
+
+    def rank_intervals(self, *, level: float = 0.95, n_samples: int = 2000, seed: int = 0) -> dict[str, dict[str, float | int]]:
+        """Bayesian credible rank intervals and epistemic ``p_best`` via correlated Laplace posterior sampling.
+
+        Draws ``theta ~ N(log_strength, cov)`` capturing inter-item correlations
+        and returns ``{item_id: {"rank": int, "lo": int, "hi": int, "p_best": float}}``
+        ordered best-first (ranks are 1-based).
+        """
+        if not (0.0 < level < 1.0):
+            raise ValueError(f"level must be in (0, 1), got {level!r}")
+        K = len(self.items)
+        if K == 0:
+            return {}
+        if K == 1:
+            return {self.items[0].id: {"rank": 1, "lo": 1, "hi": 1, "p_best": 1.0}}
+
+        fused = self.fused
+        cov = fused.cov
+        stderr = fused.stderr
+        if cov is None and stderr is None:
+            bt_dims = {d: couple(self.matrices[d], "bt") for d in self.dims}
+            bt_fused = B.LinearBlend(weights=self.weights or None).fuse(bt_dims, self.dims)[0]
+            cov, stderr = bt_fused.cov, bt_fused.stderr
+
+        rng = np.random.default_rng(seed)
+        mu = np.asarray(fused.log_strength, dtype=float)
+        if cov is not None and cov.shape == (K, K) and np.all(np.isfinite(cov)):
+            eigvals, eigvecs = np.linalg.eigh(0.5 * (cov + cov.T))
+            L = eigvecs * np.sqrt(np.maximum(eigvals, 0.0))[None, :]
+            samples = mu[None, :] + rng.standard_normal((n_samples, K)) @ L.T
+        else:
+            sd = np.where(np.isfinite(stderr), stderr, 0.5) if stderr is not None else np.full(K, 0.5)
+            samples = mu[None, :] + rng.standard_normal((n_samples, K)) * sd[None, :]
+
+        # Compute 1-based rank of each item in every sample: argsort(-samples) gives order per row.
+        ord_s = np.argsort(-samples, axis=1)
+        ranks_s = np.empty_like(ord_s)
+        row_idx = np.arange(n_samples)[:, None]
+        ranks_s[row_idx, ord_s] = np.arange(1, K + 1)[None, :]
+
+        alpha = (1.0 - level) / 2.0
+        lo_q = np.quantile(ranks_s, alpha, axis=0)
+        hi_q = np.quantile(ranks_s, 1.0 - alpha, axis=0)
+        p_best = np.mean(ranks_s == 1, axis=0)
+
+        out: dict[str, dict[str, float | int]] = {}
+        for point_rank, idx in enumerate(self.order, 1):
+            out[self.items[idx].id] = {
+                "rank": point_rank,
+                "lo": int(round(float(lo_q[idx]))),
+                "hi": int(round(float(hi_q[idx]))),
+                "p_best": round(float(p_best[idx]), 4),
+            }
+        return out
+
     def to_dict(self) -> dict:
         return {
             "ranking": self.rows(),
@@ -195,6 +361,7 @@ class SortResult:
             "blend_weights": self.weights,
             "abstained": self.abstained,
             "reason": self.reason,
+            "diagnostics": self.diagnostics(),
             "meta": [m.__dict__ for m in self.meta],
             "usage": self.usage,
             "config": self.config,
@@ -217,11 +384,13 @@ class PairSorter:
     dimensions: what to sort by: a question string, a list of them, ``{name: question}``, dicts, :class:`Dimension`
         objects, or a preset name (``"papers"``).
     objective: the task context every judgment sees (e.g. the research objective).
-    coupling: ``auto`` | ``pkpd`` | ``bt``.
+    coupling: ``auto`` | ``pkpd`` | ``bt`` | ``wlw`` | ``winrate``.
     pair_strategy: ``auto`` | ``round_robin`` | ``random`` | ``swiss`` | ``active``
         | ``referee`` (Jev picks the next most-informative pair, or says STOP).
     max_pairs: hard budget of unique pairs to judge (default: all pairs for
         round robin when K <= max_round_robin, else ~K log2 K).
+    focus_top_k: optional integer; when set with ``active`` scheduling, focus
+        pair selection on identifying and ordering the top-k items.
     adaptive: stop early on diminishing returns — after each batch the ranking
         is re-fit and compared with the previous one; once Kendall tau between
         successive rankings is >= ``tau_threshold`` for ``patience`` batches in
@@ -232,22 +401,24 @@ class PairSorter:
     state_mode: ``pair`` (small state per question), ``shared`` (one state with
         every item — best for Jev servers) or ``auto`` (backend preference).
     profile: a :class:`~pairsort.calibrate.Profile` with temperatures + blend weights.
+    norm: per-dimension normalizer before blending: ``z`` | ``rankgauss`` | ``none``.
     fusion: any of ``linear`` (always), ``meta`` (Option B), ``pairwise`` (Option C),
         combined with ``+`` e.g. ``"linear+meta+pairwise"``.
     tau, delta: abstain when fused top posterior < tau or top-2 gap < delta.
-    refine_rounds: on abstain, fetch more pairs / run pairwise meta this many times.
+    refine_rounds: on abstain, fetch more pairs (within budget) or run pairwise meta this many times.
     tie_break: dimension priority for exact ties (default: dimension order).
     """
 
     def __init__(
         self,
-        backend: "JudgeBackend | str | callable | None" = None,
+        backend: JudgeBackend | str | Callable | None = None,
         dimensions=None,
         objective: str = "",
         *,
         coupling: str = "auto",
         pair_strategy: str = "auto",
         max_pairs: int | None = None,
+        focus_top_k: int | None = None,
         adaptive: bool | None = None,
         tau_threshold: float = 0.98,
         patience: int = 2,
@@ -257,6 +428,7 @@ class PairSorter:
         both_orders: bool = True,
         state_mode: str = "auto",
         profile: Profile | None = None,
+        norm: str = "z",
         fusion: str = "linear",
         meta_top_m: int = 5,
         meta_alpha: float = 0.5,
@@ -270,17 +442,23 @@ class PairSorter:
         seed: int = 0,
         progress=None,
         on_round=None,
+        on_event: Callable[[dict], None] | None = None,
     ):
         from .api import as_dimensions, as_judge
 
         self.backend = as_judge(backend)
         self.dimensions = as_dimensions(dimensions)
         self.objective = objective
+        if coupling not in VALID_COUPLINGS:
+            raise ValueError(f"unknown coupling method {coupling!r}; valid: {sorted(VALID_COUPLINGS)}")
         self.coupling = coupling
         if pair_strategy.replace("-", "_") not in ("auto",) + S.STRATEGIES:
             raise ValueError(f"unknown pair strategy {pair_strategy!r}")
         self.pair_strategy = pair_strategy.replace("-", "_")
         self.max_pairs = max_pairs
+        if focus_top_k is not None and focus_top_k < 1:
+            raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
+        self.focus_top_k = focus_top_k
         self.adaptive = adaptive
         self.tau_threshold = tau_threshold
         self.patience = patience
@@ -288,9 +466,18 @@ class PairSorter:
         self.referee_candidates = referee_candidates
         self.min_pairs = min_pairs
         self.both_orders = both_orders
+        if state_mode not in ("auto", "pair", "shared"):
+            raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
         self.state_mode = state_mode
         self.profile = profile or Profile()
-        self.fusion = set(fusion.replace(",", "+").split("+")) | {"linear"}
+        if norm not in B.NORMALIZERS:
+            raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
+        self.norm = norm
+        tokens = {t.strip().lower() for t in fusion.replace(",", "+").split("+") if t.strip()}
+        unknown_fusions = tokens - VALID_FUSIONS
+        if unknown_fusions:
+            raise ValueError(f"unknown fusion stage(s) {sorted(unknown_fusions)!r}; valid: {sorted(VALID_FUSIONS)}")
+        self.fusion = tokens | {"linear"}
         self.meta_top_m = meta_top_m
         self.meta_alpha = meta_alpha
         self.close_margin = close_margin
@@ -303,6 +490,11 @@ class PairSorter:
         self.seed = seed
         self.progress = progress or (lambda msg: None)
         self.on_round = on_round  # callback(pairs_used, fused Coupled) after every batch
+        self.on_event = on_event  # structured observability callback(event_dict)
+
+    def _emit(self, event_type: str, **payload) -> None:
+        if self.on_event is not None:
+            self.on_event({"type": event_type, **payload})
 
     # ------------------------------------------------------------------
     @property
@@ -348,55 +540,133 @@ class PairSorter:
                     return self.objective or "Compare the two options."
                 return f"{self.objective}\n\n{d.context}" if self.objective else d.context
 
+        # Precompute serialized state key once per dimension (avoids O(|pairs| * |state|) JSON dumps).
+        dim_states = []
         groups: dict[str, tuple[object, dict[str, Choice]]] = {}
+        for d in self.dimensions:
+            st = state_for(d)
+            gkey = json.dumps(st, sort_keys=True, default=str)
+            dim_states.append((d, gkey))
+            if gkey not in groups:
+                groups[gkey] = (st, {})
+
         plan = {}
         for i, j in pairs:
             orders = [(i, j), (j, i)] if self.both_orders else [((i, j) if rng.random() < 0.5 else (j, i))]
             plan[(i, j)] = orders
-            for d in self.dimensions:
-                st = state_for(d)
-                gkey = json.dumps(st, sort_keys=True, default=str)
-                if gkey not in groups:
-                    groups[gkey] = (st, {})
-                for a, b in orders:  # noqa: B007
-                    groups[gkey][1][f"{d.name}|{a}|{b}"] = Choice(d.instructions, {"A": opt(a), "B": opt(b)})
+            for d, gkey in dim_states:
+                qmap = groups[gkey][1]
+                for a, b in orders:
+                    qmap[f"{d.name}|{a}|{b}"] = Choice(d.instructions, {"A": opt(a), "B": opt(b)})
         return list(groups.values()), plan
+
+    def _record_judgments(self, items, plan, ans, mats, audit) -> None:
+        for (i, j), orders in plan.items():
+            for d in self.dims:
+                T = self.profile.temperature(d)
+                if self.both_orders:
+                    q_ij = float(ans[f"{d}|{i}|{j}"]["A"])
+                    q_ji = float(ans[f"{d}|{j}|{i}"]["A"])
+                    p = float(np.clip(symmetrize(q_ij, q_ji), 0.0, 1.0))
+                else:
+                    a, b = orders[0]
+                    q = float(ans[f"{d}|{a}|{b}"]["A"])
+                    q_ij, q_ji = (q, None) if a == i else (None, q)
+                    p = float(np.clip(q if a == i else 1.0 - q, 0.0, 1.0))
+                p_cal = float(np.clip(apply_temperature(p, T), 0.0, 1.0)) if T != 1.0 else p
+                mats[d].add(i, j, p_cal)
+                audit.append({
+                    "stage": "pair",
+                    "dim": d,
+                    "a": items[i].id,
+                    "b": items[j].id,
+                    "q_ab": q_ij,
+                    "q_ba": q_ji,
+                    "p_sym": p,
+                    "p": p_cal,
+                    "T": T,
+                })
 
     def _judge(self, items, pairs, mats, audit, rng) -> None:
         if not pairs:
             return
         groups, plan = self._questions(items, pairs, rng)
         n_q = sum(len(q) for _, q in groups)
-        self.progress(f"judging {len(pairs)} pairs x {len(self.dimensions)} question{'s' if len(self.dimensions) > 1 else ''} x "
-                      f"{2 if self.both_orders else 1} orders = {n_q} judgments")
+        self.progress(
+            f"judging {len(pairs)} pairs x {len(self.dimensions)} question{'s' if len(self.dimensions) > 1 else ''} x "
+            f"{2 if self.both_orders else 1} orders = {n_q} judgments"
+        )
+        self._emit("batch_start", pairs=len(pairs), judgments=n_q)
         ans = {}
         for res in self.backend.system_one_many(groups):
             ans.update(res)
-        for (i, j), orders in plan.items():
-            for d in self.dims:
-                T = self.profile.temperature(d)
-                if self.both_orders:
-                    q_ij = ans[f"{d}|{i}|{j}"]["A"]
-                    q_ji = ans[f"{d}|{j}|{i}"]["A"]
-                    p = float(symmetrize(q_ij, q_ji))
-                else:
-                    a, b = orders[0]
-                    q = ans[f"{d}|{a}|{b}"]["A"]
-                    q_ij, q_ji = (q, None) if a == i else (None, q)
-                    p = q if a == i else 1 - q
-                p_cal = float(apply_temperature(p, T)) if T != 1.0 else p
-                mats[d].add(i, j, p_cal)
-                audit.append({"stage": "pair", "dim": d, "a": items[i].id, "b": items[j].id,
-                              "q_ab": q_ij, "q_ba": q_ji, "p_sym": p, "p": p_cal, "T": T})
+        self._record_judgments(items, plan, ans, mats, audit)
+        self._emit("batch_done", pairs=len(pairs), judgments=n_q)
+
+    async def _ajudge(self, items, pairs, mats, audit, rng) -> None:
+        if not pairs:
+            return
+        groups, plan = self._questions(items, pairs, rng)
+        n_q = sum(len(q) for _, q in groups)
+        self.progress(
+            f"judging {len(pairs)} pairs x {len(self.dimensions)} question{'s' if len(self.dimensions) > 1 else ''} x "
+            f"{2 if self.both_orders else 1} orders = {n_q} judgments"
+        )
+        self._emit("batch_start", pairs=len(pairs), judgments=n_q)
+        ans = {}
+        for res in await self.backend.asystem_one_many(groups):
+            ans.update(res)
+        self._record_judgments(items, plan, ans, mats, audit)
+        self._emit("batch_done", pairs=len(pairs), judgments=n_q)
 
     def _couple_all(self, mats) -> dict[str, Coupled]:
         return {d: couple(mats[d], self.coupling, eps=self.eps, max_pkpd_k=self.max_round_robin) for d in self.dims}
 
     def _fuse(self, per_dim):
         rel = {d.name: float(d.weight) for d in self.dimensions}
-        blend = B.LinearBlend(weights=self.profile.blend_weights or None, bias=self.profile.blend_bias,
-                              relative=rel if len(set(rel.values())) > 1 else None)
+        blend = B.LinearBlend(
+            weights=self.profile.blend_weights or None,
+            bias=self.profile.blend_bias,
+            relative=rel if len(set(rel.values())) > 1 else None,
+            norm=self.norm,
+        )
         return blend.fuse(per_dim, self.dims)
+
+    def _apply_meta(self, items, per_dim, fused, audit, metas):
+        if "meta" in self.fusion:
+            fused, mres = B.meta_judge(
+                self.backend, self.objective, items, per_dim, self.dims, fused,
+                top_m=self.meta_top_m, alpha=self.meta_alpha,
+            )
+            metas.append(mres)
+            audit.append({"stage": "meta", "candidates": [items[i].id for i in mres.candidates], "probs": mres.probs})
+            self._emit("meta", kind="meta", changed=mres.changed)
+        if "pairwise" in self.fusion:
+            cpairs = B.close_pairs(fused, top_n=max(self.meta_top_m, 2), margin=self.close_margin)
+            fused, mres, rows = B.pairwise_meta(self.backend, self.objective, items, per_dim, self.dims, fused, cpairs)
+            metas.append(mres)
+            audit.extend(rows)
+            self._emit("meta", kind="pairwise-meta", pairs=len(cpairs), changed=mres.changed)
+        return fused
+
+    async def _aapply_meta(self, items, per_dim, fused, audit, metas):
+        if "meta" in self.fusion:
+            fused, mres = await B.ameta_judge(
+                self.backend, self.objective, items, per_dim, self.dims, fused,
+                top_m=self.meta_top_m, alpha=self.meta_alpha,
+            )
+            metas.append(mres)
+            audit.append({"stage": "meta", "candidates": [items[i].id for i in mres.candidates], "probs": mres.probs})
+            self._emit("meta", kind="meta", changed=mres.changed)
+        if "pairwise" in self.fusion:
+            cpairs = B.close_pairs(fused, top_n=max(self.meta_top_m, 2), margin=self.close_margin)
+            fused, mres, rows = await B.apairwise_meta(
+                self.backend, self.objective, items, per_dim, self.dims, fused, cpairs
+            )
+            metas.append(mres)
+            audit.extend(rows)
+            self._emit("meta", kind="pairwise-meta", pairs=len(cpairs), changed=mres.changed)
+        return fused
 
     def _abstain(self, fused: Coupled) -> tuple[bool, str]:
         top = float(fused.posterior.max())
@@ -407,154 +677,66 @@ class PairSorter:
             return True, f"top-2 gap {g:.3f} < delta {self.delta}"
         return False, f"accepted: top posterior {top:.3f}, gap {g:.3f}"
 
-    # ------------------------------------------------------------------
-    def sort(self, items, pairs=None) -> SortResult:
-        """Sort ``items``. ``pairs`` (optional) fixes the exact set of (i, j) index pairs to judge —
-        e.g. to have a second judge re-judge the pairs a first judge's adaptive schedule chose."""
-        from .api import as_items
+    def _warm_start_pairs(self, k: int, n_pairs: int, rng) -> list[tuple[int, int]]:
+        """Initial batch for adaptive schedules: a connected path/cycle when budget allows,
+        else a balanced random matching."""
+        if n_pairs >= k - 1 and k >= 3:
+            perm = rng.permutation(k).tolist()
+            out: list[tuple[int, int]] = []
+            seen: set[tuple[int, int]] = set()
+            for a, b in zip(perm, perm[1:]):
+                p = (a, b) if a < b else (b, a)
+                if p not in seen:
+                    seen.add(p)
+                    out.append(p)
+            if len(out) < n_pairs:
+                close_edge = (perm[-1], perm[0]) if perm[-1] < perm[0] else (perm[0], perm[-1])
+                if close_edge not in seen:
+                    seen.add(close_edge)
+                    out.append(close_edge)
+            if len(out) < n_pairs:
+                out.extend(S.random_pairs(k, n_pairs - len(out), seed=int(rng.integers(1 << 31)), exclude=seen))
+            return out[:n_pairs]
+        return S.random_pairs(k, n_pairs, seed=self.seed)
 
-        items, originals, _extra = as_items(items)
+    def _build_result(
+        self,
+        *,
+        items,
+        originals,
+        mats,
+        per_dim,
+        fused,
+        Z,
+        w,
+        abstained,
+        reason,
+        audit,
+        metas,
+        asked,
+        total,
+        strategy,
+        budget,
+        adaptive,
+        stop_reason,
+        history,
+        usage_before,
+    ) -> SortResult:
         K = len(items)
-        if K < 2:
-            raise ValueError("need at least two items")
-        rng = np.random.default_rng(self.seed)
-        mats = {d: PairwiseMatrix(K) for d in self.dims}
-        audit: list[dict] = []
-        asked: set[tuple[int, int]] = set()
-        strategy = "fixed" if pairs is not None else self._strategy(K)
-        total = K * (K - 1) // 2
-        if pairs is not None:
-            pairs = [(min(a, b), max(a, b)) for a, b in pairs]
-            budget = len(set(pairs))
-        else:
-            budget = min(self.max_pairs or S.default_budget(K, strategy), total)
-        adaptive = (self.adaptive if self.adaptive is not None else strategy != "round_robin") and strategy != "fixed"
-        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
-        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
-        self.progress(f"{K} items, {len(self.dims)} question{'s' if len(self.dims) > 1 else ''}, strategy={strategy}, "
-                      f"max {budget}/{total} pairs, adaptive={'on' if adaptive else 'off'}")
-
-        def run(pairs):
-            pairs = [p for p in pairs if p not in asked][: budget - len(asked)]
-            self._judge(items, pairs, mats, audit, rng)
-            asked.update(pairs)
-            return pairs
-
-        history: list[dict] = []
-        prev_ls = None
-        stable = 0
-        stop_reason = None
-        rr_queue = S.round_robin(K)
-        if strategy == "round_robin" and budget < total:
-            rng.shuffle(rr_queue)
-        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
-        first = True
-        while len(asked) < budget:
-            # ---- choose the next batch -----------------------------------
-            if strategy == "fixed":
-                nxt = [p for p in dict.fromkeys(pairs) if p not in asked]
-            elif strategy == "round_robin":
-                n = (budget - len(asked)) if not adaptive else batch
-                nxt = [p for p in rr_queue if p not in asked][:n]
-            elif strategy == "random":
-                nxt = [p for p in rnd_queue if p not in asked][:batch]
-            elif first:  # adaptive strategies warm-start with a random matching
-                nxt = S.random_pairs(K, min(budget, max(batch, K // 2)), seed=self.seed)
-            else:
-                fused_now = self._fuse(self._couple_all_bt(mats))[0]
-                fused_now.stderr = np.sqrt(np.mean([per_dim_now[d].stderr ** 2 for d in self.dims], axis=0))
-                n = min(batch, budget - len(asked))
-                if strategy == "swiss":
-                    nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
-                elif strategy == "active":
-                    nxt = S.active_pairs(fused_now, asked, n)
-                else:  # referee
-                    cands = S.active_pairs(fused_now, asked, self.referee_candidates)
-                    nxt, verdict = B.referee(self.backend, self.objective, items, fused_now, cands, asked, total,
-                                             history, n)
-                    audit.append({"stage": "referee", **verdict})
-                    if verdict["stop"]:
-                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
-                        break
-                if not nxt:
-                    nxt = S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
-            first = False
-            if not nxt:
-                stop_reason = "no unasked pairs left"
-                break
-            run(nxt)
-            # ---- re-fit + diminishing-returns check ------------------------
-            per_dim_now = self._couple_all_bt(mats)
-            fused_round = self._fuse(per_dim_now)[0]
-            ls = fused_round.log_strength
-            if self.on_round:
-                self.on_round(len(asked), fused_round)
-            tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
-            topk = min(3, K)
-            overlap = (len(set(np.argsort(-prev_ls)[:topk]) & set(np.argsort(-ls)[:topk])) / topk
-                       if prev_ls is not None else float("nan"))
-            history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
-            audit.append({"stage": "round", "pairs_used": len(asked), "pairs_possible": total,
-                          "tau_vs_prev": tau, "top3_overlap": overlap})
-            self.progress(f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}" if prev_ls is not None
-                          else f"  {len(asked):>4}/{total} pairs")
-            prev_ls = ls
-            if adaptive and not math.isnan(tau) and len(asked) >= min_pairs:
-                stable = stable + 1 if tau >= self.tau_threshold else 0
-                if stable >= self.patience:
-                    stop_reason = (f"diminishing returns: Kendall tau between successive rankings >= "
-                                   f"{self.tau_threshold} for {self.patience} rounds")
-                    break
-        if stop_reason is None:
-            stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
-        audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
-        self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
-
-        per_dim = self._couple_all(mats)
-        fused, Z, w = self._fuse(per_dim)
-        metas = []
-        if "meta" in self.fusion:
-            fused, mres = B.meta_judge(self.backend, self.objective, items, per_dim, self.dims, fused,
-                                       top_m=self.meta_top_m, alpha=self.meta_alpha)
-            metas.append(mres)
-            audit.append({"stage": "meta", "candidates": [items[i].id for i in mres.candidates], "probs": mres.probs})
-        if "pairwise" in self.fusion:
-            pairs = B.close_pairs(fused, top_n=max(self.meta_top_m, 2), margin=self.close_margin)
-            fused, mres, rows = B.pairwise_meta(self.backend, self.objective, items, per_dim, self.dims, fused, pairs)
-            metas.append(mres)
-            audit.extend(rows)
-
-        abstained, reason = self._abstain(fused)
-        rounds = 0
-        while abstained and rounds < self.refine_rounds:
-            rounds += 1
-            top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
-            fresh = [(min(a, b), max(a, b)) for n, a in enumerate(top) for b in top[n + 1 :]
-                     if (min(a, b), max(a, b)) not in asked]
-            if fresh:
-                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {len(top)}")
-                run(fresh)
-                per_dim = self._couple_all(mats)
-                fused, Z, w = self._fuse(per_dim)
-            else:
-                self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
-                fused, mres, rows = B.pairwise_meta(self.backend, self.objective, items, per_dim, self.dims, fused,
-                                                    [(int(fused.order[0]), int(fused.order[1]))])
-                metas.append(mres)
-                audit.extend(rows)
-            audit.append({"stage": "refine", "round": rounds, "reason": reason})
-            abstained, reason = self._abstain(fused)
-
-        # final order with tie-break by dimension priority
         prio = [d for d in self.tie_break if d in per_dim]
         keys = [tuple([-round(float(fused.posterior[i]), 9)] + [-float(per_dim[d].posterior[i]) for d in prio]) for i in range(K)]
         order = sorted(range(K), key=lambda i: keys[i])
 
-        usage = self.backend.usage.as_dict()
+        usage_after = self.backend.usage.as_dict()
+        usage = {k: usage_after[k] - usage_before[k] for k in usage_after}
         usage["pairs"] = len(asked)
         usage["pairs_possible"] = total
-        usage["judgments"] = sum(1 for a in audit if a.get("stage") == "pair") * (2 if self.both_orders else 1)
-        return SortResult(
+        n_pair_j = sum(1 for a in audit if a.get("stage") == "pair") * (2 if self.both_orders else 1)
+        n_meta_j = sum(2 for a in audit if a.get("stage") in ("meta", "pairwise-meta"))
+        n_ref_j = sum(1 for a in audit if a.get("stage") == "referee")
+        usage["judgments"] = n_pair_j + n_meta_j + n_ref_j
+
+        res = SortResult(
             originals=originals,
             items=items,
             dims=self.dims,
@@ -573,12 +755,14 @@ class PairSorter:
                 "objective": self.objective,
                 "pair_strategy": strategy,
                 "max_pairs": budget,
+                "focus_top_k": self.focus_top_k,
                 "adaptive": adaptive,
                 "tau_threshold": self.tau_threshold,
                 "patience": self.patience,
                 "stop_reason": stop_reason,
                 "history": history,
                 "coupling": self.coupling,
+                "norm": self.norm,
                 "fusion": "+".join(sorted(self.fusion)),
                 "both_orders": self.both_orders,
                 "state_mode": "shared" if self._shared() else "pair",
@@ -588,9 +772,549 @@ class PairSorter:
             },
             meta=metas,
         )
+        self._emit("done", pairs=len(asked), abstained=abstained, cost_usd=usage.get("cost_usd", 0.0))
+        return res
+
+    def _single_item_result(self, items, originals, mats, pairs, usage_before) -> SortResult:
+        per_dim = self._couple_all(mats)
+        fused, Z, w = self._fuse(per_dim)
+        audit = [{"stage": "stop", "reason": "single item", "pairs_used": 0, "pairs_possible": 0}]
+        return self._build_result(
+            items=items,
+            originals=originals,
+            mats=mats,
+            per_dim=per_dim,
+            fused=fused,
+            Z=Z,
+            w=w,
+            abstained=False,
+            reason="single item",
+            audit=audit,
+            metas=[],
+            asked=set(),
+            total=0,
+            strategy="fixed" if pairs is not None else self._strategy(1),
+            budget=0,
+            adaptive=False,
+            stop_reason="single item",
+            history=[],
+            usage_before=usage_before,
+        )
+
+    # ------------------------------------------------------------------
+    def sort(self, items, pairs=None) -> SortResult:
+        """Sort ``items``. ``pairs`` (optional) fixes the exact set of (i, j) index pairs to judge —
+        e.g. to have a second judge re-judge the pairs a first judge's adaptive schedule chose."""
+        from .api import FunctionJudge, as_items
+
+        items, originals, _extra = as_items(items)
+        K = len(items)
+        if K == 0:
+            raise ValueError("need at least one item")
+        usage_before = self.backend.usage.as_dict()
+        mats = {d: PairwiseMatrix(K) for d in self.dims}
+        if K == 1:
+            return self._single_item_result(items, originals, mats, pairs, usage_before)
+
+        rng = np.random.default_rng(self.seed)
+        audit: list[dict] = []
+        asked: set[tuple[int, int]] = set()
+        strategy = "fixed" if pairs is not None else self._strategy(K)
+        total = K * (K - 1) // 2
+        if pairs is not None:
+            pairs = [(min(a, b), max(a, b)) for a, b in pairs]
+            budget = len(set(pairs))
+        else:
+            budget = min(self.max_pairs if self.max_pairs is not None else S.default_budget(K, strategy), total)
+        adaptive = (self.adaptive if self.adaptive is not None else strategy != "round_robin") and strategy != "fixed"
+        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
+        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
+        self.progress(
+            f"{K} items, {len(self.dims)} question{'s' if len(self.dimensions) > 1 else ''}, strategy={strategy}, "
+            f"max {budget}/{total} pairs, adaptive={'on' if adaptive else 'off'}"
+        )
+        self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
+
+        def run(batch_pairs):
+            batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
+            self._judge(items, batch_pairs, mats, audit, rng)
+            asked.update(batch_pairs)
+            return batch_pairs
+
+        history: list[dict] = []
+        prev_ls = None
+        fused_now: Coupled | None = None
+        stable = 0
+        stop_reason = None
+        rr_queue = S.round_robin(K) if strategy == "round_robin" else []
+        if strategy == "round_robin" and budget < total:
+            rng.shuffle(rr_queue)
+        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
+        first = True
+        while len(asked) < budget:
+            if strategy == "fixed":
+                nxt = [p for p in dict.fromkeys(pairs) if p not in asked]
+            elif strategy == "round_robin":
+                n = (budget - len(asked)) if not adaptive else batch
+                nxt = [p for p in rr_queue if p not in asked][:n]
+            elif strategy == "random":
+                nxt = [p for p in rnd_queue if p not in asked][:batch]
+            elif first:
+                init_n = min(budget, max(batch, K // 2))
+                nxt = self._warm_start_pairs(K, init_n, rng)
+            else:
+                assert fused_now is not None
+                n = min(batch, budget - len(asked))
+                if strategy == "swiss":
+                    nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
+                elif strategy == "active":
+                    nxt = S.active_pairs(fused_now, asked, n, focus_top_k=self.focus_top_k)
+                else:  # referee
+                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                    nxt, verdict = B.referee(
+                        self.backend, self.objective, items, fused_now, cands, asked, total, history, n
+                    )
+                    audit.append({"stage": "referee", **verdict})
+                    self._emit("referee", **verdict)
+                    if verdict["stop"]:
+                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                        break
+                if not nxt:
+                    nxt = S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+            first = False
+            if not nxt:
+                stop_reason = "no unasked pairs left"
+                break
+            run(nxt)
+            per_dim_now = self._couple_all_bt(mats)
+            fused_now = self._fuse(per_dim_now)[0]
+            ls = fused_now.log_strength
+            if self.on_round:
+                self.on_round(len(asked), fused_now)
+            tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
+            topk = min(3, K)
+            overlap = (
+                len(set(np.argsort(-prev_ls, kind="stable")[:topk]) & set(np.argsort(-ls, kind="stable")[:topk])) / topk
+                if prev_ls is not None
+                else float("nan")
+            )
+            history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
+            audit.append({
+                "stage": "round",
+                "pairs_used": len(asked),
+                "pairs_possible": total,
+                "tau_vs_prev": tau,
+                "top3_overlap": overlap,
+            })
+            self._emit("round", pairs_used=len(asked), pairs_possible=total, tau_vs_prev=tau, top3_overlap=overlap)
+            self.progress(
+                f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}"
+                if prev_ls is not None
+                else f"  {len(asked):>4}/{total} pairs"
+            )
+            prev_ls = ls
+            if adaptive and not math.isnan(tau) and len(asked) >= min_pairs:
+                stable = stable + 1 if tau >= self.tau_threshold else 0
+                if stable >= self.patience:
+                    stop_reason = (
+                        f"diminishing returns: Kendall tau between successive rankings >= "
+                        f"{self.tau_threshold} for {self.patience} rounds"
+                    )
+                    break
+        if stop_reason is None:
+            stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
+        audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
+        self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
+
+        per_dim = self._couple_all(mats)
+        fused, Z, w = self._fuse(per_dim)
+        metas: list = []
+        fused = self._apply_meta(items, per_dim, fused, audit, metas)
+
+        abstained, reason = self._abstain(fused)
+        rounds = 0
+        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
+        while abstained and rounds < self.refine_rounds:
+            rounds += 1
+            remaining = budget - len(asked)
+            fresh = []
+            if remaining > 0:
+                top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
+                fresh = [
+                    (min(a, b), max(a, b))
+                    for n_idx, a in enumerate(top)
+                    for b in top[n_idx + 1 :]
+                    if (min(a, b), max(a, b)) not in asked
+                ][:remaining]
+            if fresh:
+                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {len(top)}")
+                run(fresh)
+                per_dim = self._couple_all(mats)
+                fused, Z, w = self._fuse(per_dim)
+                fused = self._apply_meta(items, per_dim, fused, audit, metas)
+            elif can_pair_meta:
+                self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
+                fused, mres, rows = B.pairwise_meta(
+                    self.backend, self.objective, items, per_dim, self.dims, fused,
+                    [(int(fused.order[0]), int(fused.order[1]))],
+                )
+                metas.append(mres)
+                audit.extend(rows)
+            else:
+                break
+            audit.append({"stage": "refine", "round": rounds, "reason": reason})
+            abstained, reason = self._abstain(fused)
+
+        return self._build_result(
+            items=items, originals=originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+            abstained=abstained, reason=reason, audit=audit, metas=metas, asked=asked, total=total,
+            strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=stop_reason,
+            history=history, usage_before=usage_before,
+        )
+
+    async def asort(self, items, pairs=None) -> SortResult:
+        """Async counterpart to :meth:`sort` (non-blocking I/O via ``backend.asystem_one_many``)."""
+        from .api import FunctionJudge, as_items
+
+        items, originals, _extra = as_items(items)
+        K = len(items)
+        if K == 0:
+            raise ValueError("need at least one item")
+        usage_before = self.backend.usage.as_dict()
+        mats = {d: PairwiseMatrix(K) for d in self.dims}
+        if K == 1:
+            return self._single_item_result(items, originals, mats, pairs, usage_before)
+
+        rng = np.random.default_rng(self.seed)
+        audit: list[dict] = []
+        asked: set[tuple[int, int]] = set()
+        strategy = "fixed" if pairs is not None else self._strategy(K)
+        total = K * (K - 1) // 2
+        if pairs is not None:
+            pairs = [(min(a, b), max(a, b)) for a, b in pairs]
+            budget = len(set(pairs))
+        else:
+            budget = min(self.max_pairs if self.max_pairs is not None else S.default_budget(K, strategy), total)
+        adaptive = (self.adaptive if self.adaptive is not None else strategy != "round_robin") and strategy != "fixed"
+        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
+        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
+        self.progress(
+            f"{K} items, {len(self.dims)} question{'s' if len(self.dimensions) > 1 else ''}, strategy={strategy}, "
+            f"max {budget}/{total} pairs, adaptive={'on' if adaptive else 'off'}"
+        )
+        self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
+
+        async def arun(batch_pairs):
+            batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
+            await self._ajudge(items, batch_pairs, mats, audit, rng)
+            asked.update(batch_pairs)
+            return batch_pairs
+
+        history: list[dict] = []
+        prev_ls = None
+        fused_now: Coupled | None = None
+        stable = 0
+        stop_reason = None
+        rr_queue = S.round_robin(K) if strategy == "round_robin" else []
+        if strategy == "round_robin" and budget < total:
+            rng.shuffle(rr_queue)
+        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
+        first = True
+        while len(asked) < budget:
+            if strategy == "fixed":
+                nxt = [p for p in dict.fromkeys(pairs) if p not in asked]
+            elif strategy == "round_robin":
+                n = (budget - len(asked)) if not adaptive else batch
+                nxt = [p for p in rr_queue if p not in asked][:n]
+            elif strategy == "random":
+                nxt = [p for p in rnd_queue if p not in asked][:batch]
+            elif first:
+                init_n = min(budget, max(batch, K // 2))
+                nxt = self._warm_start_pairs(K, init_n, rng)
+            else:
+                assert fused_now is not None
+                n = min(batch, budget - len(asked))
+                if strategy == "swiss":
+                    nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
+                elif strategy == "active":
+                    nxt = S.active_pairs(fused_now, asked, n, focus_top_k=self.focus_top_k)
+                else:  # referee
+                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                    nxt, verdict = await B.areferee(
+                        self.backend, self.objective, items, fused_now, cands, asked, total, history, n
+                    )
+                    audit.append({"stage": "referee", **verdict})
+                    self._emit("referee", **verdict)
+                    if verdict["stop"]:
+                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                        break
+                if not nxt:
+                    nxt = S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+            first = False
+            if not nxt:
+                stop_reason = "no unasked pairs left"
+                break
+            await arun(nxt)
+            per_dim_now = self._couple_all_bt(mats)
+            fused_now = self._fuse(per_dim_now)[0]
+            ls = fused_now.log_strength
+            if self.on_round:
+                self.on_round(len(asked), fused_now)
+            tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
+            topk = min(3, K)
+            overlap = (
+                len(set(np.argsort(-prev_ls, kind="stable")[:topk]) & set(np.argsort(-ls, kind="stable")[:topk])) / topk
+                if prev_ls is not None
+                else float("nan")
+            )
+            history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
+            audit.append({
+                "stage": "round",
+                "pairs_used": len(asked),
+                "pairs_possible": total,
+                "tau_vs_prev": tau,
+                "top3_overlap": overlap,
+            })
+            self._emit("round", pairs_used=len(asked), pairs_possible=total, tau_vs_prev=tau, top3_overlap=overlap)
+            self.progress(
+                f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}"
+                if prev_ls is not None
+                else f"  {len(asked):>4}/{total} pairs"
+            )
+            prev_ls = ls
+            if adaptive and not math.isnan(tau) and len(asked) >= min_pairs:
+                stable = stable + 1 if tau >= self.tau_threshold else 0
+                if stable >= self.patience:
+                    stop_reason = (
+                        f"diminishing returns: Kendall tau between successive rankings >= "
+                        f"{self.tau_threshold} for {self.patience} rounds"
+                    )
+                    break
+        if stop_reason is None:
+            stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
+        audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
+        self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
+
+        per_dim = self._couple_all(mats)
+        fused, Z, w = self._fuse(per_dim)
+        metas: list = []
+        fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
+
+        abstained, reason = self._abstain(fused)
+        rounds = 0
+        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
+        while abstained and rounds < self.refine_rounds:
+            rounds += 1
+            remaining = budget - len(asked)
+            fresh = []
+            if remaining > 0:
+                top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
+                fresh = [
+                    (min(a, b), max(a, b))
+                    for n_idx, a in enumerate(top)
+                    for b in top[n_idx + 1 :]
+                    if (min(a, b), max(a, b)) not in asked
+                ][:remaining]
+            if fresh:
+                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {len(top)}")
+                await arun(fresh)
+                per_dim = self._couple_all(mats)
+                fused, Z, w = self._fuse(per_dim)
+                fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
+            elif can_pair_meta:
+                self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
+                fused, mres, rows = await B.apairwise_meta(
+                    self.backend, self.objective, items, per_dim, self.dims, fused,
+                    [(int(fused.order[0]), int(fused.order[1]))],
+                )
+                metas.append(mres)
+                audit.extend(rows)
+            else:
+                break
+            audit.append({"stage": "refine", "round": rounds, "reason": reason})
+            abstained, reason = self._abstain(fused)
+
+        return self._build_result(
+            items=items, originals=originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+            abstained=abstained, reason=reason, audit=audit, metas=metas, asked=asked, total=total,
+            strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=stop_reason,
+            history=history, usage_before=usage_before,
+        )
 
     def _couple_all_bt(self, mats):
         return {d: couple(mats[d], "bt") for d in self.dims}
+
+    # ------------------------------------------------------------------
+    def _prepare_insert(self, result: SortResult, new_items, pairs_per_item: int | None):
+        from .api import as_items
+
+        if result.dims != self.dims:
+            raise ValueError(f"dimension mismatch: existing result has {result.dims}, sorter has {self.dims}")
+        new_its, new_origs, _ = as_items(new_items)
+        if not new_its:
+            raise ValueError("new_items must not be empty")
+        existing_ids = {it.id for it in result.items}
+        # Re-number auto-generated itemN ids if they collide with existing items.
+        import re as _re
+
+        dedup_new: list[Item] = []
+        next_num = len(result.items) + 1
+        for it in new_its:
+            if it.id in existing_ids:
+                if _re.fullmatch(r"item\d+", it.id):
+                    while f"item{next_num}" in existing_ids:
+                        next_num += 1
+                    it = Item(f"item{next_num}", it.text, meta=dict(it.meta))
+                else:
+                    raise ValueError(f"duplicate item id {it.id!r} already exists in result")
+            existing_ids.add(it.id)
+            dedup_new.append(it)
+
+        K0 = len(result.items)
+        M = len(dedup_new)
+        K = K0 + M
+        all_items = list(result.items) + dedup_new
+        base_origs = result.originals if result.originals is not None else [it.text for it in result.items]
+        all_originals = list(base_origs) + list(new_origs)
+
+        # Expand existing PairwiseMatrix objects without discarding any prior observations.
+        mats: dict[str, PairwiseMatrix] = {}
+        asked: set[tuple[int, int]] = set()
+        for d in self.dims:
+            old_m = result.matrices[d]
+            m = PairwiseMatrix(K)
+            m.wins[:K0, :K0] = old_m.wins
+            m.n[:K0, :K0] = old_m.n
+            mats[d] = m
+            iu, ju = np.where(np.triu(old_m.observed, 1))
+            for a, b in zip(iu.tolist(), ju.tolist()):
+                asked.add((a, b))
+
+        # Default O(log K) budget per new item (e.g. ~8 pairs/item for K=16, ~14 for K=100).
+        ppi = pairs_per_item if pairs_per_item is not None else min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
+        max_new_pairs = M * K0 + M * (M - 1) // 2
+        new_budget = min(max(1, int(ppi) * M), max_new_pairs)
+        return all_items, all_originals, mats, asked, K0, K, new_budget
+
+    def _insert_initial_pairs(self, existing_order: list[int], k0: int, k: int, budget: int) -> list[tuple[int, int]]:
+        """Pair each new item against quantile anchors of the existing ranking."""
+        m = k - k0
+        n_anchors = min(k0, max(2, min(4, budget // max(m, 1))))
+        if k0 == 1:
+            anchors = [existing_order[0]]
+        else:
+            q_idx = np.unique(np.linspace(0, k0 - 1, n_anchors).round().astype(int))
+            anchors = [int(existing_order[idx]) for idx in q_idx]
+        pairs: list[tuple[int, int]] = []
+        seen: set[tuple[int, int]] = set()
+        for ni in range(k0, k):
+            for anc in anchors:
+                p = (anc, ni)
+                if p not in seen:
+                    seen.add(p)
+                    pairs.append(p)
+        return pairs[:budget]
+
+    def _insert_active_pairs(self, fused: Coupled, asked: set[tuple[int, int]], k0: int, k: int, n_pick: int) -> list[tuple[int, int]]:
+        """D-optimal active pairs strictly involving at least one newly inserted item."""
+        # Mask out old-vs-old pairs by treating them as already asked.
+        skip = set(asked)
+        for a in range(k0):
+            for b in range(a + 1, k0):
+                skip.add((a, b))
+        return S.active_pairs(fused, skip, n_pick, focus_top_k=self.focus_top_k)
+
+    def insert(self, result: SortResult, new_items, *, pairs_per_item: int | None = None) -> SortResult:
+        """Incrementally insert ``new_items`` into an existing :class:`SortResult` in O(M log K) pairs.
+
+        Preserves all previously judged pairs (zero re-judging of existing items)
+        and actively compares new items against informative anchors.
+        """
+        usage_before = self.backend.usage.as_dict()
+        all_items, all_originals, mats, asked, K0, K, new_budget = self._prepare_insert(result, new_items, pairs_per_item)
+        rng = np.random.default_rng(self.seed)
+        audit = list(result.audit)
+        new_asked = 0
+        total = K * (K - 1) // 2
+        batch = self.batch_size or max(2, (K - K0) * 2)
+
+        # Round 1: quantile anchor placement
+        init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
+        if init_pairs:
+            self._judge(all_items, init_pairs, mats, audit, rng)
+            asked.update(init_pairs)
+            new_asked += len(init_pairs)
+
+        # Subsequent rounds: active D-optimal refinement strictly touching new items
+        while new_asked < new_budget:
+            per_dim_now = self._couple_all_bt(mats)
+            fused_now = self._fuse(per_dim_now)[0]
+            nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
+            if not nxt:
+                break
+            self._judge(all_items, nxt, mats, audit, rng)
+            asked.update(nxt)
+            new_asked += len(nxt)
+
+        stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
+        audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        per_dim = self._couple_all(mats)
+        fused, Z, w = self._fuse(per_dim)
+        metas: list = []
+        fused = self._apply_meta(all_items, per_dim, fused, audit, metas)
+        abstained, reason = self._abstain(fused)
+        res = self._build_result(
+            items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+            abstained=abstained, reason=reason, audit=audit, metas=metas, asked=asked, total=total,
+            strategy="insert", budget=len(asked), adaptive=False, stop_reason=stop_reason,
+            history=[], usage_before=usage_before,
+        )
+        res.usage["new_pairs"] = new_asked
+        return res
+
+    async def ainsert(self, result: SortResult, new_items, *, pairs_per_item: int | None = None) -> SortResult:
+        """Async counterpart to :meth:`insert`."""
+        usage_before = self.backend.usage.as_dict()
+        all_items, all_originals, mats, asked, K0, K, new_budget = self._prepare_insert(result, new_items, pairs_per_item)
+        rng = np.random.default_rng(self.seed)
+        audit = list(result.audit)
+        new_asked = 0
+        total = K * (K - 1) // 2
+        batch = self.batch_size or max(2, (K - K0) * 2)
+
+        init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
+        if init_pairs:
+            await self._ajudge(all_items, init_pairs, mats, audit, rng)
+            asked.update(init_pairs)
+            new_asked += len(init_pairs)
+
+        while new_asked < new_budget:
+            per_dim_now = self._couple_all_bt(mats)
+            fused_now = self._fuse(per_dim_now)[0]
+            nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
+            if not nxt:
+                break
+            await self._ajudge(all_items, nxt, mats, audit, rng)
+            asked.update(nxt)
+            new_asked += len(nxt)
+
+        stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
+        audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        per_dim = self._couple_all(mats)
+        fused, Z, w = self._fuse(per_dim)
+        metas: list = []
+        fused = await self._aapply_meta(all_items, per_dim, fused, audit, metas)
+        abstained, reason = self._abstain(fused)
+        res = self._build_result(
+            items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+            abstained=abstained, reason=reason, audit=audit, metas=metas, asked=asked, total=total,
+            strategy="insert", budget=len(asked), adaptive=False, stop_reason=stop_reason,
+            history=[], usage_before=usage_before,
+        )
+        res.usage["new_pairs"] = new_asked
+        return res
 
 
 def pair_count(k: int) -> int:
@@ -602,4 +1326,4 @@ def calls_estimate(k: int, n_dims: int, budget: int | None = None, both_orders: 
     return pairs * n_dims * (2 if both_orders else 1)
 
 
-__all__ = ["Dimension", "Item", "PairSorter", "SortResult", "PAPER_DIMENSIONS", "PRESETS", "calls_estimate", "math"]
+__all__ = ["Dimension", "Item", "PairSorter", "SortResult", "PAPER_DIMENSIONS", "PRESETS", "calls_estimate"]

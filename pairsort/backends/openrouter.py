@@ -1,91 +1,50 @@
 """OpenRouter judges.
 
 **Primary: Jev itself, via OpenRouter.** OpenRouter serves TypeSafe's Jev
-(``typesafe/jev-1.13``) on ``POST https://openrouter.ai/api/v1/systemone`` —
-the same System One wire format as TypeSafe's own API — so
-:class:`OpenRouterJevJudge` is just the Jev-wire client pointed at OpenRouter
-and authenticated with ``OPENROUTER_API_KEY``. Typed, calibrated Choice
-probabilities; nothing is generated or parsed.
+(``typesafe/jev-1.13``) on ``POST https://openrouter.ai/api/alpha/decisions``
+(or ``/api/v1/systemone``) — the same System One wire format as TypeSafe's own
+API — so :class:`OpenRouterJevJudge` is the Jev-wire client pointed at
+OpenRouter and authenticated with ``OPENROUTER_API_KEY``. Typed, calibrated
+Choice probabilities; nothing is generated or parsed.
 
 **Fallback: generic LLM-as-judge** (:class:`OpenRouterJudge`). Any chat model
 on OpenRouter becomes a System-One-style judge — lacking Jev's typed,
-RLCD-calibrated decisions, so use it only when Jev is unavailable:
-
-1. The typed Choice is rendered as a prompt whose only valid answer is one
-   option letter.
-2. We request exactly **one** output token with ``logprobs`` and read the
-   probability mass the model puts on each letter — a real distribution, not
-   parsed prose. (Default fallback model: ``deepseek/deepseek-v4.1-flash``, which exposes
-   token logprobs and is cheap enough for thousands of pairwise calls.)
-3. Models without logprobs fall back to a *verbalized* distribution: the model
-   is asked for a JSON object of option -> probability.
-
-Raw LLM probabilities are typically overconfident and position-biased;
-pairsort's sorter asks both orders and applies per-dimension temperature
-scaling on top (see ``pairsort calibrate``).
+RLCD-calibrated decisions, so use it only when Jev is unavailable.
 
 Reads ``OPENROUTER_API_KEY`` from the environment. The key is never logged.
 """
 
 from __future__ import annotations
 
-import json
-import math
+import asyncio
 import os
-import random
 import re
-import time
+import threading
 
-from .base import LETTERS, BackendUnavailable, Choice, JudgeBackend
+from .base import BackendUnavailable, Choice, JudgeBackend
 from .jev import JevWireJudge
+from .providers import (
+    PROMPT_VERSION,
+    SYSTEM,
+    SYSTEM_VERBAL,
+    OpenAICompatJudge,
+    _extract_logprob_mass,
+    _parse_verbal_response,
+    render_prompt,
+)
 
 JEV_MODEL = "typesafe/jev-1.13"  # verified on OpenRouter 2026-09-22 ($0.042/M input tokens, output free)
 DEFAULT_MODEL = JEV_MODEL
 FALLBACK_LLM = "deepseek/deepseek-v4.1-flash"  # has token logprobs; cheap
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
-PROMPT_VERSION = "pairsort-choice-v1"
 
-SYSTEM = (
-    "You are a System One decision model: a fast, calibrated judge. You receive a STATE "
-    "(the evidence) and one QUESTION with lettered OPTIONS. Decide using only the evidence "
-    "in the STATE and the OPTIONS; judge substance, not length, style or position. "
-    "Reply with exactly one option letter and nothing else."
-)
-
-SYSTEM_VERBAL = (
-    "You are a System One decision model: a fast, calibrated judge. You receive a STATE "
-    "(the evidence) and one QUESTION with lettered OPTIONS. Decide using only the evidence "
-    "in the STATE and the OPTIONS; judge substance, not length, style or position. "
-    'Reply with only a JSON object mapping every option letter to your probability that it is '
-    'the correct answer, e.g. {"A": 0.7, "B": 0.3}. Probabilities must sum to 1 and be calibrated.'
-)
+_SHARED_OPT_RE = re.compile(r"^the item at `items\.(.+)`$")
 
 
-def _render(value, indent=0) -> str:
-    if isinstance(value, str):
-        return value
-    return json.dumps(value, indent=2, ensure_ascii=False)
-
-
-def render_prompt(state, q: Choice) -> tuple[str, list[str]]:
-    """Render a Choice as a lettered multiple-choice prompt."""
-    keys = list(q.options)
-    if len(keys) > len(LETTERS):
-        raise ValueError("at most 26 options per question for LLM judges")
-    lines = ["STATE:", _render(state), "", "QUESTION:", _render(q.instructions), "", "OPTIONS:"]
-    for i, k in enumerate(keys):
-        desc = q.options[k]
-        lines.append(f"{LETTERS[i]}: {k if desc is None else _render(desc)}")
-    lines += ["", "Answer with a single letter."]
-    return "\n".join(lines), keys
-
-
-class OpenRouterJudge(JudgeBackend):
+class OpenRouterJudge(OpenAICompatJudge):
     """FALLBACK generic LLM judge on OpenRouter (logprob readout, verbalized fallback)."""
 
     name = "openrouter-llm"
-    prefers_shared_state = False
-    max_questions_per_request = 1
 
     def __init__(
         self,
@@ -97,151 +56,45 @@ class OpenRouterJudge(JudgeBackend):
         max_retries: int = 6,
         cache_dir=None,
         provider: dict | None = None,
+        *,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
     ):
-        super().__init__(cache_dir=cache_dir)
-        self.model = model or os.environ.get("PAIRSORT_LLM_MODEL") or FALLBACK_LLM
-        self._key = api_key or os.environ.get("OPENROUTER_API_KEY")
-        self.mode = mode
-        self.max_concurrency = max_concurrency
-        self.timeout = timeout
-        self.max_retries = max_retries
         self.provider = provider
-        self._client = None
-        self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
-
-    @property
-    def cache_id(self) -> str:
-        return f"openrouter-llm:{self.model}:{self.mode}:{PROMPT_VERSION}"
+        super().__init__(
+            model=model or os.environ.get("PAIRSORT_LLM_MODEL") or FALLBACK_LLM,
+            base_url=API_URL,
+            api_key=api_key or os.environ.get("OPENROUTER_API_KEY"),
+            provider_name="openrouter-llm",
+            require_api_key=True,
+            mode=mode,
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            max_retries=max_retries,
+            cache_dir=cache_dir,
+            extra_headers={
+                "HTTP-Referer": "https://github.com/ericflo/pairsort",
+                "X-Title": "pairsort",
+            },
+            extra_body={"reasoning": {"enabled": False}},
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
 
     def describe(self) -> str:
         return f"generic LLM judge (fallback) {self.model} via OpenRouter"
 
-    def available(self) -> bool:
-        return bool(self._key)
-
-    # --------------------------------------------------------------------
-    def _http(self):
-        if self._client is None:
-            if not self._key:
-                raise BackendUnavailable("OPENROUTER_API_KEY is not set")
-            import httpx
-
-            self._client = httpx.Client(
-                timeout=self.timeout,
-                headers={
-                    "Authorization": f"Bearer {self._key}",
-                    "HTTP-Referer": "https://github.com/ericflo/pairsort",
-                    "X-Title": "pairsort",
-                },
-                limits=httpx.Limits(max_connections=self.max_concurrency * 2),
-            )
-        return self._client
-
-    def _post(self, body: dict) -> dict:
-        delay = 1.0
-        last = None
-        for attempt in range(self.max_retries):
-            try:
-                r = self._http().post(API_URL, json=body)
-                if r.status_code in (408, 409, 425, 429, 500, 502, 503, 504):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                else:
-                    data = r.json()
-                    if r.status_code >= 400 or "error" in data and not data.get("choices"):
-                        err = data.get("error", {})
-                        code = err.get("code") if isinstance(err, dict) else None
-                        if code in (408, 429, 500, 502, 503, 504, 524, 529) and attempt < self.max_retries - 1:
-                            last = str(err)[:200]
-                        else:
-                            raise RuntimeError(f"OpenRouter error: {str(err)[:300]}")
-                    else:
-                        self.usage.add(requests=1)
-                        u = data.get("usage") or {}
-                        self.usage.add(
-                            input_tokens=int(u.get("prompt_tokens") or 0),
-                            output_tokens=int(u.get("completion_tokens") or 0),
-                            cost_usd=float(u.get("cost") or 0.0),
-                        )
-                        return data
-            except (OSError, ValueError) as e:  # network / JSON decode
-                last = repr(e)
-            time.sleep(delay + random.random() * delay)
-            delay = min(delay * 2, 30)
-        raise RuntimeError(f"OpenRouter request failed after {self.max_retries} tries: {last}")
-
-    # --------------------------------------------------------------------
-    def _answer(self, state, questions):
-        return {k: self._answer_one(state, q) for k, q in questions.items()}
-
-    def _answer_one(self, state, q: Choice) -> dict[str, float]:
-        prompt, keys = render_prompt(state, q)
-        letters = LETTERS[: len(keys)]
-        if self._logprobs_ok is not False:
-            dist = self._via_logprobs(prompt, letters)
-            if dist is not None:
-                self._logprobs_ok = True
-                return {keys[i]: dist[L] for i, L in enumerate(letters)}
-            if self.mode == "logprobs":
-                raise RuntimeError(f"{self.model} returned no usable logprobs")
-            self._logprobs_ok = False
-        dist = self._via_verbal(prompt, letters)
-        return {keys[i]: dist[L] for i, L in enumerate(letters)}
-
     def _base_body(self, system: str, prompt: str) -> dict:
-        body = {
-            "model": self.model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-            "temperature": 0,
-            "reasoning": {"enabled": False},
-        }
+        body = super()._base_body(system, prompt)
         if self.provider:
             body["provider"] = self.provider
         return body
 
-    def _via_logprobs(self, prompt: str, letters: str) -> dict | None:
-        body = self._base_body(SYSTEM, prompt)
-        body.update(max_tokens=1, logprobs=True, top_logprobs=min(20, max(5, len(letters) + 3)))
-        # only route to providers that actually honour `logprobs`
+    def _logprobs_body(self, prompt: str, letters: str, max_tokens: int) -> dict:
+        body = super()._logprobs_body(prompt, letters, max_tokens)
+        # Only route to OpenRouter providers that actually honour `logprobs`.
         body["provider"] = {**(self.provider or {}), "require_parameters": True}
-        data = self._post(body)
-        try:
-            content = data["choices"][0]["logprobs"]["content"]
-            tops = content[0]["top_logprobs"]
-        except (KeyError, IndexError, TypeError):
-            return None
-        mass = {L: 0.0 for L in letters}
-        for t in tops:
-            tok = re.sub(r"[^A-Za-z]", "", t.get("token", "")).upper()
-            if tok in mass:
-                mass[tok] += math.exp(t["logprob"])
-        total = sum(mass.values())
-        if total < 0.5:  # the model mostly wanted to say something else
-            return None
-        # Letters outside the top-k get a small floor instead of hard zero.
-        floor = min(1e-4, math.exp(min(t["logprob"] for t in tops)) if tops else 1e-4)
-        mass = {L: max(v, floor) for L, v in mass.items()}
-        total = sum(mass.values())
-        return {L: v / total for L, v in mass.items()}
-
-    def _via_verbal(self, prompt: str, letters: str) -> dict:
-        body = self._base_body(SYSTEM_VERBAL, prompt.replace("Answer with a single letter.", "Answer with the JSON object only."))
-        body.update(max_tokens=120)
-        data = self._post(body)
-        text = (data["choices"][0]["message"].get("content") or "").strip()
-        m = re.search(r"\{.*\}", text, re.S)
-        dist = {}
-        if m:
-            try:
-                raw = json.loads(m.group(0))
-                dist = {str(k).strip().upper(): float(v) for k, v in raw.items()}
-            except (ValueError, TypeError):
-                dist = {}
-        if not any(dist.get(L) for L in letters):
-            first = re.search(r"\b([A-Z])\b", text)
-            dist = {L: (0.9 if first and first.group(1) == L else 0.1 / max(1, len(letters) - 1)) for L in letters}
-        vals = {L: max(dist.get(L, 0.0), 1e-4) for L in letters}
-        total = sum(vals.values())
-        return {L: v / total for L, v in vals.items()}
+        return body
 
 
 class OpenRouterJevJudge(JevWireJudge):
@@ -255,6 +108,8 @@ class OpenRouterJevJudge(JevWireJudge):
 
     def __init__(self, model: str | None = None, api_key: str | None = None, surface: str | None = None, **kw):
         surface = surface or os.environ.get("PAIRSORT_JEV_SURFACE", "decisions")
+        if surface not in self.SURFACES:
+            raise ValueError(f"unknown Jev surface {surface!r}; use {sorted(self.SURFACES)}")
         super().__init__(
             base_url=os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api"),
             model=model or os.environ.get("PAIRSORT_MODEL") or JEV_MODEL,
@@ -279,25 +134,74 @@ class OpenRouterJevJudge(JevWireJudge):
             return str(e)
 
 
+def _unpack_shared_for_pair_backend(state, questions: dict[str, Choice]) -> tuple[object, dict[str, Choice]] | None:
+    """If ``state`` is PairSorter's shared-items dict, expand option references for non-shared LLM fallback."""
+    if not (isinstance(state, dict) and isinstance(state.get("items"), dict) and "objective" in state):
+        return None
+    items_map = state["items"]
+    obj = state.get("objective") or ""
+    ctx = state.get("context")
+    if ctx is None:
+        pair_state: object = obj or "Compare the two options."
+    else:
+        pair_state = f"{obj}\n\n{ctx}" if obj else ctx
+    expanded: dict[str, Choice] = {}
+    for k, q in questions.items():
+        new_opts = {}
+        for opt_k, opt_v in q.options.items():
+            m = _SHARED_OPT_RE.match(opt_v) if isinstance(opt_v, str) else None
+            if m and m.group(1) in items_map:
+                iid = m.group(1)
+                new_opts[opt_k] = f"[{iid}] {items_map[iid]}"
+            else:
+                new_opts[opt_k] = opt_v
+        expanded[k] = Choice(q.instructions, new_opts)
+    return pair_state, expanded
+
+
 class FallbackJudge(JudgeBackend):
-    """Use ``primary`` if it answers a probe, else ``fallback`` (with a warning)."""
+    """Use ``primary`` lazily, falling back to ``fallback`` (with a warning) on ``BackendUnavailable``.
+
+    Unlike an eager probe, fully cached reruns make zero network calls.
+    """
 
     def __init__(self, primary: OpenRouterJevJudge, fallback: JudgeBackend, warn=None):
         super().__init__()
-        err = primary.probe() if primary.available() else "OPENROUTER_API_KEY is not set"
-        self.active = primary if err is None else fallback
-        self.fallback_reason = err
-        if err is not None and warn:
-            warn(err)
-        # present the active backend's behaviour
+        self.primary = primary
+        self.fallback = fallback
+        self._warn = warn
+        self._lock = threading.Lock()
+        self.fallback_reason: str | None = None
+        if primary.available():
+            self.active: JudgeBackend = primary
+        else:
+            self.active = fallback
+            self.fallback_reason = "OPENROUTER_API_KEY is not set"
+            if warn:
+                warn(self.fallback_reason)
+        self._sync_attrs()
+
+    def _sync_attrs(self) -> None:
         self.name = self.active.name
         self.prefers_shared_state = self.active.prefers_shared_state
         self.max_questions_per_request = self.active.max_questions_per_request
         self.max_concurrency = self.active.max_concurrency
         self.usage = self.active.usage
+        self.max_cost_usd = self.active.max_cost_usd
+        self.max_requests = self.active.max_requests
+
+    def _trigger_fallback(self, reason: str) -> None:
+        with self._lock:
+            if self.active is self.fallback:
+                return
+            self.active = self.fallback
+            self.fallback_reason = reason
+            self._sync_attrs()
+            if self._warn:
+                self._warn(reason)
 
     @property
-    def cache_id(self):
+    def cache_id(self) -> str:
         return self.active.cache_id
 
     def describe(self) -> str:
@@ -306,8 +210,80 @@ class FallbackJudge(JudgeBackend):
     def available(self) -> bool:
         return self.active.available()
 
-    def system_one(self, state, questions):
-        return self.active.system_one(state, questions)
+    def close(self) -> None:
+        self.primary.close()
+        self.fallback.close()
+
+    async def aclose(self) -> None:
+        await self.primary.aclose()
+        await self.fallback.aclose()
+
+    def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
+        cur = self.active
+        try:
+            return cur.system_one(state, questions, _allow_pool=_allow_pool)
+        except BackendUnavailable as e:
+            if cur is not self.primary:
+                raise
+            self._trigger_fallback(str(e))
+            unpacked = None if self.fallback.prefers_shared_state else _unpack_shared_for_pair_backend(state, questions)
+            if unpacked is not None:
+                p_state, p_qs = unpacked
+                return self.fallback.system_one(p_state, p_qs, _allow_pool=_allow_pool)
+            return self.fallback.system_one(state, questions, _allow_pool=_allow_pool)
+
+    def system_one_many(self, requests):
+        if len(requests) <= 1:
+            return [self.system_one(s, q) for s, q in requests]
+        if self.active is self.primary:
+            first = self.system_one(*requests[0])
+            rest_reqs = requests[1:]
+            if self.active is self.fallback and not self.fallback.prefers_shared_state:
+                rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+            return [first] + self.active.system_one_many(rest_reqs)
+        return self.active.system_one_many(requests)
+
+    async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None):
+        cur = self.active
+        try:
+            return await cur.asystem_one(state, questions, _sem=_sem)
+        except BackendUnavailable as e:
+            if cur is not self.primary:
+                raise
+            self._trigger_fallback(str(e))
+            unpacked = None if self.fallback.prefers_shared_state else _unpack_shared_for_pair_backend(state, questions)
+            if unpacked is not None:
+                p_state, p_qs = unpacked
+                return await self.fallback.asystem_one(p_state, p_qs, _sem=_sem)
+            return await self.fallback.asystem_one(state, questions, _sem=_sem)
+
+    async def asystem_one_many(self, requests):
+        if len(requests) <= 1:
+            return [await self.asystem_one(s, q) for s, q in requests]
+        if self.active is self.primary:
+            first = await self.asystem_one(*requests[0])
+            rest_reqs = requests[1:]
+            if self.active is self.fallback and not self.fallback.prefers_shared_state:
+                rest_reqs = [_unpack_shared_for_pair_backend(s, q) or (s, q) for s, q in rest_reqs]
+            return [first] + await self.active.asystem_one_many(rest_reqs)
+        return await self.active.asystem_one_many(requests)
 
     def _answer(self, state, questions):  # pragma: no cover - delegated
         return self.active._answer(state, questions)
+
+
+__all__ = [
+    "JEV_MODEL",
+    "DEFAULT_MODEL",
+    "FALLBACK_LLM",
+    "API_URL",
+    "PROMPT_VERSION",
+    "SYSTEM",
+    "SYSTEM_VERBAL",
+    "render_prompt",
+    "_extract_logprob_mass",
+    "_parse_verbal_response",
+    "OpenRouterJudge",
+    "OpenRouterJevJudge",
+    "FallbackJudge",
+]

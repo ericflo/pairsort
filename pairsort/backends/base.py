@@ -12,28 +12,58 @@ The simpler functional form from the PKPD brief,
 ``judge(state, question, candidates) -> probs``, is a thin wrapper.
 
 Backends only implement :meth:`JudgeBackend._answer`. The base class adds a
-content-addressed disk cache, call accounting and thread-pool fan-out.
+content-addressed disk + memory cache, in-batch deduplication, spend/request
+circuit breakers, call accounting and bounded thread-pool fan-out.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import math
 import os
 import threading
+import time
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_MEM_CACHE_MAX = 8192
 
 
 class BackendUnavailable(RuntimeError):
     """Raised when a backend cannot run here (missing key, package, server)."""
+
+
+class BudgetExceededError(RuntimeError):
+    """Raised when a backend reaches its configured ``max_cost_usd`` or ``max_requests`` limit."""
+
+
+def parse_retry_after(value: str | None, cap: float = 60.0) -> float | None:
+    """Parse an HTTP ``Retry-After`` header (seconds or HTTP-date) into delay seconds."""
+    if not value:
+        return None
+    raw = value.strip()
+    try:
+        secs = float(raw)
+        if math.isfinite(secs) and secs >= 0.0:
+            return min(secs, cap)
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+        secs = dt.timestamp() - time.time()
+        return min(max(secs, 0.0), cap)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -45,9 +75,9 @@ class Choice:
     """
 
     instructions: Any
-    options: dict
+    options: dict[str, Any]
 
-    def to_wire(self) -> dict:
+    def to_wire(self) -> dict[str, Any]:
         return {"type": "choice", "instructions": self.instructions, "criteria": dict(self.options)}
 
 
@@ -61,17 +91,21 @@ class Usage:
     cost_usd: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
-    def add(self, **kw):
+    def add(self, **kw) -> None:
         with self.lock:
             for k, v in kw.items():
                 setattr(self, k, getattr(self, k) + v)
 
-    def as_dict(self) -> dict:
-        return {k: getattr(self, k) for k in ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "cost_usd")}
+    def as_dict(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                k: getattr(self, k)
+                for k in ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "cost_usd")
+            }
 
 
-def _stable(obj) -> str:
-    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+def _stable(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
 class JudgeBackend(ABC):
@@ -86,10 +120,39 @@ class JudgeBackend(ABC):
     max_questions_per_request: int = 1
     max_concurrency: int = 8
 
-    def __init__(self, cache_dir: str | os.PathLike | None = None):
+    def __init__(
+        self,
+        cache_dir: str | os.PathLike | None = None,
+        *,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
         self.usage = Usage()
         self._cache_dir = Path(cache_dir) if cache_dir else None
         self._cache_lock = threading.Lock()
+        self._mem_cache: OrderedDict[str, dict[str, float]] = OrderedDict()
+        self.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
+        self.max_requests = int(max_requests) if max_requests is not None else None
+
+    # ---- lifecycle ------------------------------------------------------
+    def close(self) -> None:
+        """Release underlying resources (e.g. HTTP connection pools)."""
+
+    async def aclose(self) -> None:
+        """Async release of underlying resources."""
+        self.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.aclose()
 
     # ---- identity -------------------------------------------------------
     @property
@@ -103,89 +166,246 @@ class JudgeBackend(ABC):
     def available(self) -> bool:
         return True
 
+    def _check_budget(self) -> None:
+        if self.max_cost_usd is None and self.max_requests is None:
+            return
+        u = self.usage.as_dict()
+        if self.max_cost_usd is not None and u["cost_usd"] >= self.max_cost_usd:
+            raise BudgetExceededError(
+                f"{self.name}: cost ${u['cost_usd']:.6f} reached max_cost_usd=${self.max_cost_usd:.6f}"
+            )
+        if self.max_requests is not None and u["requests"] >= self.max_requests:
+            raise BudgetExceededError(
+                f"{self.name}: requests {u['requests']} reached max_requests={self.max_requests}"
+            )
+
     # ---- the one method adapters implement ------------------------------
     @abstractmethod
     def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         """Answer questions that all share ``state``; one entry per key."""
 
+    async def _aanswer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
+        """Async version of :meth:`_answer`. Defaults to running ``_answer`` in a worker thread."""
+        return await asyncio.to_thread(self._answer, state, questions)
+
     # ---- public API ------------------------------------------------------
-    def system_one(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
-        """Answer a map of Choice questions over one state (cached, batched)."""
+    def system_one(
+        self,
+        state,
+        questions: dict[str, Choice],
+        *,
+        _allow_pool: bool = True,
+    ) -> dict[str, dict[str, float]]:
+        """Answer a map of Choice questions over one state (cached, deduplicated, batched)."""
         out: dict[str, dict[str, float]] = {}
         todo: dict[str, Choice] = {}
         keys: dict[str, str] = {}
+        ck_to_primary: dict[str, str] = {}
+        ck_aliases: dict[str, list[str]] = {}
+
         for k, q in questions.items():
             ck = self._cache_key(state, q)
             keys[k] = ck
             hit = self._cache_get(ck)
             if hit is not None:
-                out[k] = hit
+                out[k] = dict(hit)
                 self.usage.add(cache_hits=1)
+            elif ck in ck_to_primary:
+                ck_aliases.setdefault(ck, []).append(k)
             else:
+                ck_to_primary[ck] = k
                 todo[k] = q
+
         if todo:
             items = list(todo.items())
             n = max(1, self.max_questions_per_request)
             chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
-            if len(chunks) == 1:
-                results = [self._answer(state, chunks[0])]
+
+            def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
+                self._check_budget()
+                return self._answer(state, chunk)
+
+            if len(chunks) == 1 or not _allow_pool or self.max_concurrency <= 1:
+                results = [_run_chunk(c) for c in chunks]
             else:
-                with ThreadPoolExecutor(self.max_concurrency) as ex:
-                    results = list(ex.map(lambda c: self._answer(state, c), chunks))
+                workers = min(self.max_concurrency, len(chunks))
+                with ThreadPoolExecutor(max_workers=workers) as ex:
+                    results = list(ex.map(_run_chunk, chunks))
+
             for res in results:
                 for k, dist in res.items():
-                    dist = _normalize(dist, todo[k].options)
-                    out[k] = dist
-                    self._cache_put(keys[k], dist)
+                    norm = _normalize(dist, todo[k].options)
+                    ck = keys[k]
+                    out[k] = norm
+                    self._cache_put(ck, norm)
+                    for alias_k in ck_aliases.get(ck, ()):
+                        out[alias_k] = dict(norm)
+                        self.usage.add(cache_hits=1)
             self.usage.add(questions=len(todo))
         return {k: out[k] for k in questions}
 
-    def system_one_many(self, requests: list[tuple[Any, dict[str, Choice]]]) -> list[dict]:
-        """Run many (state, questions) requests concurrently."""
-        if len(requests) <= 1:
-            return [self.system_one(s, q) for s, q in requests]
-        with ThreadPoolExecutor(self.max_concurrency) as ex:
-            return list(ex.map(lambda r: self.system_one(*r), requests))
+    def system_one_many(self, requests: list[tuple[Any, dict[str, Choice]]]) -> list[dict[str, dict[str, float]]]:
+        """Run many (state, questions) requests concurrently without nested pool explosion."""
+        if len(requests) <= 1 or self.max_concurrency <= 1:
+            return [self.system_one(s, q, _allow_pool=True) for s, q in requests]
+        workers = min(self.max_concurrency, len(requests))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            return list(ex.map(lambda r: self.system_one(r[0], r[1], _allow_pool=False), requests))
 
     def judge(self, state, question, candidates) -> np.ndarray:
         """``f(state, question, candidates) -> P(candidate)`` — the PKPD brief's
         functional interface. Candidates are shown as options A, B, C..."""
         opts = {LETTERS[i]: c for i, c in enumerate(candidates)}
         dist = self.system_one(state, {"q": Choice(question, opts)})["q"]
-        return np.array([dist[k] for k in opts])
+        return np.array([dist[k] for k in opts], dtype=float)
+
+    async def asystem_one(
+        self,
+        state,
+        questions: dict[str, Choice],
+        *,
+        _sem: asyncio.Semaphore | None = None,
+    ) -> dict[str, dict[str, float]]:
+        """Async counterpart to :meth:`system_one` (cached, deduplicated, semaphore-bounded)."""
+        out: dict[str, dict[str, float]] = {}
+        todo: dict[str, Choice] = {}
+        keys: dict[str, str] = {}
+        ck_to_primary: dict[str, str] = {}
+        ck_aliases: dict[str, list[str]] = {}
+
+        for k, q in questions.items():
+            ck = self._cache_key(state, q)
+            keys[k] = ck
+            hit = self._cache_get(ck)
+            if hit is not None:
+                out[k] = dict(hit)
+                self.usage.add(cache_hits=1)
+            elif ck in ck_to_primary:
+                ck_aliases.setdefault(ck, []).append(k)
+            else:
+                ck_to_primary[ck] = k
+                todo[k] = q
+
+        if todo:
+            items = list(todo.items())
+            n = max(1, self.max_questions_per_request)
+            chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
+            sem = _sem or asyncio.Semaphore(max(1, self.max_concurrency))
+
+            async def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
+                async with sem:
+                    self._check_budget()
+                    return await self._aanswer(state, chunk)
+
+            if len(chunks) == 1:
+                results = [await _run_chunk(chunks[0])]
+            else:
+                results = list(await asyncio.gather(*(_run_chunk(c) for c in chunks)))
+
+            for res in results:
+                for k, dist in res.items():
+                    norm = _normalize(dist, todo[k].options)
+                    ck = keys[k]
+                    out[k] = norm
+                    self._cache_put(ck, norm)
+                    for alias_k in ck_aliases.get(ck, ()):
+                        out[alias_k] = dict(norm)
+                        self.usage.add(cache_hits=1)
+            self.usage.add(questions=len(todo))
+        return {k: out[k] for k in questions}
+
+    async def asystem_one_many(
+        self, requests: list[tuple[Any, dict[str, Choice]]]
+    ) -> list[dict[str, dict[str, float]]]:
+        """Run many (state, questions) requests concurrently on the event loop."""
+        if len(requests) <= 1:
+            return [await self.asystem_one(s, q) for s, q in requests]
+        sem = asyncio.Semaphore(max(1, self.max_concurrency))
+        return list(await asyncio.gather(*(self.asystem_one(s, q, _sem=sem) for s, q in requests)))
+
+    async def ajudge(self, state, question, candidates) -> np.ndarray:
+        """Async counterpart to :meth:`judge`."""
+        opts = {LETTERS[i]: c for i, c in enumerate(candidates)}
+        dist = (await self.asystem_one(state, {"q": Choice(question, opts)}))["q"]
+        return np.array([dist[k] for k in opts], dtype=float)
 
     # ---- cache -----------------------------------------------------------
     def _cache_key(self, state, q: Choice) -> str:
-        blob = _stable({"b": self.cache_id, "s": state, "q": q.to_wire()})
-        return hashlib.sha256(blob.encode()).hexdigest()
+        opt_order = list(q.options.keys())
+        payload: dict[str, Any] = {"b": self.cache_id, "s": state, "q": q.to_wire()}
+        # Preserve option display order (sort_keys=True would otherwise collapse reversed keys like meta_fwd/meta_rev).
+        if opt_order != sorted(opt_order):
+            payload["order"] = opt_order
+        blob = _stable(payload)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
     def _cache_path(self, key: str) -> Path | None:
         if not self._cache_dir:
             return None
         return self._cache_dir / key[:2] / f"{key}.json"
 
-    def _cache_get(self, key: str):
+    def _mem_get(self, key: str) -> dict[str, float] | None:
+        with self._cache_lock:
+            val = self._mem_cache.get(key)
+            if val is not None:
+                self._mem_cache.move_to_end(key)
+            return val
+
+    def _mem_put(self, key: str, dist: dict[str, float]) -> None:
+        with self._cache_lock:
+            self._mem_cache[key] = dist
+            self._mem_cache.move_to_end(key)
+            if len(self._mem_cache) > _MEM_CACHE_MAX:
+                self._mem_cache.popitem(last=False)
+
+    def _cache_get(self, key: str) -> dict[str, float] | None:
+        if self._cache_dir is None:
+            return None
+        hit = self._mem_get(key)
+        if hit is not None:
+            return hit
         p = self._cache_path(key)
         if p is None or not p.exists():
             return None
         try:
-            return json.loads(p.read_text())
+            data = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
+        if isinstance(data, dict):
+            self._mem_put(key, data)
+            return data
+        return None
 
-    def _cache_put(self, key: str, dist: dict) -> None:
+    def _cache_put(self, key: str, dist: dict[str, float]) -> None:
+        if self._cache_dir is None:
+            return
+        self._mem_put(key, dist)
         p = self._cache_path(key)
         if p is None:
             return
+        tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         with self._cache_lock:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp")
-            tmp.write_text(json.dumps(dist))
-            tmp.replace(p)
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps(dist), encoding="utf-8")
+                tmp.replace(p)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
 
 
 def _normalize(dist: dict, options: dict, floor: float = 1e-6) -> dict[str, float]:
-    """Coerce an answer into a proper distribution over exactly ``options``."""
-    vals = np.array([max(float(dist.get(k, 0.0) or 0.0), floor) for k in options])
+    """Coerce an answer into a proper finite distribution over exactly ``options``."""
+    raw = []
+    for k in options:
+        try:
+            v = float(dist.get(k, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        raw.append(v if (math.isfinite(v) and v > floor) else floor)
+    vals = np.array(raw, dtype=float)
     vals = vals / vals.sum()
     return {k: float(v) for k, v in zip(options, vals)}

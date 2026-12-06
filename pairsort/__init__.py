@@ -16,19 +16,53 @@ Bradley–Terry), and blending several dimensions — optionally with the judge
 itself as meta-judge and referee.
 """
 
-from .api import FunctionJudge, Sorter, as_dimensions, as_items, as_judge, compare, reserved_names, sort, sorter
-from .backends import Choice, JudgeBackend, make_backend
+from .api import (
+    FunctionJudge,
+    Sorter,
+    acompare,
+    ainsert,
+    as_dimensions,
+    as_items,
+    as_judge,
+    asort,
+    compare,
+    estimate,
+    insert,
+    reserved_names,
+    sort,
+    sort_dataframe,
+    sorter,
+)
+from .backends import (
+    AnthropicJudge,
+    BackendUnavailable,
+    BudgetExceededError,
+    Choice,
+    FastinoJudge,
+    GeminiJudge,
+    JudgeBackend,
+    JuryJudge,
+    OpenAICompatJudge,
+    fetch_decision_index,
+    make_backend,
+)
 from .blend import LinearBlend
-from .calibrate import Profile, apply_temperature, ece, fit_temperature
-from .couple import Coupled, bradley_terry, couple, pkpd
-from .pairwise import PairwiseMatrix, clip, symmetrize
+from .calibrate import Profile, adaptive_ece, apply_temperature, ece, fit_temperature
+from .couple import Coupled, bradley_terry, couple, pkpd, wlw
+from .pairwise import PairwiseMatrix, clip, position_bias, symmetrize
 from .sorter import PAPER_DIMENSIONS, Dimension, Item, PairSorter, SortResult
 
 __version__ = "0.3.0"
 
 __all__ = [
     "sort",
+    "asort",
+    "insert",
+    "ainsert",
+    "sort_dataframe",
     "compare",
+    "acompare",
+    "estimate",
     "sorter",
     "reserved_names",
     "Sorter",
@@ -36,11 +70,20 @@ __all__ = [
     "as_dimensions",
     "as_items",
     "as_judge",
+    "BackendUnavailable",
+    "BudgetExceededError",
     "Choice",
+    "FastinoJudge",
     "JudgeBackend",
+    "JuryJudge",
+    "OpenAICompatJudge",
+    "AnthropicJudge",
+    "GeminiJudge",
+    "fetch_decision_index",
     "make_backend",
     "LinearBlend",
     "Profile",
+    "adaptive_ece",
     "apply_temperature",
     "ece",
     "fit_temperature",
@@ -48,8 +91,10 @@ __all__ = [
     "bradley_terry",
     "couple",
     "pkpd",
+    "wlw",
     "PairwiseMatrix",
     "clip",
+    "position_bias",
     "symmetrize",
     "PAPER_DIMENSIONS",
     "Dimension",

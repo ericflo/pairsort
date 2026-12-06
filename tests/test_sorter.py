@@ -234,3 +234,115 @@ def test_fixed_pairs_rejudge():
     second = PairSorter(judge2, "papers").sort(items2, pairs=sorted(pairs))
     assert second.usage["pairs"] == len(pairs) == first.usage["pairs"]
     assert second.config["pair_strategy"] == "fixed"
+
+
+# ---------------------------------------------------------------- Cycle 1 blend & sorter correctness tests
+def test_rank_gauss_ties_norm_none_and_cov_propagation():
+    # Ties receive identical midrank quantiles (not index-dependent spread)
+    np.testing.assert_allclose(rank_gauss([1.0, 1.0, 1.0]), [0.0, 0.0, 0.0], atol=1e-12)
+    rg_partial = rank_gauss([1.0, 2.0, 2.0, 5.0])
+    assert rg_partial[1] == pytest.approx(rg_partial[2])
+
+    # norm="none" must not double-scale log_strength
+    ls = np.array([2.0, 0.0, -2.0])
+    cov = np.diag([0.2, 0.3, 0.4])
+    c = Coupled(np.exp(ls) / np.exp(ls).sum(), "bt", log_strength=ls, cov=cov)
+    fused_none, _, _ = LinearBlend(norm="none").fuse({"a": c, "b": c}, ["a", "b"])
+    np.testing.assert_allclose(fused_none.log_strength, ls, atol=1e-9)
+    # Independent average of two dims with identical cov has 0.5 * cov (not 1.0 * cov)
+    np.testing.assert_allclose(fused_none.cov, 0.5 * cov, atol=1e-12)
+
+    # All-tied or NaN truth in fit_pairwise does not crash
+    b_empty = LinearBlend().fit_pairwise({"a": c, "b": c}, ["a", "b"], [1.0, 1.0, np.nan])
+    assert b_empty.weights == {"a": 0.0, "b": 0.0}
+
+
+def test_pairwise_meta_overlapping_pairs_and_weight():
+    from pairsort.blend import pairwise_meta
+
+    items = [Item(f"i{n}", f"item {n}") for n in range(4)]
+    ls = np.array([0.52, 0.50, 0.48, -1.50])
+    post = np.exp(ls - ls.max())
+    post /= post.sum()
+    fused = Coupled(post, "linear", log_strength=ls)
+
+    class FixedPairBackend(JudgeBackend):
+        name = "fixed-pair"
+
+        def _answer(self, state, questions):
+            # Always prefer second item B with prob 0.85 -> reverses (0,1) and (1,2)
+            out = {}
+            for k, q in questions.items():
+                if k == "ab":
+                    out[k] = {"A": 0.15, "B": 0.85}
+                else:
+                    out[k] = {"A": 0.85, "B": 0.15}
+            return out
+
+    new_lo, _, _ = pairwise_meta(FixedPairBackend(), "obj", items, {"d": fused}, ["d"], fused, [(0, 1), (1, 2)], meta_weight=0.5)
+    new_hi, _, _ = pairwise_meta(FixedPairBackend(), "obj", items, {"d": fused}, ["d"], fused, [(0, 1), (1, 2)], meta_weight=5.0)
+    # Transitive ordering: 2 > 1 > 0 > 3 (no non-adjacent swap corruption)
+    assert list(new_hi.order) == [2, 1, 0, 3]
+    # Uninvolved item 3 stays unchanged relative to others' mean, and stronger meta_weight moves posteriors further
+    assert new_hi.posterior[2] > new_lo.posterior[2] > fused.posterior[2]
+
+
+def test_sorter_single_item_validation_delta_usage_and_diagnostics():
+    b = RecordingJev()
+    # Single item returns cleanly with 0 judgments
+    r1 = PairSorter(b, "Which is better?").sort(["only one"])
+    assert r1.best == "only one" and r1.usage["pairs"] == 0 and r1.usage["judgments"] == 0 and not r1.abstained
+    assert len(b.calls) == 0
+
+    with pytest.raises(ValueError):
+        PairSorter(b, "Which is better?").sort([])
+    with pytest.raises(ValueError, match="unknown fusion"):
+        PairSorter(b, "Which is better?", fusion="linear+metta")
+    with pytest.raises(ValueError, match="unknown coupling"):
+        PairSorter(b, "Which is better?", coupling="bogus")
+
+    # Delta usage: two separate sort calls on the same backend report per-call usage, not cumulative
+    items = [Item(f"i{n}", f"item {n}") for n in range(4)]
+    res_a = PairSorter(b, "Which?", delta=0.0).sort(items)
+    res_b = PairSorter(b, "Which?", delta=0.0).sort(items)
+    assert res_a.usage["questions"] == 12
+    assert res_b.usage["questions"] == 12  # not 24!
+
+    # Diagnostics recover known constant position bias (+0.10 from RecordingJev returning 0.6 for A)
+    diag = res_a.diagnostics()
+    assert diag["position_bias"]["mean"] == pytest.approx(0.1, abs=1e-4)
+    assert diag["connected_components"][res_a.dims[0]] == 1
+    assert json.loads(res_a.to_json())["diagnostics"]["position_bias"]["n_pairs"] == 6
+
+
+def test_refine_respects_budget_and_referee_emits_strict_json():
+    from pairsort.blend import referee
+
+    # When budget is already reached and abstaining on a FunctionJudge, refine does not exceed budget or call pairwise_meta
+    calls = []
+
+    def tie_judge(q, a, b):
+        calls.append(q)
+        return 0.5
+
+    r = PairSorter(tie_judge, ["Q1?", "Q2?"], max_pairs=3, pair_strategy="random", adaptive=False, delta=0.5).sort(
+        ["a", "b", "c", "d"]
+    )
+    assert r.usage["pairs"] == 3 and r.abstained
+    assert all("per-dimension assessments" not in q for q in calls)
+
+    # referee emits valid RFC 8259 JSON even when stderr is None
+    items = [Item("a", "alpha"), Item("b", "beta")]
+    fused_no_se = Coupled(np.array([0.6, 0.4]), "pkpd", stderr=None)
+    seen_states = []
+
+    class CaptureBackend(JudgeBackend):
+        name = "cap"
+
+        def _answer(self, state, questions):
+            seen_states.append(state)
+            return {k: {opt: (1.0 if opt == "STOP" else 0.0) for opt in q.options} for k, q in questions.items()}
+
+    picks, verdict = referee(CaptureBackend(), "obj", items, fused_no_se, [(0, 1)], set(), 1, [{"pairs": 1, "tau_vs_prev": float("nan")}], 1)
+    assert verdict["stop"] and picks == []
+    json.dumps(seen_states[0], allow_nan=False)  # must not raise ValueError on NaN!
