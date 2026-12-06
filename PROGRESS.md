@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 500 passing (`pytest`, offline, ~12.8 s).
+- **Tests**: 503 passing (`pytest`, offline, ~13.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -437,6 +437,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 101 — O(1) Bounded Diagnostics, Component-Bridging Incremental Insert & vLLM/Jev Pricing/Cache Parity**:
   - `backends/{_http,open_models,jury}.py`: replaced unbounded `_label_masses` lists with O(1)-memory / O(1)-time running counters (`_label_mass_sum`, `_label_mass_count`, bool-safe) across `_HTTPJudgeBase`, `InProcessSystemOne`, and `HFCausalChoiceJudge`, and bounded `JuryJudge._disagreements` to `deque(maxlen=65536)` with exact running `sum`/`max`/`count` to eliminate memory leaks on long-running servers.
   - `sorter.py` & `backends/jev.py`: added `component_ids` cross-component bridge lift + dynamic unioning in `PairSorter._insert_active_pairs()` and `SortResult` type validation in `_prepare_insert()`; accounted for `cached_tokens` via `estimate_token_cost()` on caller-supplied `JevWireJudge(pricing=...)`, recognized `"question_id"`/`"key"` in list `/v1/decisions` responses, validated non-blank `base_url`/`model`, and enabled `VLLMJudge(protocol="auto", max_requests=0)` offline cache-only replay across `systemone`/`decisions`/`chat` (`500` tests passing).
+- **Cycle 102 — RFC 9112 HTTP Framing Guards, Untrusted Agent Jury DoS Limits & `make_backend()` Normalization**:
+  - `serve.py`: hardened `_read_request_body()` to reject duplicate `Content-Length` headers, non-ASCII/underscored `Content-Length` values, and non-hex chunk sizes; preserved `id: 0` and recognized `"question_id"` in `handle_decisions()`; forwarded `focus_top_k` in `handle_insert()`; validated `backend` type and boolean `cors` in `serve()`.
+  - `tools.py` & `backends/__init__.py`: blocked nested juries, `"auto"` inside jury/list members, and >16-member jury amplification in `_validate_tool_judge_spec()` / `_resolve_judge_arg()`; stripped whitespace-only `model` and validated `model`/`fallback` types in `make_backend()` so `"openrouter"` never silently bypasses Jev (`503` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -444,4 +447,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 101).
+Last commit: see `git log -1` (Audit cycle 102).

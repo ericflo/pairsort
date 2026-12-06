@@ -38,7 +38,13 @@ class _BodyTooLarge(Exception):
 def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
     """Read HTTP body from Content-Length or Transfer-Encoding: chunked, enforcing max_body_bytes."""
     raw_te = headers.get("Transfer-Encoding")
-    raw_len = headers.get("Content-Length")
+    get_all = getattr(headers, "get_all", None)
+    all_lens = list(get_all("Content-Length") or []) if callable(get_all) else (
+        [headers["Content-Length"]] if "Content-Length" in headers and headers["Content-Length"] is not None else []
+    )
+    if len(all_lens) > 1:
+        raise ValueError("ambiguous request: duplicate Content-Length headers")
+    raw_len = all_lens[0] if all_lens else headers.get("Content-Length")
     if raw_te is not None:
         if raw_len is not None:
             raise ValueError("ambiguous request: both Transfer-Encoding and Content-Length headers are present")
@@ -54,12 +60,9 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
             if not size_line.endswith(b"\n"):
                 raise ValueError("oversized or unterminated chunk header line")
             size_token = size_line.split(b";", 1)[0].strip()
-            try:
-                chunk_size = int(size_token, 16)
-            except ValueError as exc:
-                raise ValueError(f"invalid chunk size {size_token!r}") from exc
-            if chunk_size < 0:
-                raise ValueError("negative chunk size")
+            if not size_token or not all(b in b"0123456789abcdefABCDEF" for b in size_token):
+                raise ValueError(f"invalid chunk size {size_token!r}")
+            chunk_size = int(size_token, 16)
             if chunk_size == 0:
                 for _ in range(64):
                     trailer = rfile.readline(65536)
@@ -80,12 +83,13 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
                 raise ValueError("malformed chunk terminator")
         return b"".join(chunks)
 
-    try:
-        length = int(raw_len) if raw_len is not None else 0
-    except ValueError as exc:
-        raise ValueError("invalid Content-Length header") from exc
-    if length < 0:
-        raise ValueError("negative Content-Length header")
+    if raw_len is None:
+        length = 0
+    else:
+        len_s = str(raw_len).strip()
+        if not len_s or not len_s.isascii() or not len_s.isdigit():
+            raise ValueError("invalid Content-Length header")
+        length = int(len_s)
     if length > max_body_bytes:
         raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
     if length == 0:
@@ -196,7 +200,13 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
         for idx, entry in enumerate(raw_questions):
             if not isinstance(entry, dict):
                 raise ValueError(f"questions[{idx}] must be a JSON object")
-            qname = str(entry.get("name") or entry.get("id") or f"q{idx}")
+            raw_qname = None
+            for id_key in ("name", "id", "question_id"):
+                val = entry.get(id_key)
+                if val is not None and not isinstance(val, bool) and str(val).strip():
+                    raw_qname = str(val)
+                    break
+            qname = raw_qname if raw_qname is not None else f"q{idx}"
             if qname in seen_names:
                 raise ValueError(f"duplicate question name {qname!r} in 'questions'")
             seen_names.add(qname)
@@ -408,7 +418,7 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
     max_cost, max_req = _per_request_caps(backend, body)
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
-    for opt in ("objective", "pairs_per_item", "coupling", "norm", "both_orders", "seed"):
+    for opt in ("objective", "pairs_per_item", "focus_top_k", "coupling", "norm", "both_orders", "seed"):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
     norm_q = _normalize_questions_arg(questions) if questions is not None else None
@@ -484,6 +494,10 @@ def serve(
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     cors: bool = False,
 ) -> None:
+    if not isinstance(backend, JudgeBackend):
+        raise TypeError(f"backend must be a JudgeBackend, got {type(backend).__name__}")
+    if not isinstance(cors, bool):
+        raise ValueError(f"cors must be a boolean, got {cors!r}")
     if isinstance(port, (bool, float)) or not (0 <= int(port) <= 65535):
         raise ValueError(f"port must be an integer in [0, 65535], got {port!r}")
     port = int(port)

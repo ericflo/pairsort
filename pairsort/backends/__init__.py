@@ -176,6 +176,12 @@ def make_backend(
     """Build a backend from a spec string (see module docstring)."""
     if not isinstance(spec, str):
         raise TypeError(f"backend spec must be a string, got {type(spec).__name__}")
+    if model is not None:
+        if not isinstance(model, str):
+            raise TypeError(f"model must be a string or None, got {type(model).__name__}")
+        model = model.strip() or None
+    if not isinstance(fallback, bool):
+        raise ValueError(f"fallback must be a boolean, got {fallback!r}")
     kind, _, arg = spec.partition(":")
     kind = kind.strip().lower()
     arg = arg.strip() or None

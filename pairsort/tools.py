@@ -402,8 +402,11 @@ _SAFE_TOOL_JUDGE_KINDS = frozenset({
 }) | frozenset(PROVIDER_PRESETS.keys())
 
 
-def _validate_tool_judge_spec(spec: str) -> str:
-    """Block SSRF URLs and local code-loading specs from untrusted agent tool arguments."""
+_MAX_TOOL_JURY_MEMBERS = 16
+
+
+def _validate_tool_judge_spec(spec: str, *, _in_jury: bool = False) -> str:
+    """Block SSRF URLs, nested/oversized juries, and local code-loading specs from untrusted tool arguments."""
     s = spec.strip()
     if "://" in s:
         raise ValueError(
@@ -417,12 +420,16 @@ def _validate_tool_judge_spec(spec: str) -> str:
             f"tool argument judge={spec!r} is not allowed: local/custom backend {kind_low!r} must be "
             "configured via default_judge / PAIRSORT_JUDGE rather than untrusted tool arguments"
         )
+    if _in_jury and kind_low in ("jury", "auto"):
+        raise ValueError(f"tool argument judge={spec!r} is not allowed inside a jury")
     if kind_low == "jury":
         parts = [p.strip() for p in arg.split("+") if p.strip()]
         if not parts:
             raise ValueError("jury judge spec requires '+'-separated member specs")
+        if len(parts) > _MAX_TOOL_JURY_MEMBERS:
+            raise ValueError(f"jury judge spec exceeds maximum {_MAX_TOOL_JURY_MEMBERS} members")
         for part in parts:
-            _validate_tool_judge_spec(part)
+            _validate_tool_judge_spec(part, _in_jury=True)
     return s
 
 
@@ -438,11 +445,13 @@ def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
     if isinstance(arg_val, list):
         if not arg_val:
             raise ValueError("tool argument 'judge' list must not be empty")
+        if len(arg_val) > _MAX_TOOL_JURY_MEMBERS:
+            raise ValueError(f"tool argument 'judge' list exceeds maximum {_MAX_TOOL_JURY_MEMBERS} members")
         out = []
         for elem in arg_val:
             if not isinstance(elem, str):
                 raise ValueError(f"tool argument 'judge' list entries must be strings, got {type(elem).__name__}")
-            out.append(_validate_tool_judge_spec(elem))
+            out.append(_validate_tool_judge_spec(elem, _in_jury=True))
         return out
     raise ValueError(f"tool argument 'judge' must be a backend spec string, got {type(arg_val).__name__}")
 
