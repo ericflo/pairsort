@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 524 passing (`pytest`, offline, ~14.1 s).
+- **Tests**: 528 passing (`pytest`, offline, ~12.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -458,6 +458,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 108 — Large-$K$ Sparse `pairwise_edges` Persistence (12.5× Faster / 26× Smaller at `K=1000`), Sparse Analytics & Bounded-RAM `compare_with()`**:
   - `result.py`: added `compact: bool | None = None` to `SortResult.to_dict()` / `to_json()` / `save()`, auto-switching to lossless sparse `pairwise_edges` (`[[i, j, p, n], ...]`) for `K > 128` while preserving dense `pairwise`/`pairwise_counts` for `K <= 128` (cutting `K=1000` JSON size from `11.42 MB` → `436 KB` and `to_dict + to_json + from_dict` from `1.44s` → `0.115s`); skipped redundant `_sanitize_json()` traversal on pre-sanitized dense matrices; added strict `pairwise_edges` validation and fast scalar short-circuit `_contains_bool()` in `from_dict()`.
   - `result.py` & `docs/usage.md`: eliminated $O(K^2)$ `implied()` allocations in `diagnostics()` and `explain(None)` (now $O(E)$ via `sigmoid(ls[iu] - ls[ju])`), switched `explain(item)` to $O(\deg)$ `np.flatnonzero` opponent iteration, and replaced $O(n^2)$ dense matrices in `compare_with()` (`n > 512`) with exact 256-row block-tiled reduction (~4 MB peak RAM) (`524` tests passing).
+- **Cycle 109 — MCP Framing & JSON-RPC 2.0 Compliance, Deduplicated Tool Validation & Retry/Budget Guards**:
+  - `mcp.py`: rejected invalid JSON-RPC `id` types (`bool`/`dict`/`list`), rejected duplicate `Content-Length` framing headers, drained oversized framing header lines before raising, added `_read_exact()` for short-read-safe pipe/socket framing, and replied with `Content-Length`-framed `-32700` parse errors when a framed message body fails UTF-8/JSON decoding so strict MCP clients stay synchronized.
+  - `tools.py`, `backends/base.py` & `backends/_http.py`: blocked `\r`/`\n`/`\x00` control chars in untrusted tool `judge` specs before stripping, rejected boolean `a`/`b` and non-string `question`/`objective` identically across sync/async via shared `_prepare_compare_args()` / `_prepare_sort_args()`, validated `isinstance(inner, JudgeBackend)` in `BudgetedJudge`, guarded non-str `parse_retry_after()`, and clamped non-finite/negative `retry_after` delays in `_HTTPJudgeBase` (`528` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -465,4 +468,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 108).
+Last commit: see `git log -1` (Audit cycle 109).

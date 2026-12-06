@@ -406,7 +406,9 @@ _MAX_TOOL_JURY_MEMBERS = 16
 
 
 def _validate_tool_judge_spec(spec: str, *, _in_jury: bool = False) -> str:
-    """Block SSRF URLs, nested/oversized juries, and local code-loading specs from untrusted tool arguments."""
+    """Block SSRF URLs, control chars, nested/oversized juries, and local code-loading specs from untrusted tool arguments."""
+    if any(ch in spec for ch in ("\r", "\n", "\x00")):
+        raise ValueError("tool argument 'judge' must not contain control characters")
     s = spec.strip()
     if "://" in s:
         raise ValueError(
@@ -438,6 +440,8 @@ def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
     if arg_val is None:
         return default_judge
     if isinstance(arg_val, str):
+        if any(ch in arg_val for ch in ("\r", "\n", "\x00")):
+            raise ValueError("tool argument 'judge' must not contain control characters")
         s = arg_val.strip()
         if not s or (s.lower() == "auto" and default_judge is not None):
             return default_judge
@@ -491,6 +495,70 @@ def _format_sort_output(res, top: int | None) -> dict[str, Any]:
     }
 
 
+def _validate_opt_str(val: Any, name: str) -> str | None:
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"{name} must be a string, got {type(val).__name__}")
+    return val
+
+
+def _prepare_compare_args(
+    args: dict[str, Any],
+    *,
+    default_judge: Any,
+    default_max_cost_usd: float | None,
+    default_max_requests: int | None,
+) -> tuple[Any, Any, str, Any, str, float | None, int | None]:
+    if args.get("a") is None or args.get("b") is None:
+        raise ValueError("pairsort_compare requires 'a' and 'b'")
+    if isinstance(args["a"], bool) or isinstance(args["b"], bool):
+        raise ValueError("pairsort_compare 'a' and 'b' must be candidate items, not booleans")
+    q_raw = _validate_opt_str(args.get("question"), "question")
+    q = q_raw.strip() if (q_raw is not None and q_raw.strip()) else "Which is better?"
+    obj_raw = _validate_opt_str(args.get("objective"), "objective")
+    objective = obj_raw or ""
+    judge = _resolve_judge_arg(args.get("judge"), default_judge)
+    max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+    max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
+    return args["a"], args["b"], q, judge, objective, max_cost, max_req
+
+
+def _prepare_sort_args(
+    args: dict[str, Any],
+    *,
+    default_judge: Any,
+    default_max_cost_usd: float | None,
+    default_max_requests: int | None,
+) -> tuple[list[Any], Any, Any, str | None, Any, float | None, int | None, dict[str, Any], int | None]:
+    if args.get("items") is None or args.get("questions") is None:
+        raise ValueError("pairsort_sort requires 'items' and 'questions'")
+    if not isinstance(args["items"], list) or not args["items"]:
+        raise ValueError("pairsort_sort 'items' must be a non-empty JSON array (file paths are not allowed)")
+    objective = _validate_opt_str(args.get("objective"), "objective")
+    top_arg = args.get("top")
+    if top_arg is not None and _reject_bool_int(top_arg, "top") < 1:
+        raise ValueError(f"top must be >= 1, got {top_arg!r}")
+    judge = _resolve_judge_arg(args.get("judge"), default_judge)
+    max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+    max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
+    extra_kw: dict[str, Any] = {}
+    for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
+        if opt in args and args[opt] is not None:
+            extra_kw[opt] = args[opt]
+    return (
+        args["items"],
+        _normalize_questions_arg(args["questions"]),
+        judge,
+        objective,
+        args.get("budget"),
+        max_cost,
+        max_req,
+        extra_kw,
+        top_arg,
+    )
+
+
 def dispatch_tool(
     name: str,
     arguments: dict[str, Any] | str | None = None,
@@ -522,44 +590,28 @@ def dispatch_tool(
             output_usd_per_1m=args.get("output_usd_per_1m"),
         )
     if name == "pairsort_compare":
-        if args.get("a") is None or args.get("b") is None:
-            raise ValueError("pairsort_compare requires 'a' and 'b'")
-        judge = _resolve_judge_arg(args.get("judge"), default_judge)
-        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
-        q = str(_opt(args, "question", "Which is better?") or "Which is better?")
-        p = compare(
-            args["a"],
-            args["b"],
-            q,
-            judge=judge,
-            objective=str(_opt(args, "objective", "") or ""),
-            max_cost_usd=max_cost,
-            max_requests=max_req,
+        a, b, q, judge, objective, max_cost, max_req = _prepare_compare_args(
+            args,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+            default_max_requests=default_max_requests,
         )
+        p = compare(a, b, q, judge=judge, objective=objective, max_cost_usd=max_cost, max_requests=max_req)
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
-        if args.get("items") is None or args.get("questions") is None:
-            raise ValueError("pairsort_sort requires 'items' and 'questions'")
-        if not isinstance(args["items"], list) or not args["items"]:
-            raise ValueError("pairsort_sort 'items' must be a non-empty JSON array (file paths are not allowed)")
-        top_arg = args.get("top")
-        if top_arg is not None and _reject_bool_int(top_arg, "top") < 1:
-            raise ValueError(f"top must be >= 1, got {top_arg!r}")
-        judge = _resolve_judge_arg(args.get("judge"), default_judge)
-        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
-        extra_kw: dict[str, Any] = {}
-        for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
-            if opt in args and args[opt] is not None:
-                extra_kw[opt] = args[opt]
+        items, questions, judge, objective, budget, max_cost, max_req, extra_kw, top_arg = _prepare_sort_args(
+            args,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+            default_max_requests=default_max_requests,
+        )
         res = sort(
-            args["items"],
-            _normalize_questions_arg(args["questions"]),
+            items,
+            questions,
             judge=judge,
-            objective=args.get("objective"),
-            budget=args.get("budget"),
+            objective=objective,
+            budget=budget,
             max_cost_usd=max_cost,
             max_requests=max_req,
             **extra_kw,
@@ -587,44 +639,28 @@ async def adispatch_tool(
             default_max_requests=default_max_requests,
         )
     if name == "pairsort_compare":
-        if args.get("a") is None or args.get("b") is None:
-            raise ValueError("pairsort_compare requires 'a' and 'b'")
-        judge = _resolve_judge_arg(args.get("judge"), default_judge)
-        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
-        q = str(_opt(args, "question", "Which is better?") or "Which is better?")
-        p = await acompare(
-            args["a"],
-            args["b"],
-            q,
-            judge=judge,
-            objective=str(_opt(args, "objective", "") or ""),
-            max_cost_usd=max_cost,
-            max_requests=max_req,
+        a, b, q, judge, objective, max_cost, max_req = _prepare_compare_args(
+            args,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+            default_max_requests=default_max_requests,
         )
+        p = await acompare(a, b, q, judge=judge, objective=objective, max_cost_usd=max_cost, max_requests=max_req)
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
-        if args.get("items") is None or args.get("questions") is None:
-            raise ValueError("pairsort_sort requires 'items' and 'questions'")
-        if not isinstance(args["items"], list) or not args["items"]:
-            raise ValueError("pairsort_sort 'items' must be a non-empty JSON array (file paths are not allowed)")
-        top_arg = args.get("top")
-        if top_arg is not None and _reject_bool_int(top_arg, "top") < 1:
-            raise ValueError(f"top must be >= 1, got {top_arg!r}")
-        judge = _resolve_judge_arg(args.get("judge"), default_judge)
-        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
-        extra_kw: dict[str, Any] = {}
-        for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
-            if opt in args and args[opt] is not None:
-                extra_kw[opt] = args[opt]
+        items, questions, judge, objective, budget, max_cost, max_req, extra_kw, top_arg = _prepare_sort_args(
+            args,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+            default_max_requests=default_max_requests,
+        )
         res = await asort(
-            args["items"],
-            _normalize_questions_arg(args["questions"]),
+            items,
+            questions,
             judge=judge,
-            objective=args.get("objective"),
-            budget=args.get("budget"),
+            objective=objective,
+            budget=budget,
             max_cost_usd=max_cost,
             max_requests=max_req,
             **extra_kw,

@@ -40,6 +40,8 @@ def handle_rpc_message(
     if "id" not in msg:
         return None
     req_id = msg.get("id")
+    if req_id is not None and (isinstance(req_id, bool) or not isinstance(req_id, (str, int, float))):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: 'id' must be a string, number, or null"}}
     raw_params = msg.get("params")
     if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
         return None
@@ -126,6 +128,27 @@ def handle_rpc_message(
     return err(-32601, f"Method not found: {method!r}")
 
 
+class _FrameParseError(ValueError):
+    """Parse error carrying the framing mode detected for the malformed message."""
+
+    def __init__(self, message: str, framing: str = "line"):
+        super().__init__(message)
+        self.framing = framing
+
+
+def _read_exact(stream: BinaryIO, length: int) -> bytes | None:
+    """Read exactly ``length`` bytes from ``stream``, tolerating short reads; returns ``None`` on premature EOF."""
+    chunks: list[bytes] = []
+    remaining = length
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
     """Read one JSON-RPC message (object or batch array); auto-detects newline vs Content-Length framing."""
     while True:
@@ -157,11 +180,19 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             if header_count > 64:
                 raise ValueError("too many JSON-RPC framing headers")
             if len(cur) > 65536 or (not cur.endswith(b"\n") and len(cur) == 65536):
+                if not cur.endswith(b"\n"):
+                    while True:
+                        extra = stream.readline(65536)
+                        if not extra or extra.endswith(b"\n"):
+                            break
                 raise ValueError("oversized JSON-RPC framing header line")
             decoded = cur.decode("ascii", errors="replace")
             if ":" in decoded:
                 k, v = decoded.split(":", 1)
-                headers[k.strip().lower()] = v.strip()
+                kl = k.strip().lower()
+                if kl == "content-length" and kl in headers:
+                    raise ValueError("duplicate Content-Length header")
+                headers[kl] = v.strip()
             cur = stream.readline(65536)
         if "content-length" not in headers:
             raise ValueError("missing Content-Length header")
@@ -173,10 +204,13 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             continue
         if length > MAX_MESSAGE_BYTES:
             raise ValueError(f"Content-Length {length} exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")
-        payload = stream.read(length)
-        if not payload or len(payload) < length:
+        payload = _read_exact(stream, length)
+        if payload is None:
             return None, "framed"
-        return json.loads(payload.decode("utf-8")), "framed"
+        try:
+            return json.loads(payload.decode("utf-8")), "framed"
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise _FrameParseError(str(exc), framing="framed") from exc
 
 
 def _write_message(stream: BinaryIO, obj: dict[str, Any] | list[dict[str, Any]], framing: str) -> None:
@@ -204,11 +238,12 @@ def serve_stdio(
         try:
             msg, framing = _read_message(in_stream)
         except (ValueError, json.JSONDecodeError) as exc:
+            err_framing = exc.framing if isinstance(exc, _FrameParseError) else "line"
             try:
                 _write_message(
                     out_stream,
                     {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
-                    "line",
+                    err_framing,
                 )
             except BrokenPipeError:
                 return 0

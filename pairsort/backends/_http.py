@@ -142,7 +142,10 @@ class _HTTPJudgeBase(JudgeBackend):
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                if retry_after is not None and math.isfinite(float(retry_after)):
+                    sleep_s = max(0.0, float(retry_after))
+                else:
+                    sleep_s = delay + random.random() * delay
                 time.sleep(sleep_s)
                 delay = min(delay * 2, 30.0)
         raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
@@ -162,7 +165,10 @@ class _HTTPJudgeBase(JudgeBackend):
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                if retry_after is not None and math.isfinite(float(retry_after)):
+                    sleep_s = max(0.0, float(retry_after))
+                else:
+                    sleep_s = delay + random.random() * delay
                 await asyncio.sleep(sleep_s)
                 delay = min(delay * 2, 30.0)
         raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")

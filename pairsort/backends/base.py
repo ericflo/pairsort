@@ -106,7 +106,7 @@ class BudgetExceededError(RuntimeError):
 
 def parse_retry_after(value: str | None, cap: float = 60.0) -> float | None:
     """Parse an HTTP ``Retry-After`` header (seconds or HTTP-date) into delay seconds."""
-    if not value:
+    if not isinstance(value, str) or not value:
         return None
     raw = value.strip()
     try:
@@ -688,6 +688,8 @@ class BudgetedJudge(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        if not isinstance(inner, JudgeBackend):
+            raise TypeError(f"BudgetedJudge requires a JudgeBackend, got {type(inner).__name__}")
         self._inner = inner
         self.name = inner.name
         self._sync_lock = threading.Lock()
