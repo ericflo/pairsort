@@ -1,6 +1,6 @@
 # pairsort — progress
 
-_Last updated: 2026-12-05_
+_Last updated: 2026-12-06_
 
 ## Works (all committed + pushed to github.com/ericflo/pairsort)
 - **Core**: `pairwise.py` (P_ij matrix, symmetrize, clip), `couple.py` (PKPD Eq.7 — exact on consistent
@@ -21,7 +21,7 @@ _Last updated: 2026-12-05_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 138 passing (`pytest`, offline, ~4.8 s).
+- **Tests**: 141 passing (`pytest`, offline, ~5.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -136,6 +136,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `sorter.py`: replaced $O(K_0^2)$ skip-set allocation in `_insert_active_pairs` with a direct $O(M \cdot K)$ D-optimal Sherman–Morrison selector strictly over pairs touching newly inserted items (both old-vs-new and new-vs-new); warm-started `_couple_all_bt`, chunked Round-1 anchor batches, and attached `BudgetExceededError.partial_result` on mid-insertion budget hits (both sync & async).
   - `blend.py`: capped referee candidate options at `25` (`<= 26` total with `STOP`, preventing >26-letter crashes on LLM judges) and truncated `state["ranking"]` on large $K > 30$ to top-20 plus candidate endpoints to eliminate prompt bloat.
   - `backends/providers.py`: added native Gemini `responseSchema` in verbal mode for constrained JSON decoding, and expanded `_parse_verbal_response` to unwrap `{"scores": ...}`, `{"distribution": ...}`, and `{"choice": ..., "confidence": ...}` replies (`138` tests passing).
+- **Cycle 13 — Read-Only Cache Resilience, HTTP `/v1/insert` Endpoint & CLI/Docs Polish**:
+  - `backends/base.py`, `api.py`, `cli.py`: added `default_cache_dir()` (automatically falling back to `XDG_CACHE_HOME`/`~/.cache/pairsort` or `tempfile.gettempdir()` when CWD is read-only, such as Claude Desktop stdio MCP spawned in `/` or AWS Lambda) and graceful `OSError` degradation in `_cache_put()` (warns once per unwritable directory and continues with in-memory LRU without crashing).
+  - `serve.py`: added `POST /v1/insert` (`handle_insert`) for polyglot stateful incremental ranking over HTTP, plus a 60 s per-connection socket `timeout` on `Handler` to prevent slowloris socket exhaustion.
+  - `cli.py` & `docs/judges.md`: validated `--top >= 1`, added partial-result auto-save on `BudgetExceededError` inside `pairsort insert --json`, and aligned Anthropic/Gemini default models and added `hf-router`/`deepinfra`/`nebius`/`perplexity` presets in `docs/judges.md` (`141` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -144,4 +148,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 12).
+Last commit: see `git log -1` (Audit cycle 13).

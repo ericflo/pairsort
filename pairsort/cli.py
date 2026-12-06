@@ -26,11 +26,13 @@ from pathlib import Path
 
 from . import __version__
 from .backends import DEFAULT_MODEL, FALLBACK_LLM, REGISTRY, BackendUnavailable, BudgetExceededError, Choice, make_backend
+from .backends.base import default_cache_dir
 from .calibrate import Profile
 from .schedule import default_budget
 from .sorter import PRESETS, Dimension, PairSorter, calls_estimate
 
-DEFAULT_CACHE = os.environ.get("PAIRSORT_CACHE", ".pairsort_cache")
+_def_cache = default_cache_dir()
+DEFAULT_CACHE = str(_def_cache) if _def_cache is not None else ".pairsort_cache"
 
 BANNER = "pairsort — PKPD pairwise sorting on Jev-style judges"
 
@@ -159,6 +161,8 @@ def _render_result(res, args, objective: str = "") -> int:
                 f.write(json.dumps(row) + "\n")
     fmt = getattr(args, "format", "table")
     top = getattr(args, "top", None)
+    if top is not None and top < 1:
+        raise SystemExit(f"error: --top must be >= 1, got {top}")
     if fmt == "json":
         print(res.to_json(indent=2))
         return 0
@@ -268,6 +272,14 @@ def cmd_insert(args) -> int:
             progress=_progress(args.quiet),
         )
         res = sorter.insert(existing, new_items, pairs_per_item=args.pairs_per_item)
+    except BudgetExceededError as exc:
+        if exc.partial_result is not None and getattr(args, "out", None):
+            exc.partial_result.save(args.out)
+            print(
+                f"\033[33mwarning:\033[0m saved partial insertion ({exc.partial_result.usage.get('new_pairs', 0)} new pairs) to {args.out}",
+                file=sys.stderr,
+            )
+        raise
     finally:
         backend.close()
     if args.out:

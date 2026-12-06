@@ -25,6 +25,7 @@ import math
 import os
 import threading
 import time
+import warnings
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -116,6 +117,35 @@ def _stable(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
+def default_cache_dir() -> Path | None:
+    """Resolve the default disk cache directory safely (works even on read-only CWD like MCP hosts / Lambda)."""
+    env = os.environ.get("PAIRSORT_CACHE")
+    if env is not None:
+        return Path(env) if env.strip() else None
+    local = Path(".pairsort_cache")
+    try:
+        if local.exists():
+            if os.access(local, os.W_OK):
+                return local
+        elif os.access(Path.cwd(), os.W_OK):
+            return local
+    except OSError:
+        pass
+    xdg = os.environ.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else (Path.home() / ".cache")
+    try:
+        target = base / "pairsort"
+        if target.exists() and os.access(target, os.W_OK):
+            return target
+        if base.exists() and os.access(base, os.W_OK):
+            return target
+        if base.parent.exists() and os.access(base.parent, os.W_OK):
+            return target
+    except OSError:
+        pass
+    return None
+
+
 class JudgeBackend(ABC):
     """Base class for Jev-style judges."""
 
@@ -137,6 +167,7 @@ class JudgeBackend(ABC):
     ):
         self.usage = Usage()
         self._cache_dir = Path(cache_dir) if cache_dir else None
+        self._unwritable_cache_dir: Path | None = None
         self._cache_lock = threading.Lock()
         self._mem_cache: OrderedDict[str, dict[str, float]] = OrderedDict()
         self.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
@@ -367,7 +398,7 @@ class JudgeBackend(ABC):
     def _cache_path(self, key: str) -> Path | None:
         if not self._cache_dir:
             return None
-        return self._cache_dir / key[:2] / f"{key}.json"
+        return Path(self._cache_dir) / key[:2] / f"{key}.json"
 
     def _mem_get(self, key: str) -> dict[str, float] | None:
         with self._cache_lock:
@@ -405,21 +436,32 @@ class JudgeBackend(ABC):
         if self._cache_dir is None:
             return
         self._mem_put(key, dist)
+        cache_dir = Path(self._cache_dir)
+        if self._unwritable_cache_dir == cache_dir:
+            return
         p = self._cache_path(key)
         if p is None:
             return
         tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         with self._cache_lock:
+            if self._unwritable_cache_dir == cache_dir:
+                return
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 tmp.write_text(json.dumps(dist), encoding="utf-8")
                 tmp.replace(p)
+            except OSError as exc:
+                self._unwritable_cache_dir = cache_dir
+                warnings.warn(
+                    f"pairsort disk cache at {cache_dir} is not writable ({exc}); continuing with in-memory cache only.",
+                    stacklevel=3,
+                )
             finally:
-                if tmp.exists():
-                    try:
+                try:
+                    if tmp.exists():
                         tmp.unlink()
-                    except OSError:
-                        pass
+                except OSError:
+                    pass
 
 
 def _normalize(dist: dict, options: dict, floor: float = 1e-6) -> dict[str, float]:

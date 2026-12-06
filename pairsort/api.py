@@ -283,7 +283,9 @@ def as_judge(
     max_requests: int | None = None,
 ) -> JudgeBackend:
     """None -> Jev via OpenRouter; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
-    cache_dir = os.environ.get("PAIRSORT_CACHE", ".pairsort_cache") if cache is True else (cache or None)
+    from .backends.base import default_cache_dir
+
+    cache_dir = default_cache_dir() if cache is True else (cache or None)
     if isinstance(judge, JudgeBackend):
         return judge
     if isinstance(judge, (list, tuple)):

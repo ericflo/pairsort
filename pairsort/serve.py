@@ -4,6 +4,7 @@ Exposes:
 * ``POST /v1/systemone`` and ``POST /alpha/decisions`` — TypeSafe's System One
   wire API (Choice / Noul / Score) over any pairsort backend.
 * ``POST /v1/sort`` — full pairwise sorting for non-Python clients (JS/TS/Go/Rust).
+* ``POST /v1/insert`` — O(M log K) incremental insertion into an existing SortResult JSON.
 * ``POST /v1/compare`` — debiased head-to-head comparison.
 * ``POST /v1/estimate`` — pre-flight pair/judgment/token estimate.
 * ``GET /health`` — readiness probe.
@@ -135,6 +136,28 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     return res.to_dict()
 
 
+def handle_insert(backend: JudgeBackend, body: dict) -> dict:
+    """Handle ``POST /v1/insert`` (incremental insertion into a serialized SortResult)."""
+    from .api import insert
+    from .sorter import SortResult
+    from .tools import _normalize_questions_arg
+
+    if not isinstance(body, dict):
+        raise ValueError("request body must be a JSON object")
+    raw_res = body.get("result")
+    new_items = body.get("new_items")
+    questions = body.get("questions") if "questions" in body else body.get("by")
+    if not isinstance(raw_res, dict) or not new_items or questions is None:
+        raise ValueError("'result' (SortResult dict), 'new_items', and 'questions' (or 'by') are required")
+    existing = SortResult.from_dict(raw_res)
+    extra_kw = {}
+    for opt in ("objective", "pairs_per_item", "coupling", "norm", "both_orders", "seed"):
+        if opt in body and body[opt] is not None:
+            extra_kw[opt] = body[opt]
+    updated = insert(existing, new_items, _normalize_questions_arg(questions), judge=backend, **extra_kw)
+    return updated.to_dict()
+
+
 def handle_compare(backend: JudgeBackend, body: dict) -> dict:
     """Handle ``POST /v1/compare`` using the server's configured backend."""
     from .api import compare
@@ -178,6 +201,8 @@ def serve(
     cors: bool = False,
 ) -> None:
     class Handler(BaseHTTPRequestHandler):
+        timeout = 60
+
         def _cors_headers(self) -> None:
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
@@ -207,7 +232,7 @@ def serve(
                     {
                         "ok": True,
                         "backend": backend.describe(),
-                        "endpoints": ["/v1/systemone", "/alpha/decisions", "/v1/sort", "/v1/compare", "/v1/estimate"],
+                        "endpoints": ["/v1/systemone", "/alpha/decisions", "/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate"],
                     },
                 )
             else:
@@ -215,8 +240,8 @@ def serve(
 
         def do_POST(self):  # noqa: N802
             path = self.path.rstrip("/")
-            if path not in _SYSTEMONE_PATHS and path not in ("/v1/sort", "/v1/compare", "/v1/estimate"):
-                return self._send(404, {"error": "POST /v1/systemone, /v1/sort, /v1/compare, or /v1/estimate"})
+            if path not in _SYSTEMONE_PATHS and path not in ("/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate"):
+                return self._send(404, {"error": "POST /v1/systemone, /v1/sort, /v1/insert, /v1/compare, or /v1/estimate"})
             raw_len = self.headers.get("Content-Length")
             try:
                 length = int(raw_len) if raw_len is not None else 0
@@ -235,6 +260,8 @@ def serve(
                     self._send(200, handle_systemone(backend, body))
                 elif path == "/v1/sort":
                     self._send(200, handle_sort(backend, body))
+                elif path == "/v1/insert":
+                    self._send(200, handle_insert(backend, body))
                 elif path == "/v1/compare":
                     self._send(200, handle_compare(backend, body))
                 else:
