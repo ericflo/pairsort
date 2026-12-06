@@ -31,6 +31,8 @@ def roc_auc(scores, labels) -> float:
     """AUC-ROC via the Mann–Whitney U statistic (ties count half; non-finite scores are ignored)."""
     scores = np.asarray(scores, dtype=float).ravel()
     labels = np.asarray(labels).astype(bool).ravel()
+    if len(scores) != len(labels):
+        raise ValueError(f"length mismatch: len(scores)={len(scores)} vs len(labels)={len(labels)}")
     valid = np.isfinite(scores)
     scores, labels = scores[valid], labels[valid]
     n_pos, n_neg = int(labels.sum()), int((~labels).sum())
@@ -44,6 +46,8 @@ def roc_curve(scores, labels) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0) (non-finite scores ignored)."""
     scores = np.asarray(scores, dtype=float).ravel()
     labels = np.asarray(labels).astype(bool).ravel()
+    if len(scores) != len(labels):
+        raise ValueError(f"length mismatch: len(scores)={len(scores)} vs len(labels)={len(labels)}")
     valid = np.isfinite(scores)
     scores, labels = scores[valid], labels[valid]
     if len(scores) == 0:
@@ -181,6 +185,8 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
 def top_k_recall(pred_scores, truth, k: int) -> float:
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
     truth = np.asarray(truth, dtype=float).ravel()
+    if len(pred_scores) != len(truth):
+        raise ValueError(f"length mismatch: len(pred_scores)={len(pred_scores)} vs len(truth)={len(truth)}")
     valid = np.isfinite(pred_scores) & np.isfinite(truth)
     pred_scores, truth = pred_scores[valid], truth[valid]
     if k <= 0 or len(truth) == 0:
@@ -244,15 +250,14 @@ def rbo(order_a, order_b, p: float = 0.9) -> float:
     pw = p
     for d in range(1, k + 1):
         xa, xb = a[d - 1], b[d - 1]
-        if xa == xb:
-            overlap += 1
-        else:
+        if xa not in seen_a:
+            seen_a.add(xa)
             if xa in seen_b:
                 overlap += 1
+        if xb not in seen_b:
+            seen_b.add(xb)
             if xb in seen_a:
                 overlap += 1
-        seen_a.add(xa)
-        seen_b.add(xb)
         a_d = overlap / d
         acc += a_d * pw
         pw *= p

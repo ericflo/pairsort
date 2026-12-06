@@ -345,6 +345,8 @@ class VerdictJudge(JudgeBackend):
             queries.append(self._rlcd.Choice(question=instr, options=opts))
         result = self._engine.evaluate(context=ctx, queries=queries)
         self.usage.add(requests=1)
+        if len(result.results) != len(questions):
+            raise RuntimeError(f"verdict: expected {len(questions)} results, got {len(result.results)}")
         out = {}
         for (k, q), r in zip(questions.items(), result.results):
             probs = getattr(r, "probabilities", None) or getattr(r, "probs", None)

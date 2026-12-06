@@ -102,7 +102,7 @@ Eight evals, each with its ground truth stated up front:
 | **Degradation ladder** | 60 copies of 6 real summaries, damaged one logged step at a time | **rung number** (each rung = previous + one planted error / deleted / swapped sentence) | Jev: 94% of pairs right, ECE 0.033 | [ladder](https://ericflo.github.io/pairsort/ladder.html) |
 | **Code runtime** | 25 correct implementations of a new function | **measured wall-clock time** in a sandbox | Jev picks the faster one 97% of the time | [runtime](https://ericflo.github.io/pairsort/runtime.html) |
 | **Cross-lingual** | the same summaries in EN/ES/DE/JA | **exact counts, identical in every language** by construction | Jev gives the same answer in all 4 languages 96% of the time | [cross-lingual](https://ericflo.github.io/pairsort/crosslingual.html) |
-| **Weather** | 35 cities, ranked the day before | **airport observations** of the next day's high and rain; predictions committed first | first round resolves 2026-09-25 | [weather](https://ericflo.github.io/pairsort/weather.html) |
+| **Weather** | 35 cities, ranked the day before | **airport observations** of the next day's high and rain; predictions committed first | 2026-09-24 resolved: Jev high τ +0.72 (86.4%), rain τ +0.30 (68.3%, beat persistence +0.20) | [weather](https://ericflo.github.io/pairsort/weather.html) |
 | **Paper sorting** | 16 *fictional* abstracts on 3 questions | **1–5 levels assigned by construction** by the dataset author (not expert ratings) | Jev: fused AUC 0.994, Kendall τ 0.86 | [evaluation](https://ericflo.github.io/pairsort/evaluation.html) |
 | **Synthetic** | simulated items, flawed simulated judge | **known latent order**; calibration labels sampled from it | coupling + both orders + temperature: ECE 0.158 → 0.013 | [evaluation](https://ericflo.github.io/pairsort/evaluation.html) |
 
@@ -161,7 +161,7 @@ are keywords on `pairsort.sort` or immutable steps on `pairsort.sorter()`.
 
 ## What's next
 
-* **Weather resolves 2026-09-25:** 35 cities ranked by tomorrow's heat and rain, committed first, scored by airport sensors.
+* **More weather rounds:** 2026-09-24 resolved (Jev beat persistence on rain, τ +0.30 vs +0.20); additional forecast days continue accumulating.
 * **More market sessions:** two days is not evidence; each new session is added as it resolves.
 * **Humans vs judges:** every [showdown](https://ericflo.github.io/pairsort/summary-showdown.html) ballot grows the agreement study.
 * **Open Jev models locally:** exercising the in-process adapters (Laya, Decider, NanoJev, Verdict) on real checkpoints.

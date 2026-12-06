@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 299 passing (`pytest`, offline, ~6.5 s).
+- **Tests**: 304 passing (`pytest`, offline, ~6.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -255,12 +255,16 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/_http.py`: fail-fast validated `max_concurrency >= 1`, `max_retries >= 1`, and finite `timeout > 0` across all REST judge backends.
   - `backends/base.py` & `sorter.py`: forwarded `mean_label_mass` through `BudgetedJudge` and unwrapped nested `_inner` proxies iteratively in `PairSorter._build_result()` so `label_mass` and `jury_disagreement` never vanish behind budget caps.
   - `cli.py` & `README.md`: enabled partial-label ground-truth extraction and empty-file fail-fast in `pairsort audit --items`; closed `backend` cleanly in `cmd_serve()`; added `_validate_run_args()` to `cmd_serve`, `cmd_judge`, `cmd_mcp`, and `cmd_demo`; updated `README.md` to include Cloudflare Clef and `/v1/decisions` (`299` tests passing).
+- **Release `v1.0.0`**: bumped to `1.0.0` (`Production/Stable`), verified wheel/sdist/`twine check --strict` and full extracted-sdist pytest, published to PyPI via OIDC trusted publishing and created GitHub Release `v1.0.0`.
+- **Cycle 43 — Balanced Anchor-Major `insert()`, Upfront `pairs=` Validation, Duplicate-Safe `rbo()` & Weather Results**:
+  - `sorter.py`: switched `_insert_initial_pairs()` from item-major to anchor-major round-robin ordering (preventing anchor starvation of trailing inserted items under tight budgets), validated explicit `pairs=` bounds/self-pairs upfront before judging, and unified iterative `_unwrap_backend()` across `_build_result`, `sort`, and `asort`.
+  - `metrics.py` & `backends/open_models.py`: prevented duplicate-element overcounting (`overlap <= |S_a ∩ S_b|`, strictly in `[0, 1]`) in `rbo()`; added explicit length-mismatch `ValueError` checks in `roc_auc()`, `roc_curve()`, and `top_k_recall()`; guarded `VerdictJudge._answer()` against truncated engine results.
+  - `docs/weather.md` & `README.md`: surfaced the resolved `2026-09-24` weather evaluation scores (Jev high τ +0.72 / 86.4%, rain τ +0.30 / 68.3%, beating persistence +0.20) and embedded `figures/weather_eval.png` (`304` tests passing).
 
 ## Next
-- Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
   `docs/data/agreement.json` + `docs/figures/agreement.png`.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
-- Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
+- Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Release v1.0.0 after Audit cycle 42).
+Last commit: see `git log -1` (Audit cycle 43).

@@ -208,6 +208,13 @@ class PairSorter:
         self.on_round = on_round  # callback(pairs_used, fused Coupled) after every batch
         self.on_event = on_event  # structured observability callback(event_dict)
 
+    @staticmethod
+    def _unwrap_backend(backend: JudgeBackend) -> JudgeBackend:
+        cur = backend
+        while hasattr(cur, "_inner"):
+            cur = cur._inner
+        return cur
+
     def _emit(self, event_type: str, **payload) -> None:
         if self.on_event is not None:
             self.on_event({"type": event_type, **payload})
@@ -524,9 +531,7 @@ class PairSorter:
             cfg["profile_blend_weights"] = {d: float(self.profile.blend_weights[d]) for d in self.dims if d in self.profile.blend_weights}
             if self.profile.blend_bias:
                 cfg["profile_blend_bias"] = float(self.profile.blend_bias)
-        root_backend = self.backend
-        while hasattr(root_backend, "_inner"):
-            root_backend = root_backend._inner
+        root_backend = self._unwrap_backend(self.backend)
         if hasattr(root_backend, "disagreement_summary"):
             cfg["jury_disagreement"] = root_backend.disagreement_summary()
         lm = getattr(self.backend, "mean_label_mass", None)
@@ -607,7 +612,14 @@ class PairSorter:
         strategy = "fixed" if pairs is not None else self._strategy(K)
         total = K * (K - 1) // 2
         if pairs is not None:
-            norm_pairs = [(min(a, b), max(a, b)) for a, b in pairs]
+            norm_pairs = []
+            for raw_a, raw_b in pairs:
+                ia, ib = int(raw_a), int(raw_b)
+                if not (0 <= ia < K and 0 <= ib < K):
+                    raise IndexError(f"pair ({ia}, {ib}) out of range for k={K}")
+                if ia == ib:
+                    raise ValueError(f"cannot compare item {ia} with itself in pairs")
+                norm_pairs.append((min(ia, ib), max(ia, ib)))
             budget = len(set(norm_pairs))
         else:
             norm_pairs = None
@@ -836,7 +848,7 @@ class PairSorter:
 
             abstained, reason = self._abstain(fused)
             rounds = 0
-            root_backend = getattr(self.backend, "_inner", self.backend)
+            root_backend = self._unwrap_backend(self.backend)
             can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
             while abstained and rounds < self.refine_rounds:
                 rounds += 1
@@ -980,7 +992,7 @@ class PairSorter:
 
             abstained, reason = self._abstain(fused)
             rounds = 0
-            root_backend = getattr(self.backend, "_inner", self.backend)
+            root_backend = self._unwrap_backend(self.backend)
             can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
             while abstained and rounds < self.refine_rounds:
                 rounds += 1
@@ -1105,8 +1117,10 @@ class PairSorter:
             anchors = [int(existing_order[idx]) for idx in q_idx]
         pairs: list[tuple[int, int]] = []
         seen: set[tuple[int, int]] = set()
-        for ni in range(k0, k):
-            for anc in anchors:
+        # Anchor-major round-robin ordering ensures every new item gets balanced anchor
+        # coverage even under tight budgets (e.g. pairs_per_item=1 or mid-round spend caps).
+        for anc in anchors:
+            for ni in range(k0, k):
                 p = (anc, ni)
                 if p not in seen:
                     seen.add(p)
