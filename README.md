@@ -130,7 +130,7 @@ pairsort.compare("draft A", "draft B", "Which is clearer?")                     
 pairsort.sort(ideas, "Which is shorter?", judge=lambda q, a, b: len(a) < len(b))             # any function is a judge
 pairsort.sort(ideas, "Which is clearer?", judge=["openai", "anthropic", "gemini"])           # multi-judge jury
 await pairsort.asort(ideas, "Which is clearer?", judge="fastino", max_cost_usd=0.25)         # native async + spend cap
-updated = pairsort.insert(result, new_ideas, "Which is clearer?")                            # O(M log K) incremental insert
+updated = pairsort.insert(result, new_ideas)                                                 # O(M log K) incremental insert
 df_sorted = pairsort.sort_dataframe(df, "Which ticket is most urgent?", text_col="summary")  # Pandas / Polars / list[dict]
 pairsort.sort(prs, "Which PR is most urgent?", key=lambda pr: pr.title)                      # Pythonic key= on any objects
 pairsort.audit_judge("openai")                                                               # 12-call bias & accuracy audit
@@ -143,7 +143,7 @@ print(result.explain_text("a"))                                                 
 ```bash
 cat ideas.txt | pairsort sort - "Which is funnier?" --top 3     # from stdin
 pairsort compare "draft A" "draft B" "Which is clearer?"
-pairsort insert board.json new.txt "Which is clearer?" --out board.json
+pairsort insert board.json new.txt --out board.json             # O(M log K) insert (reuses saved questions)
 pairsort explain board.json                                     # #1 vs #2, diagnostics, biggest upsets
 pairsort audit --judge ollama:qwen3                             # pre-flight judge bias & accuracy check
 pairsort estimate 50 --dims 3                                   # pre-flight pairs & token estimate

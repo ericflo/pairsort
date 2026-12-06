@@ -661,7 +661,33 @@ def _reconstruct_dims_for_insert(result: SortResult, by, named: dict) -> list[Di
     if by is not None or named:
         dims = (as_dimensions(by) if by is not None else []) + (as_dimensions(named) if named else [])
         return as_dimensions(dims)
+    specs = result.config.get("dimension_specs")
+    if isinstance(specs, list) and specs:
+        rebuilt = [
+            Dimension(
+                str(s["name"]),
+                str(s["question"]),
+                str(s.get("guidance", "")),
+                s.get("context"),
+                weight=float(s.get("weight", 1.0)),
+            )
+            for s in specs
+            if isinstance(s, dict) and "name" in s and "question" in s
+        ]
+        if [d.name for d in rebuilt] == list(result.dims):
+            return rebuilt
     raise ValueError("pass the same question(s) used to create `result` when calling pairsort.insert()")
+
+
+def _reconstruct_profile_for_insert(result: SortResult, explicit_profile):
+    if explicit_profile is not None:
+        return explicit_profile
+    temps = result.config.get("temperatures")
+    if isinstance(temps, dict) and any(abs(float(v) - 1.0) > 1e-9 for v in temps.values() if v is not None):
+        from .calibrate import Profile
+
+        return Profile(temperatures={str(k): float(v) for k, v in temps.items() if v is not None})
+    return None
 
 
 def insert(
@@ -688,6 +714,7 @@ def insert(
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
         obj = objective if objective is not None else result.config.get("objective", "")
+        prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
         sorter_ = PairSorter(
             backend,
             dims,
@@ -695,6 +722,7 @@ def insert(
             coupling=options.pop("coupling", result.config.get("coupling", "auto")),
             norm=options.pop("norm", result.config.get("norm", "z")),
             both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
@@ -737,6 +765,7 @@ async def ainsert(
     backend = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     try:
         obj = objective if objective is not None else result.config.get("objective", "")
+        prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
         sorter_ = PairSorter(
             backend,
             dims,
@@ -744,6 +773,7 @@ async def ainsert(
             coupling=options.pop("coupling", result.config.get("coupling", "auto")),
             norm=options.pop("norm", result.config.get("norm", "z")),
             both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
+            profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )

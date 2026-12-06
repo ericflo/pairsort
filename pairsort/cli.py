@@ -269,6 +269,7 @@ def cmd_sort(args) -> int:
 
 
 def cmd_insert(args) -> int:
+    from .api import _reconstruct_dims_for_insert, _reconstruct_profile_for_insert
     from .sorter import SortResult
 
     base_path = Path(args.result)
@@ -277,8 +278,22 @@ def cmd_insert(args) -> int:
     existing = SortResult.load(base_path)
     new_items, extra = _read_items(args.new_items)
     objective = args.objective if args.objective is not None else (extra.get("objective") or existing.config.get("objective", ""))
-    dims = _dims(args, extra)
-    profile = Profile.load(args.profile) if args.profile else None
+    has_explicit_q = bool(
+        getattr(args, "questions", None)
+        or getattr(args, "dim", None)
+        or getattr(args, "preset", None)
+        or extra.get("questions")
+        or extra.get("dimensions")
+        or extra.get("preset")
+    )
+    if has_explicit_q:
+        dims = _dims(args, extra)
+    else:
+        try:
+            dims = _reconstruct_dims_for_insert(existing, None, {})
+        except ValueError:
+            dims = _dims(args, extra)
+    profile = Profile.load(args.profile) if args.profile else _reconstruct_profile_for_insert(existing, None)
     backend = _backend(args)
     try:
         sorter = PairSorter(
@@ -329,8 +344,8 @@ def _summary(res) -> None:
                   f"{', which changed the order' if m.changed else ''}\033[0m")
     p = sorted(res.fused.posterior, reverse=True)
     if res.abstained:
-        print(f"\033[33m≈ too close to call:\033[0m #1 and #2 are {abs(p[0] - p[1]):.1%} apart in P(best) "
-              f"({res.reason}); add a question or --budget more pairs")
+        gap_txt = f"#1 and #2 are {abs(p[0] - p[1]):.1%} apart in P(best) " if len(p) > 1 else ""
+        print(f"\033[33m≈ too close to call:\033[0m {gap_txt}({res.reason}); add a question or --budget more pairs")
     else:
         print(f"\033[32m✓ #1 is {p[0]:.0%} likely to be the best\033[0m" + (f", {p[0] - p[1]:.0%} ahead of #2" if len(p) > 1 else ""))
 
@@ -789,7 +804,7 @@ def build_parser() -> argparse.ArgumentParser:
         "insert",
         help="incrementally insert new items into a saved SortResult JSON in O(M log K) pairs",
         formatter_class=_Fmt,
-        description='  pairsort insert board.json new_items.txt "Which is more urgent?" --out board.json',
+        description='  pairsort insert board.json new_items.txt --out board.json',
     )
     ins.add_argument("result", help="existing SortResult JSON saved with `pairsort sort --json` or `res.save()`")
     ins.add_argument("new_items", help="new items: .txt, .csv, .jsonl, .json, or '-' for stdin")

@@ -24,7 +24,7 @@ Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, 
 |---|---|
 | `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
 | `pairsort sort ITEMS name="QUESTION" name2:2="QUESTION" …` | several questions blended into one ranking; `:2` makes one count double |
-| `pairsort insert BOARD.json NEW.txt "QUESTION"` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs without re-judging old pairs |
+| `pairsort insert BOARD.json NEW.txt [QUESTION…]` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs (reuses saved questions & weights automatically) |
 | `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, 95% tiers, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
 | `pairsort diff BOARD_A.json BOARD_B.json` | compare two saved rankings (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, biggest rank shifts) |
 | `pairsort merge A.json B.json --out C.json` | pool pairwise observations from multiple saved shards or judges into one re-coupled ranking |
@@ -73,7 +73,7 @@ Also available:
 - **Statistical tiers & ranking diff/merge**: `result.tiers(level=0.95)`, `result.compare_with(other)`, `result.merge(other)`
 - **Signed weights**: `cost=("Which costs more?", -1)` (or CLI `cost:-1="..."`) to minimize a negative criterion
 - **Native async**: `await pairsort.asort(...)`, `await pairsort.acompare(...)`, `await pairsort.ainsert(...)`
-- **Incremental insertion**: `pairsort.insert(result, new_items, by)` ($O(M \log K)$ pairs, preserving prior observations)
+- **Incremental insertion**: `pairsort.insert(result, new_items)` ($O(M \log K)$ pairs, automatically reusing saved questions, weights, and calibration temperatures without re-judging old pairs)
 - **DataFrames & tidy export (zero extra deps)**: `pairsort.sort_dataframe(df, "Which is better?", text_col="body")`, `result.to_records(include_ci=True)`, `result.to_dataframe(include_ci=True)`
 - **Pre-flight judge audit**: `pairsort.audit_judge("openai")` (or CLI `pairsort audit --judge ollama:qwen3`)
 - **Multi-judge juries**: `judge=["openai", "anthropic", "gemini"]` or `judge="jury:openai+anthropic"`

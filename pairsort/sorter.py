@@ -866,6 +866,9 @@ class SortResult:
         merged_usage["pairs_possible"] = total_pairs
 
         cfg = dict(self.config)
+        if isinstance(cfg.get("dimension_specs"), list):
+            shared_set = set(shared_dims)
+            cfg["dimension_specs"] = [s for s in cfg["dimension_specs"] if isinstance(s, dict) and s.get("name") in shared_set]
         cfg["merged_from"] = [self.config.get("backend"), other.config.get("backend")]
         cfg["merge_weight"] = w
         cfg["stop_reason"] = f"merged ({n_pairs_obs}/{total_pairs} unique pairs observed)"
@@ -1466,6 +1469,16 @@ class PairSorter:
         cfg = {
             "backend": self.backend.describe(),
             "objective": self.objective,
+            "dimension_specs": [
+                {
+                    "name": d.name,
+                    "question": d.question,
+                    "guidance": d.guidance,
+                    "weight": float(d.weight),
+                    **({"context": d.context} if isinstance(d.context, (str, int, float, bool, list, dict)) else {}),
+                }
+                for d in self.dimensions
+            ],
             "pair_strategy": strategy,
             "max_pairs": budget,
             "focus_top_k": self.focus_top_k,

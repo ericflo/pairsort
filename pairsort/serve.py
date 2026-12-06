@@ -285,14 +285,15 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
     raw_res = body.get("result")
     new_items = body.get("new_items")
     questions = body.get("questions") if "questions" in body else body.get("by")
-    if not isinstance(raw_res, dict) or not new_items or questions is None:
-        raise ValueError("'result' (SortResult dict), 'new_items', and 'questions' (or 'by') are required")
+    if not isinstance(raw_res, dict) or not new_items:
+        raise ValueError("'result' (SortResult dict) and 'new_items' are required")
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
     for opt in ("objective", "pairs_per_item", "coupling", "norm", "both_orders", "seed"):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
-    updated = insert(existing, new_items, _normalize_questions_arg(questions), judge=backend, **extra_kw)
+    norm_q = _normalize_questions_arg(questions) if questions is not None else None
+    updated = insert(existing, new_items, norm_q, judge=backend, **extra_kw)
     return updated.to_dict()
 
 

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 172 passing (`pytest`, offline, ~5.7 s).
+- **Tests**: 176 passing (`pytest`, offline, ~5.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -165,6 +165,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/providers.py`: hardened `_escape_tag()` with a case-insensitive, whitespace-tolerant regex escaping closing delimiters for all 4 prompt tags (`state`, `question`, `options`, `option`) to prevent cross-tag XML breakout prompt injections.
   - `sorter.py` & `eval.py`: surfaced vLLM / Decisions `diagnostics.label_mass` (`mean_label_mass`) into `SortResult.diagnostics()["label_mass"]`, `explain_text()` (with leakage warning below 90%), and `audit_judge()`.
   - `backends/__init__.py`, `api.py`, `io.py`, `blend.py`: added `litellm-decisions[:URL[#MODEL]]` (native list-format `/v1/decisions`); upgraded `compare()`/`acompare()` to extract clean text from `Item`, `dict`, and custom objects via `key=`; added filename/line-number JSONL error reporting and offending duplicate-ID diagnostics; capped Option B `meta_judge` at 26 candidates and validated `alpha` & `meta_temperature`; refreshed `README.md` & `docs/judges.md` (`172` tests passing).
+- **Cycle 20 — Self-Contained `SortResult`, Zero-Repetition `insert()` & Calibration Preservation**:
+  - `sorter.py`, `api.py`, `cli.py`, `serve.py`: persisted `"dimension_specs"` (`name`, `question`, `guidance`, `weight`, JSON-safe `context`) in `SortResult.config` (and filtered cleanly across `SortResult.merge()`) so `pairsort.insert(result, new_items)`, `await pairsort.ainsert(result, new_items)`, `pairsort insert board.json new.txt`, and `POST /v1/insert` all work with zero repeated questions while preserving exact guidance and signed weights.
+  - `api.py` & `cli.py`: automatically restored saved `Profile(temperatures=...)` during incremental `insert()`/`ainsert()` whenever no explicit profile is passed, eliminating silent calibration drift between old and newly inserted pairs; guarded `len(p) > 1` in `cli._summary()` for single-item abstentions; refreshed `README.md` & `docs/usage.md` (`176` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -173,4 +176,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 19).
+Last commit: see `git log -1` (Audit cycle 20).
