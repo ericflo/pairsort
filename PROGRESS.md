@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 660 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.5 s).
+- **Tests**: 662 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -587,6 +587,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 150 — `serve.py` JSON `null`-Alias Fallbacks & Bound `port=0` Banner, `insert` `fusion` Parity & `estimate`/`sorter` `ValueError` Hardening**:
   - `serve.py`: fixed JSON `null` alias shadowing in `handle_decisions()` (`input: null` now falls back to `state`), `handle_sort()`, and `handle_insert()` (`questions: null` now falls back to `by`); forwarded `fusion` in `handle_insert()`; normalized `None`/non-numeric validation in `handle_estimate()` and `serve()` to `ValueError`; printed the actual OS-assigned bound port (`httpd.server_address[1]`) and `/v1/models` in the `serve()` startup banner.
   - `cli.py`, `api.py` & `sorter.py`: added `--fusion` to `pairsort insert` (matching Python `insert()` and `POST /v1/insert`); hardened `estimate()`, `PairSorter._validate_pairs()`, and `_prepare_insert(pairs_per_item=...)` to raise clean `ValueError` on `None`/container inputs; verified 0 missing public return annotations, 0 Python 3.11+ APIs, 0 invalid `__all__`, 0 broken docs links, and clean `docs/*.js` syntax (`660` tests passing).
+- **Cycle 151 — `K == 0` `SortResult` Lossless Round-Trip, `BudgetedJudge` Public Export & Clean-Room Packaging Verification**:
+  - `result.py`: normalized empty `[]` lists for `pairwise` and `pairwise_counts` to `np.empty((0, 0), dtype=float)` when `K == 0` in `SortResult.from_dict()`, fixing `SortResult.from_dict(r0.to_dict())` and `save()`/`load()` round-trips in both full and compact JSON modes.
+  - `backends/__init__.py`: re-exported `BudgetedJudge` in `pairsort.backends.__all__` alongside `FallbackJudge` and `JuryJudge`.
+  - Verified clean-room `uv build` wheel (`34` files, `pairsort/py.typed` + `pairsort/data/papers.json`, strictly `httpx>=0.25` + `numpy>=1.24` core deps) and sdist (`189` files, zero `.audit/` leaks) (`662` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -594,4 +598,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 150).
+Last commit: see `git log -1` (Audit cycle 151).

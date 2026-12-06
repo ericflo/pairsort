@@ -55,7 +55,7 @@ from __future__ import annotations
 
 import os
 
-from .base import LETTERS, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, Usage
+from .base import LETTERS, BackendUnavailable, BudgetedJudge, BudgetExceededError, Choice, JudgeBackend, Usage
 from .jev import (
     CLOUDFLARE_CLEF_MODELS,
     CloudflareClefJudge,
@@ -96,6 +96,7 @@ from .providers import (
 __all__ = [
     "LETTERS",
     "BackendUnavailable",
+    "BudgetedJudge",
     "BudgetExceededError",
     "Choice",
     "JudgeBackend",

@@ -1406,19 +1406,25 @@ class SortResult:
             if P_raw is not None:
                 if _contains_bool(P_raw):
                     raise ValueError(f"pairwise matrix for {d!r} must contain numbers or null, not booleans")
-                try:
-                    P_arr = np.array(P_raw, dtype=float)
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"pairwise matrix for {d!r} must be a {K}x{K} numeric array") from exc
+                if K == 0 and isinstance(P_raw, list) and len(P_raw) == 0:
+                    P_arr = np.empty((0, 0), dtype=float)
+                else:
+                    try:
+                        P_arr = np.array(P_raw, dtype=float)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"pairwise matrix for {d!r} must be a {K}x{K} numeric array") from exc
                 if P_arr.shape != (K, K):
                     raise ValueError(f"pairwise matrix for {d!r} has shape {P_arr.shape}, expected ({K}, {K})")
                 if N_raw is not None:
                     if _contains_bool(N_raw):
                         raise ValueError(f"pairwise_counts for {d!r} must contain numbers, not booleans")
-                    try:
-                        N_arr = np.array(N_raw, dtype=float)
-                    except (TypeError, ValueError) as exc:
-                        raise ValueError(f"pairwise_counts for {d!r} must be a {K}x{K} numeric array") from exc
+                    if K == 0 and isinstance(N_raw, list) and len(N_raw) == 0:
+                        N_arr = np.empty((0, 0), dtype=float)
+                    else:
+                        try:
+                            N_arr = np.array(N_raw, dtype=float)
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(f"pairwise_counts for {d!r} must be a {K}x{K} numeric array") from exc
                     if N_arr.shape != (K, K):
                         raise ValueError(f"pairwise_counts for {d!r} has shape {N_arr.shape}, expected ({K}, {K})")
                     if np.any(np.isinf(N_arr)) or np.any(N_arr < 0.0):
