@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 362 passing (`pytest`, offline, ~6.9 s).
+- **Tests**: 365 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -321,6 +321,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 60 — Log-Strength Tie-Break Ordering, Exact Mixed-Order `insert()` Judgment Counts & Isolated-Item `rank_intervals()`**:
   - `sorter.py`: sorted `_build_result()` tie-break keys in `log_strength` space rather than `round(posterior, 9)` (eliminating softmax-underflow false ties on wide strength spreads) and counted per-row judgments directly from `q_ab`/`q_ba` so mixed-order `insert()` runs report exact totals.
   - `result.py`: lifted working sampling variance for isolated unobserved items (`~np.isfinite(stderr)`) in `rank_intervals()` when sampling from `prior=0.0` pseudoinverse covariances (preventing fake zero-variance intervals) and rejected `bool` for `n_samples`/`top_k` (`362` tests passing).
+- **Cycle 61 — Sparse `coupling="pkpd"` Fallback in `sort()`/`asort()`, Refinement Partial-Result Sync & `K=1` `pairs=` Validation**:
+  - `sorter.py`: routed final and refinement coupling in `sort()`/`asort()` through `_couple_all_safe(mats)` (with progress notice) so explicit `coupling="pkpd"` with sparse budgets or early stopping falls back cleanly to Bradley–Terry instead of crashing after paying for judgments; tracked `pairs_before_refine` so refinement `BudgetExceededError` re-fuses newly judged pairs even when `metas` is non-empty; validated explicit `pairs=` on `K == 1` (`365` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -328,4 +330,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 60).
+Last commit: see `git log -1` (Audit cycle 61).

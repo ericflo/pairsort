@@ -368,12 +368,19 @@ class PairSorter:
         return {d: couple(mats[d], self.coupling, eps=self.eps, max_pkpd_k=self.max_round_robin) for d in self.dims}
 
     def _couple_all_safe(self, mats) -> dict[str, Coupled]:
-        """Couple all dimensions, falling back from PKPD to BT on incomplete matrices (e.g. insert or partial recovery)."""
+        """Couple all dimensions, falling back from PKPD to BT on incomplete matrices (e.g. sparse budgets, insert, or partial recovery)."""
         out: dict[str, Coupled] = {}
+        fell_back = False
         for d in self.dims:
             m = mats[d]
-            meth = "bt" if (self.coupling == "pkpd" and not m.complete) else self.coupling
+            if self.coupling == "pkpd" and not m.complete:
+                meth = "bt"
+                fell_back = True
+            else:
+                meth = self.coupling
             out[d] = couple(m, meth, eps=self.eps, max_pkpd_k=self.max_round_robin)
+        if fell_back:
+            self.progress("coupling='pkpd' requires a complete matrix; falling back to Bradley-Terry for incomplete pairs")
         return out
 
     def _fuse(self, per_dim):
@@ -624,18 +631,23 @@ class PairSorter:
         z_min = float(np.min(diff / se))
         return float(NormalDist().cdf(z_min)) if math.isfinite(z_min) else float("nan")
 
+    @staticmethod
+    def _validate_pairs(pairs, K: int) -> list[tuple[int, int]]:
+        norm_pairs: list[tuple[int, int]] = []
+        for raw_a, raw_b in pairs:
+            ia, ib = int(raw_a), int(raw_b)
+            if not (0 <= ia < K and 0 <= ib < K):
+                raise IndexError(f"pair ({ia}, {ib}) out of range for k={K}")
+            if ia == ib:
+                raise ValueError(f"cannot compare item {ia} with itself in pairs")
+            norm_pairs.append((min(ia, ib), max(ia, ib)))
+        return norm_pairs
+
     def _init_sort_plan(self, K: int, pairs, rng):
         strategy = "fixed" if pairs is not None else self._strategy(K)
         total = K * (K - 1) // 2
         if pairs is not None:
-            norm_pairs = []
-            for raw_a, raw_b in pairs:
-                ia, ib = int(raw_a), int(raw_b)
-                if not (0 <= ia < K and 0 <= ib < K):
-                    raise IndexError(f"pair ({ia}, {ib}) out of range for k={K}")
-                if ia == ib:
-                    raise ValueError(f"cannot compare item {ia} with itself in pairs")
-                norm_pairs.append((min(ia, ib), max(ia, ib)))
+            norm_pairs = self._validate_pairs(pairs, K)
             budget = len(set(norm_pairs))
         else:
             norm_pairs = None
@@ -775,6 +787,8 @@ class PairSorter:
         usage_before = self.backend.usage.as_dict()
         mats = {d: PairwiseMatrix(K) for d in self.dims}
         if K == 1:
+            if pairs is not None:
+                self._validate_pairs(pairs, K)
             return self._single_item_result(items, originals, mats, pairs, usage_before)
 
         rng = np.random.default_rng(self.seed)
@@ -856,9 +870,10 @@ class PairSorter:
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
         self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
 
-        per_dim = self._couple_all(mats)
+        per_dim = self._couple_all_safe(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
+        pairs_before_refine = len(asked)
         try:
             fused = self._apply_meta(items, per_dim, fused, audit, metas)
 
@@ -872,7 +887,7 @@ class PairSorter:
                 if fresh:
                     self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
                     run(fresh)
-                    per_dim = self._couple_all(mats)
+                    per_dim = self._couple_all_safe(mats)
                     fused, Z, w = self._fuse(per_dim)
                     fused = self._apply_meta(items, per_dim, fused, audit, metas)
                 elif can_pair_meta:
@@ -889,7 +904,7 @@ class PairSorter:
                 abstained, reason = self._abstain(fused)
         except BudgetExceededError as exc:
             per_dim_p = self._couple_all_safe(mats)
-            if not metas:
+            if not metas or len(asked) > pairs_before_refine:
                 fused, Z, w = self._fuse(per_dim_p)
             ab_p, reas_p = self._abstain(fused)
             sr_p = f"budget limit reached during refinement: {exc}"
@@ -919,6 +934,8 @@ class PairSorter:
         usage_before = self.backend.usage.as_dict()
         mats = {d: PairwiseMatrix(K) for d in self.dims}
         if K == 1:
+            if pairs is not None:
+                self._validate_pairs(pairs, K)
             return self._single_item_result(items, originals, mats, pairs, usage_before)
 
         rng = np.random.default_rng(self.seed)
@@ -1000,9 +1017,10 @@ class PairSorter:
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total)
         self.progress(f"stopped: {stop_reason} ({len(asked)}/{total} pairs)")
 
-        per_dim = self._couple_all(mats)
+        per_dim = self._couple_all_safe(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
+        pairs_before_refine = len(asked)
         try:
             fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
 
@@ -1016,7 +1034,7 @@ class PairSorter:
                 if fresh:
                     self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
                     await arun(fresh)
-                    per_dim = self._couple_all(mats)
+                    per_dim = self._couple_all_safe(mats)
                     fused, Z, w = self._fuse(per_dim)
                     fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
                 elif can_pair_meta:
@@ -1033,7 +1051,7 @@ class PairSorter:
                 abstained, reason = self._abstain(fused)
         except BudgetExceededError as exc:
             per_dim_p = self._couple_all_safe(mats)
-            if not metas:
+            if not metas or len(asked) > pairs_before_refine:
                 fused, Z, w = self._fuse(per_dim_p)
             ab_p, reas_p = self._abstain(fused)
             sr_p = f"budget limit reached during refinement: {exc}"
