@@ -162,6 +162,19 @@ def _center_cov(cov_raw: np.ndarray) -> np.ndarray:
     return 0.5 * (cov + cov.T)
 
 
+def _psd_pinv(H: np.ndarray, rcond: float = 1e-10) -> np.ndarray:
+    """Symmetric positive semi-definite Moore–Penrose pseudoinverse via eigendecomposition."""
+    H_sym = 0.5 * (H + H.T)
+    eigvals, eigvecs = np.linalg.eigh(H_sym)
+    max_ev = float(eigvals[-1]) if eigvals.size else 0.0
+    if max_ev <= 0.0:
+        return np.zeros_like(H_sym)
+    cutoff = rcond * max_ev
+    inv_ev = np.where(eigvals > cutoff, 1.0 / np.maximum(eigvals, cutoff), 0.0)
+    cov = (eigvecs * inv_ev[None, :]) @ eigvecs.T
+    return 0.5 * (cov + cov.T)
+
+
 def _bt_loglik(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: float) -> float:
     """Exact regularized Bradley–Terry log-likelihood in log-strength coordinates."""
     # sum_i W_i theta_i - 0.5 * sum_{i,j} N_ij log(exp(theta_i) + exp(theta_j))
@@ -339,15 +352,11 @@ def bradley_terry(
         h_diag = np.diag(H)
         if want_cov:
             if prior > 0.0:
-                try:
-                    cov_raw = np.linalg.inv(H)
-                except np.linalg.LinAlgError:
-                    cov_raw = np.linalg.pinv(H, rcond=1e-10)
+                cov_raw = _psd_pinv(H, rcond=1e-12)
                 cov = _center_cov(cov_raw)
                 stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
             else:
-                cov = np.linalg.pinv(H, rcond=1e-10)
-                cov = 0.5 * (cov + cov.T)
+                cov = _psd_pinv(H, rcond=1e-10)
                 stderr = np.where(h_diag > 1e-15, np.sqrt(np.maximum(np.diag(cov), 1e-12)), np.inf)
         else:
             cov = None

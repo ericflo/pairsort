@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 262 passing (`pytest`, offline, ~5.7 s).
+- **Tests**: 265 passing (`pytest`, offline, ~5.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -223,6 +223,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `serve.py`: stripped query strings via `urlsplit(self.path).path` (fixing `404` on `/health?probe=1` and traced `/v1/*` requests); added monotonic per-request `max_cost_usd` and `max_requests` circuit-breaker support on `handle_sort`, `handle_insert`, and `handle_compare` (never mutating or bypassing the server's own cap); returned HTTP `503 Service Unavailable` on `BackendUnavailable` and `400` on `TypeError`/`KeyError`.
   - `backends/providers.py` & `backends/open_models.py`: validated `mode in ("auto", "logprobs", "verbal")` in `OpenAICompatJudge` and `GeminiJudge` (catching silent typo fallbacks like `mode="logprob"`); upgraded `InProcessSystemOne` to handle list-shaped answer envelopes, emit descriptive missing-question errors, and track `diagnostics.label_mass` (`mean_label_mass`).
   - `api.py` & `docs/quickstart.md`: completed the `Sorter` fluent builder with `.compare()`, `.acompare()`, `.coupling()`, and `.max_requests()`, refreshed `docs/quickstart.md`, and verified clean wheel/sdist build (`262` tests passing).
+- **Cycle 35 — Spectral PSD Laplace Covariance, Overflow-Safe Exponential NDCG & NaN-Safe Classification/Recall Metrics**:
+  - `couple.py`: replaced general SVD `np.linalg.pinv` in `bradley_terry(..., compute_cov=True)` with a symmetric spectral pseudoinverse `_psd_pinv()` via `np.linalg.eigh`, guaranteeing exact relative-PSD Laplace covariance across ill-conditioned weighted comparison graphs while avoiding negative noise-direction inversions.
+  - `metrics.py`: filtered non-finite entries in `roc_auc()`, `roc_curve()`, and `top_k_recall()` (preventing `NaN` scores from silently sorting to `+infinity` as top predictions or corrupting thresholds/cutoffs); made `ndcg(..., exponential=True)` overflow-safe via scale-invariant max-shifted exponentiation on large relevance ranges (`265` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -231,4 +234,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 34).
+Last commit: see `git log -1` (Audit cycle 35).

@@ -28,9 +28,11 @@ def _rankdata(x):
 
 
 def roc_auc(scores, labels) -> float:
-    """AUC-ROC via the Mann–Whitney U statistic (ties count half)."""
-    scores = np.asarray(scores, dtype=float)
-    labels = np.asarray(labels).astype(bool)
+    """AUC-ROC via the Mann–Whitney U statistic (ties count half; non-finite scores are ignored)."""
+    scores = np.asarray(scores, dtype=float).ravel()
+    labels = np.asarray(labels).astype(bool).ravel()
+    valid = np.isfinite(scores)
+    scores, labels = scores[valid], labels[valid]
     n_pos, n_neg = int(labels.sum()), int((~labels).sum())
     if n_pos == 0 or n_neg == 0:
         return float("nan")
@@ -39,9 +41,11 @@ def roc_auc(scores, labels) -> float:
 
 
 def roc_curve(scores, labels) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0)."""
-    scores = np.asarray(scores, dtype=float)
-    labels = np.asarray(labels).astype(bool)
+    """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0) (non-finite scores ignored)."""
+    scores = np.asarray(scores, dtype=float).ravel()
+    labels = np.asarray(labels).astype(bool).ravel()
+    valid = np.isfinite(scores)
+    scores, labels = scores[valid], labels[valid]
     if len(scores) == 0:
         return np.array([0.0]), np.array([0.0]), np.array([np.inf])
     order = np.argsort(-scores, kind="mergesort")
@@ -175,8 +179,10 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
 
 
 def top_k_recall(pred_scores, truth, k: int) -> float:
-    pred_scores = np.asarray(pred_scores, dtype=float)
-    truth = np.asarray(truth, dtype=float)
+    pred_scores = np.asarray(pred_scores, dtype=float).ravel()
+    truth = np.asarray(truth, dtype=float).ravel()
+    valid = np.isfinite(pred_scores) & np.isfinite(truth)
+    pred_scores, truth = pred_scores[valid], truth[valid]
     if k <= 0 or len(truth) == 0:
         return float("nan")
     k = min(int(k), len(truth))
@@ -202,7 +208,15 @@ def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) ->
     if k <= 0:
         return float("nan")
     rel = truth - np.min(truth) if np.min(truth) < 0 else truth
-    gains = np.expm1(rel * math.log(2.0)) if exponential else rel
+    if exponential:
+        max_rel = float(np.max(rel))
+        if max_rel * math.log(2.0) > 700.0:
+            # Overflow-safe scale-invariant form for huge relevance ranges (exact to <1e-300).
+            gains = np.exp((rel - max_rel) * math.log(2.0))
+        else:
+            gains = np.expm1(rel * math.log(2.0))
+    else:
+        gains = rel
     discounts = 1.0 / np.log2(np.arange(2, k + 2, dtype=float))
     order = np.argsort(-pred_scores, kind="stable")[:k]
     ideal_order = np.argsort(-gains, kind="stable")[:k]
