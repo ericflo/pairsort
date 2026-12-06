@@ -320,6 +320,24 @@ def _effective_max_cost(arg_val: Any, default_cap: float | None) -> float | None
     return cap
 
 
+def _opt(args: dict[str, Any], key: str, default: Any) -> Any:
+    """Read optional tool parameter treating explicit JSON ``null`` identically to omitted."""
+    val = args.get(key)
+    return default if val is None else val
+
+
+def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
+    """Resolve tool ``judge`` arg without letting ``null``, ``""``, or ``"auto"`` bypass ``default_judge``."""
+    if arg_val is None:
+        return default_judge
+    if isinstance(arg_val, str):
+        s = arg_val.strip()
+        if not s or (s.lower() == "auto" and default_judge is not None):
+            return default_judge
+        return s
+    return arg_val
+
+
 def _format_sort_output(res, top: int | None) -> dict[str, Any]:
     rows = res.rows()
     if top is not None:
@@ -329,6 +347,13 @@ def _format_sort_output(res, top: int | None) -> dict[str, Any]:
         rows = rows[:n_top]
     items_by_id = {it.id: it.text for it in res.items}
     for r in rows:
+        if "text" in r:
+            alt = "dim_text"
+            n = 2
+            while alt in r:
+                alt = f"dim_text_{n}"
+                n += 1
+            r[alt] = r.pop("text")
         r["text"] = items_by_id[r["id"]]
     ov = res.explain()
     scores = {r["id"]: r["fused"] for r in rows} if top is not None else res.scores
@@ -360,37 +385,43 @@ def dispatch_tool(
     if name == "pairsort_backends":
         return _backends_snapshot()
     if name == "pairsort_estimate":
+        if args.get("n_items") is None:
+            raise ValueError("pairsort_estimate requires 'n_items'")
         return estimate(
             int(args["n_items"]),
-            int(args.get("n_dims", 1)),
-            pair_strategy=str(args.get("pair_strategy", "auto")),
+            int(_opt(args, "n_dims", 1)),
+            pair_strategy=str(_opt(args, "pair_strategy", "auto")),
             max_pairs=args.get("max_pairs"),
-            both_orders=bool(args.get("both_orders", True)),
+            both_orders=bool(_opt(args, "both_orders", True)),
             model=args.get("model"),
-            avg_item_chars=int(args.get("avg_item_chars", 300)),
-            context_chars=int(args.get("context_chars", 0)),
+            avg_item_chars=int(_opt(args, "avg_item_chars", 300)),
+            context_chars=int(_opt(args, "context_chars", 0)),
             input_usd_per_1m=args.get("input_usd_per_1m"),
             output_usd_per_1m=args.get("output_usd_per_1m"),
         )
     if name == "pairsort_compare":
-        judge = args.get("judge", default_judge)
+        if args.get("a") is None or args.get("b") is None:
+            raise ValueError("pairsort_compare requires 'a' and 'b'")
+        judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        q = str(args.get("question") or "Which is better?")
+        q = str(_opt(args, "question", "Which is better?") or "Which is better?")
         p = compare(
             args["a"],
             args["b"],
             q,
             judge=judge,
-            objective=str(args.get("objective") or ""),
+            objective=str(_opt(args, "objective", "") or ""),
             max_cost_usd=max_cost,
         )
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
+        if args.get("items") is None or args.get("questions") is None:
+            raise ValueError("pairsort_sort requires 'items' and 'questions'")
         top_arg = args.get("top")
         if top_arg is not None and int(top_arg) < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
-        judge = args.get("judge", default_judge)
+        judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
@@ -421,24 +452,28 @@ async def adispatch_tool(
     if name in ("pairsort_backends", "pairsort_estimate"):
         return dispatch_tool(name, args, default_judge=default_judge, default_max_cost_usd=default_max_cost_usd)
     if name == "pairsort_compare":
-        judge = args.get("judge", default_judge)
+        if args.get("a") is None or args.get("b") is None:
+            raise ValueError("pairsort_compare requires 'a' and 'b'")
+        judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
-        q = str(args.get("question") or "Which is better?")
+        q = str(_opt(args, "question", "Which is better?") or "Which is better?")
         p = await acompare(
             args["a"],
             args["b"],
             q,
             judge=judge,
-            objective=str(args.get("objective") or ""),
+            objective=str(_opt(args, "objective", "") or ""),
             max_cost_usd=max_cost,
         )
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
+        if args.get("items") is None or args.get("questions") is None:
+            raise ValueError("pairsort_sort requires 'items' and 'questions'")
         top_arg = args.get("top")
         if top_arg is not None and int(top_arg) < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
-        judge = args.get("judge", default_judge)
+        judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):

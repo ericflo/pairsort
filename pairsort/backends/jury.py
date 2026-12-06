@@ -184,7 +184,14 @@ class JuryJudge(JudgeBackend):
             vecs = []
             for (_, ans_map), T in zip(member_results, temps):
                 dist = ans_map[key]
-                v = np.array([max(float(dist.get(o, 0.0)), 1e-6) for o in opts], dtype=float)
+                raw_vals = []
+                for o in opts:
+                    try:
+                        fv = float(dist.get(o, 0.0))
+                    except (TypeError, ValueError):
+                        fv = 0.0
+                    raw_vals.append(fv if (math.isfinite(fv) and fv > 1e-6) else 1e-6)
+                v = np.array(raw_vals, dtype=float)
                 v = v / v.sum()
                 if T != 1.0:
                     lv = np.log(v) / T

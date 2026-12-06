@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 277 passing (`pytest`, offline, ~6.0 s).
+- **Tests**: 282 passing (`pytest`, offline, ~6.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -234,6 +234,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/providers.py`: stripped `<think>`/`<thought>`/`<reasoning>` scratchpad blocks in `_parse_verbal_response()`, fixed prose fallback verdict priority + last-match + case-safe keyword matching (preventing `"Option A ... Answer: B"`, `"answer a question"`, and sentence-initial `"A ... is B"` inversions), and added `_is_thinking_model()` to `OpenAICompatJudge` (skipping doomed 1-token logprobs probes in `mode="auto"`, raising verbal `max_tokens` headroom, and respecting caller `extra_body` overrides).
   - `backends/jev.py`: added lazy one-shot `GET /v1/models` served-model auto-discovery (sync + async) to `VLLMJudge` when `--model` / `VLLM_MODEL` is omitted (fixing out-of-the-box HTTP 404s and `default` cache collisions), and distinguished model-not-found HTTP 404s from route-not-found 404s in `JevWireJudge` so typos fail fast without pointless fallback probes.
   - `result.py`, `cli.py`, `docs/judges.md`: protected reserved keys (`rank`, `id`, `fused`, `ranks`, `text`) from dimension-name collisions across `SortResult.rows()`, `table()`, `markdown()`, and CLI `--format csv|jsonl`; made `compare_text()` format each correlation metric independently; hardened `pairsort cache clear` to delete only verified pairsort cache entries (`<2-hex>/<hex>.json`) and never recursively delete arbitrary non-cache directories (`277` tests passing).
+- **Cycle 38 — Strict-Schema `null`-Safe Agent Tools & `default_judge` Pinning, OpenRouter Reasoning Models, Jury NaN Defense, Vectorized `fit_pairwise` & Agreement Hardening**:
+  - `tools.py`: protected `default_judge` against explicit JSON `null`, `""`, or `"auto"` in `dispatch_tool`/`adispatch_tool` (preventing strict-schema LLM/MCP tool calls from bypassing a pinned `--judge`), made all optional parameters in `pairsort_estimate`/`pairsort_compare`/`pairsort_sort` `null`-safe, preserved colliding `"text"` dimension scores under `"dim_text"` in `_format_sort_output()`, and raised descriptive `ValueError` on missing required tool args.
+  - `backends/openrouter.py` & `backends/providers.py`: recognized proxy-routed OpenAI reasoning models (`o1`/`o3`/`o4`) in `_is_thinking_model()` and omitted `reasoning.enabled=False` on mandatory-reasoning models in `OpenRouterJudge` (preventing HTTP 400s and 160-token CoT truncation).
+  - `backends/jury.py`, `blend.py`, `agreement.py`: hardened `JuryJudge._pool_answers()` against `NaN` values from misbehaving jury members; vectorized `LinearBlend.fit_pairwise()` via `np.triu_indices` (108 ms for 250k pairs at $K=500$) with explicit `len(truth)`/`len(labels)` validation; added domain/length/finite guards to `wilson()`, `cohen_kappa()`, `judge_prob()`, `plot_agreement()`, and `agreement.main()` (`282` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -242,4 +246,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 37).
+Last commit: see `git log -1` (Audit cycle 38).

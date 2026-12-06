@@ -134,24 +134,32 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
-    if n == 0:
+    n_i, k_i = int(n), int(k)
+    zf = float(z)
+    if n_i < 0 or k_i < 0 or k_i > n_i:
+        raise ValueError(f"wilson requires 0 <= k <= n, got k={k!r}, n={n!r}")
+    if not math.isfinite(zf) or zf < 0.0:
+        raise ValueError(f"z must be finite and >= 0, got {z!r}")
+    if n_i == 0:
         return (float("nan"), float("nan"))
-    p = k / n
-    den = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / den
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    p = k_i / n_i
+    den = 1.0 + zf * zf / n_i
+    c = (p + zf * zf / (2.0 * n_i)) / den
+    h = zf * math.sqrt(max(0.0, p * (1.0 - p) / n_i + zf * zf / (4.0 * n_i * n_i))) / den
     return (max(0.0, c - h), min(1.0, c + h))
 
 
 def cohen_kappa(x, y) -> float:
     """Cohen's kappa for two binary raters."""
     x, y = np.asarray(x, dtype=bool), np.asarray(y, dtype=bool)
+    if len(x) != len(y):
+        raise ValueError(f"cohen_kappa requires equal-length inputs, got {len(x)} and {len(y)}")
     if len(x) == 0:
         return float("nan")
     po = float(np.mean(x == y))
-    px, py = x.mean(), y.mean()
-    pe = px * py + (1 - px) * (1 - py)
-    return float((po - pe) / (1 - pe)) if pe < 1 else float("nan")
+    px, py = float(x.mean()), float(y.mean())
+    pe = px * py + (1.0 - px) * (1.0 - py)
+    return float((po - pe) / (1.0 - pe)) if pe < 1.0 else float("nan")
 
 
 def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
@@ -159,7 +167,13 @@ def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
     ls = judge["log_strength"].get(dim) or judge["log_strength"].get("overall")
     if ls is None or a not in ls or b not in ls:
         return None
-    return float(sigmoid(float(ls[a]) - float(ls[b])))
+    va, vb = ls[a], ls[b]
+    if va is None or vb is None:
+        return None
+    fa, fb = float(va), float(vb)
+    if not (math.isfinite(fa) and math.isfinite(fb)):
+        return None
+    return float(sigmoid(fa - fb))
 
 
 def human_bt(votes: list[Vote], ids: list[str]) -> tuple[Coupled, PairwiseMatrix]:
@@ -264,7 +278,9 @@ def plot_agreement(report: dict, path) -> None:
     ax.axvline(0.5, color="#8a8984", ls=(0, (4, 4)), lw=1)
     ax.set_yticks(y, [r["judge"] for r in rows])
     for yy, r in zip(y, rows):
-        ax.text(min(r["ci95"][1] + 0.01, 0.98), yy, f"{r['agreement']:.0%}  κ={r['kappa']:.2f}  n={r['votes']}",
+        kv = r.get("kappa")
+        k_str = f"{float(kv):.2f}" if (kv is not None and math.isfinite(float(kv))) else "n/a"
+        ax.text(min(r["ci95"][1] + 0.01, 0.98), yy, f"{r['agreement']:.0%}  κ={k_str}  n={r['votes']}",
                 va="center", fontsize=9, color="#0b0b0b")
     ax.set_xlim(0, 1)
     ax.set_xlabel("agreement with human votes (95% CI)")
@@ -313,8 +329,10 @@ def main(argv=None) -> int:
     print(f"{rep['n_ballots']} ballots, {rep['n_votes']} decisive votes")
     for r in rep["leaderboard"]:
         if r["votes"]:
+            kv = r.get("kappa")
+            k_str = f"{float(kv):.2f}" if (kv is not None and math.isfinite(float(kv))) else "n/a"
             print(f"  {r['judge']:<34} agreement {r['agreement']:.1%} (95% CI {r['ci95'][0]:.0%}-{r['ci95'][1]:.0%})  "
-                  f"kappa {r['kappa']:.2f}  n={r['votes']}")
+                  f"kappa {k_str}  n={r['votes']}")
     print(f"wrote {args.out}")
     return 0
 

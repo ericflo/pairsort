@@ -437,12 +437,12 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         return self.provider_name == "openai" and bare.startswith(("o1", "o3", "o4", "gpt-5"))
 
     def _is_thinking_model(self) -> bool:
-        """Detect non-OpenAI dedicated reasoning/thinking models that emit thought traces before answering."""
+        """Detect non-OpenAI (or proxy-routed) dedicated reasoning/thinking models."""
         if self._is_openai_reasoning():
             return False
         bare = self.model.strip().lower().split("/")[-1]
         return (
-            bare.startswith(("deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1"))
+            bare.startswith(("o1", "o3", "o4", "deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1"))
             or any(tok in bare for tok in ("-thinking", "_thinking", "-reasoning", "_reasoning", "-r1-", "-r1:"))
             or bare.endswith(("-r1", "_r1"))
         )

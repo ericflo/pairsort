@@ -202,24 +202,23 @@ class LinearBlend:
         """Fit w on labeled pairs: P(i beats j) = sigmoid(w . (z_i - z_j))."""
         Z = dimension_features(coupled, dims, self.norm)
         truth = np.asarray(truth, dtype=float)
-        X, y = [], []
-        K = len(truth)
-        for i in range(K):
-            if not np.isfinite(truth[i]):
-                continue
-            for j in range(i + 1, K):
-                if not np.isfinite(truth[j]) or truth[i] == truth[j]:
-                    continue
-                X.append(Z[i] - Z[j])
-                y.append(float(truth[i] > truth[j]))
-                X.append(Z[j] - Z[i])
-                y.append(float(truth[j] > truth[i]))
-        if not X:
+        K = len(Z)
+        if len(truth) != K:
+            raise ValueError(f"truth length ({len(truth)}) must match item count ({K})")
+        iu, ju = np.triu_indices(K, k=1)
+        ti, tj = truth[iu], truth[ju]
+        valid = np.isfinite(ti) & np.isfinite(tj) & (ti != tj)
+        if not np.any(valid):
             self.weights = {d: 0.0 for d in dims}
             self.bias = 0.0
             self.fitted = True
             return self
-        w, _ = _logreg(np.array(X, dtype=float), np.array(y, dtype=float), l2=l2)
+        vi, vj = iu[valid], ju[valid]
+        diff = Z[vi] - Z[vj]
+        y_fwd = (truth[vi] > truth[vj]).astype(float)
+        X = np.vstack([diff, -diff])
+        y = np.concatenate([y_fwd, 1.0 - y_fwd])
+        w, _ = _logreg(X, y, l2=l2)
         self.weights = {d: float(v) for d, v in zip(dims, w)}
         self.bias = 0.0
         self.fitted = True
@@ -229,6 +228,8 @@ class LinearBlend:
         """Fit w, b on binary item labels (e.g. accepted / rejected)."""
         Z = dimension_features(coupled, dims, self.norm)
         labels = np.asarray(labels, dtype=float)
+        if len(labels) != len(Z):
+            raise ValueError(f"labels length ({len(labels)}) must match item count ({len(Z)})")
         valid = np.isfinite(labels)
         if not np.any(valid):
             self.weights = {d: 0.0 for d in dims}
