@@ -13,6 +13,7 @@ recipe live in this module:
 
 from __future__ import annotations
 
+import math
 from collections import deque
 
 import numpy as np
@@ -22,7 +23,10 @@ EPS = 1e-3
 
 def clip(p, eps: float = EPS) -> np.ndarray | float:
     """Clip probabilities to ``[eps, 1 - eps]``."""
-    return np.clip(p, eps, 1.0 - eps)
+    e = float(eps)
+    if not math.isfinite(e) or not (0.0 <= e < 0.5):
+        raise ValueError(f"eps must be finite and in [0, 0.5), got {eps!r}")
+    return np.clip(p, e, 1.0 - e)
 
 
 def symmetrize(q_ij, q_ji) -> np.ndarray | float:

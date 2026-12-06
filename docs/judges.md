@@ -56,7 +56,7 @@ browser clients.
 vLLM (v0.32+), OpenAI (`gpt-6-luna`), and LiteLLM now expose Structured Decisions natively via `POST /v1/systemone` and
 `POST /v1/decisions`. Instead of decoding free-form tokens, the server evaluates a shared state/input against typed
 questions (`choice`, `noul`/`predicate`, `score`) in one prefix-cached pass and returns exact label probabilities
-(plus vLLM's `diagnostics.label_mass` — tracked on `backend.mean_label_mass`).
+(plus vLLM's `diagnostics.label_mass` — tracked uniformly on `backend.mean_label_mass`, `SortResult.diagnostics()["label_mass"]`, and `audit_judge()` across both Structured Decisions servers and logprob-backed chat providers).
 
 ```bash
 # Self-hosted vLLM (auto-detects /v1/systemone -> /v1/decisions -> /v1/chat/completions):

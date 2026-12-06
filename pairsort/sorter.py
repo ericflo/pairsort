@@ -129,19 +129,31 @@ class PairSorter:
         if pair_strategy.replace("-", "_") not in ("auto",) + S.STRATEGIES:
             raise ValueError(f"unknown pair strategy {pair_strategy!r}")
         self.pair_strategy = pair_strategy.replace("-", "_")
-        self.max_pairs = max_pairs
+        if max_pairs is not None and int(max_pairs) < 1:
+            raise ValueError(f"max_pairs must be >= 1, got {max_pairs!r}")
+        self.max_pairs = int(max_pairs) if max_pairs is not None else None
         if focus_top_k is not None and focus_top_k < 1:
             raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
         self.focus_top_k = focus_top_k
-        if stop_confidence is not None and not (0.5 < float(stop_confidence) < 1.0):
+        if stop_confidence is not None and (not math.isfinite(float(stop_confidence)) or not (0.5 < float(stop_confidence) < 1.0)):
             raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {stop_confidence!r}")
         self.stop_confidence = float(stop_confidence) if stop_confidence is not None else None
         self.adaptive = adaptive
-        self.tau_threshold = tau_threshold
-        self.patience = patience
-        self.batch_size = batch_size
-        self.referee_candidates = referee_candidates
-        self.min_pairs = min_pairs
+        if not math.isfinite(float(tau_threshold)) or not (-1.0 <= float(tau_threshold) <= 1.0):
+            raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
+        self.tau_threshold = float(tau_threshold)
+        if int(patience) < 1:
+            raise ValueError(f"patience must be >= 1, got {patience!r}")
+        self.patience = int(patience)
+        if batch_size is not None and int(batch_size) < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size!r}")
+        self.batch_size = int(batch_size) if batch_size is not None else None
+        if int(referee_candidates) < 1:
+            raise ValueError(f"referee_candidates must be >= 1, got {referee_candidates!r}")
+        self.referee_candidates = int(referee_candidates)
+        if min_pairs is not None and int(min_pairs) < 0:
+            raise ValueError(f"min_pairs must be >= 0, got {min_pairs!r}")
+        self.min_pairs = int(min_pairs) if min_pairs is not None else None
         self.both_orders = both_orders
         if state_mode not in ("auto", "pair", "shared"):
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
@@ -165,15 +177,31 @@ class PairSorter:
         if unknown_fusions:
             raise ValueError(f"unknown fusion stage(s) {sorted(unknown_fusions)!r}; valid: {sorted(VALID_FUSIONS)}")
         self.fusion = tokens | {"linear"}
-        self.meta_top_m = meta_top_m
-        self.meta_alpha = meta_alpha
-        self.close_margin = close_margin
+        if int(meta_top_m) < 1:
+            raise ValueError(f"meta_top_m must be >= 1, got {meta_top_m!r}")
+        self.meta_top_m = int(meta_top_m)
+        if not math.isfinite(float(meta_alpha)) or not (0.0 <= float(meta_alpha) <= 1.0):
+            raise ValueError(f"meta_alpha must be in [0, 1], got {meta_alpha!r}")
+        self.meta_alpha = float(meta_alpha)
+        if not math.isfinite(float(close_margin)) or not (0.0 <= float(close_margin) <= 0.5):
+            raise ValueError(f"close_margin must be in [0, 0.5], got {close_margin!r}")
+        self.close_margin = float(close_margin)
+        if not math.isfinite(float(tau)) or not (0.0 <= float(tau) <= 1.0):
+            raise ValueError(f"tau must be in [0, 1], got {tau!r}")
         self.tau = float(tau)
+        if delta is not None and (not math.isfinite(float(delta)) or not (0.0 <= float(delta) <= 1.0)):
+            raise ValueError(f"delta must be in [0, 1], got {delta!r}")
         self.delta: float | None = float(delta) if delta is not None else None
-        self.refine_rounds = refine_rounds
+        if int(refine_rounds) < 0:
+            raise ValueError(f"refine_rounds must be >= 0, got {refine_rounds!r}")
+        self.refine_rounds = int(refine_rounds)
         self.tie_break = tie_break or [d.name for d in self.dimensions]
-        self.max_round_robin = max_round_robin
-        self.eps = eps
+        if int(max_round_robin) < 0:
+            raise ValueError(f"max_round_robin must be >= 0, got {max_round_robin!r}")
+        self.max_round_robin = int(max_round_robin)
+        if not math.isfinite(float(eps)) or not (0.0 < float(eps) < 0.5):
+            raise ValueError(f"eps must be finite and in (0, 0.5), got {eps!r}")
+        self.eps = float(eps)
         self.seed = seed
         self.progress = progress or (lambda msg: None)
         self.on_round = on_round  # callback(pairs_used, fused Coupled) after every batch
@@ -1042,7 +1070,9 @@ class PairSorter:
                 asked.add((a, b))
 
         # Default O(log K) budget per new item (e.g. ~8 pairs/item for K=16, ~14 for K=100).
-        ppi = pairs_per_item if pairs_per_item is not None else min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
+        if pairs_per_item is not None and int(pairs_per_item) < 1:
+            raise ValueError(f"pairs_per_item must be >= 1, got {pairs_per_item!r}")
+        ppi = int(pairs_per_item) if pairs_per_item is not None else min(K - 1, max(4, int(math.ceil(2.0 * math.log2(max(K, 2))))))
         max_new_pairs = M * K0 + M * (M - 1) // 2
         new_budget = min(max(1, int(ppi) * M), max_new_pairs)
         return all_items, all_originals, mats, asked, K0, K, new_budget

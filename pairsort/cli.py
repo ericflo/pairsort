@@ -448,7 +448,7 @@ def cmd_judge(args) -> int:
     p = float(symmetrize(q_ab, q_ba))
     print(json.dumps({"P(A beats B)": round(p, 4), "A shown first": round(q_ab, 4),
                       "B shown first": round(1.0 - q_ba, 4), "position_bias": round(float(position_bias(q_ab, q_ba)), 4)},
-                     indent=2))
+                     indent=2, allow_nan=False))
     return 0
 
 

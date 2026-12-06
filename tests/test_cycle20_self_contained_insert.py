@@ -98,7 +98,7 @@ def test_insert_preserves_calibration_temperatures_without_repassing_profile():
 
 
 def test_cli_summary_handles_single_item_abstain(capsys):
-    res = PairSorter(_len_judge, [Dimension("q", "Which?")], tau=1.5).sort([Item("only", "solo")])
+    res = PairSorter(_len_judge, [Dimension("q", "Which?")], tau=0.9).sort([Item("only", "solo")])
     res.abstained = True
     res.reason = "top posterior 1.000 < tau 1.5"
     _summary(res)  # must not crash with IndexError on p[1]

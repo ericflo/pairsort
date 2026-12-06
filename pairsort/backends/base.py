@@ -255,8 +255,10 @@ class JudgeBackend(ABC):
         ck_to_primary: dict[str, str] = {}
         ck_aliases: dict[str, list[str]] = {}
 
+        b_json = _stable(self.cache_id)
+        s_json = _stable(state)
         for k, q in questions.items():
-            ck = self._cache_key(state, q)
+            ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
             hit = self._cache_get(ck)
             if hit is not None:
@@ -343,8 +345,10 @@ class JudgeBackend(ABC):
         ck_to_primary: dict[str, str] = {}
         ck_aliases: dict[str, list[str]] = {}
 
+        b_json = _stable(self.cache_id)
+        s_json = _stable(state)
         for k, q in questions.items():
-            ck = self._cache_key(state, q)
+            ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
             hit = self._cache_get(ck)
             if hit is not None:
@@ -413,14 +417,19 @@ class JudgeBackend(ABC):
         return np.array([dist[k] for k in opts], dtype=float)
 
     # ---- cache -----------------------------------------------------------
-    def _cache_key(self, state, q: Choice) -> str:
+    def _cache_key_pre(self, b_json: str, s_json: str, q: Choice) -> str:
+        """Compute byte-identical SHA-256 cache key reusing pre-serialized ``cache_id`` and ``state``."""
         opt_order = list(q.options.keys())
-        payload: dict[str, Any] = {"b": self.cache_id, "s": state, "q": q.to_wire()}
-        # Preserve option display order (sort_keys=True would otherwise collapse reversed keys like meta_fwd/meta_rev).
+        q_json = _stable(q.to_wire())
+        # Keys sorted lexicographically ("b" < "order" < "q" < "s"), identical to _stable(payload).
         if opt_order != sorted(opt_order):
-            payload["order"] = opt_order
-        blob = _stable(payload)
+            blob = f'{{"b":{b_json},"order":{_stable(opt_order)},"q":{q_json},"s":{s_json}}}'
+        else:
+            blob = f'{{"b":{b_json},"q":{q_json},"s":{s_json}}}'
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+    def _cache_key(self, state, q: Choice) -> str:
+        return self._cache_key_pre(_stable(self.cache_id), _stable(state), q)
 
     def _cache_path(self, key: str) -> Path | None:
         if not self._cache_dir:
@@ -475,7 +484,7 @@ class JudgeBackend(ABC):
                 return
             try:
                 p.parent.mkdir(parents=True, exist_ok=True)
-                tmp.write_text(json.dumps(dist), encoding="utf-8")
+                tmp.write_text(json.dumps(dist, allow_nan=False), encoding="utf-8")
                 tmp.replace(p)
             except OSError as exc:
                 self._unwritable_cache_dir = cache_dir

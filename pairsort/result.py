@@ -995,9 +995,15 @@ class SortResult:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SortResult":
         """Reconstruct a :class:`SortResult` losslessly from :meth:`to_dict` output."""
-        items = [Item(str(it["id"]), str(it["text"])) for it in data["items"]]
+        if not isinstance(data, dict):
+            raise ValueError(f"SortResult data must be a JSON object, got {type(data).__name__}")
+        raw_items = data.get("items")
+        raw_dims = data.get("dimensions")
+        if not isinstance(raw_items, list) or not isinstance(raw_dims, list):
+            raise ValueError("SortResult JSON must contain 'items' and 'dimensions' lists")
+        items = [Item(str(it["id"]), str(it["text"])) for it in raw_items]
         K = len(items)
-        dims = list(data["dimensions"])
+        dims = list(raw_dims)
         coupling_map = data.get("coupling") or {}
         pw_map = data.get("pairwise") or {}
         cnt_map = data.get("pairwise_counts") or {}
