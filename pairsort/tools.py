@@ -326,16 +326,85 @@ def _opt(args: dict[str, Any], key: str, default: Any) -> Any:
     return default if val is None else val
 
 
+_SAFE_TOOL_JUDGE_KINDS = frozenset({
+    "auto",
+    "openrouter",
+    "jev-openrouter",
+    "openrouter-jev",
+    "llm",
+    "generic-llm",
+    "openrouter-llm",
+    "typesafe",
+    "jev",
+    "fastino",
+    "glide",
+    "cloudflare",
+    "cloudflare-clef",
+    "clef",
+    "clef-omni",
+    "clef-flash",
+    "openai-decisions",
+    "openai_decisions",
+    "vllm",
+    "vllm-systemone",
+    "vllm-decisions",
+    "vllm-chat",
+    "litellm-decisions",
+    "litellm_decisions",
+    "anthropic",
+    "claude",
+    "gemini",
+    "google",
+    "grok",
+    "huggingface",
+    "hf-inference",
+    "jury",
+}) | frozenset(PROVIDER_PRESETS.keys())
+
+
+def _validate_tool_judge_spec(spec: str) -> str:
+    """Block SSRF URLs and local code-loading specs from untrusted agent tool arguments."""
+    s = spec.strip()
+    if "://" in s:
+        raise ValueError(
+            f"tool argument judge={spec!r} is not allowed: custom URLs must be configured via "
+            "default_judge / PAIRSORT_JUDGE rather than untrusted tool arguments"
+        )
+    kind, _, arg = s.partition(":")
+    kind_low = kind.strip().lower()
+    if kind_low not in _SAFE_TOOL_JUDGE_KINDS:
+        raise ValueError(
+            f"tool argument judge={spec!r} is not allowed: local/custom backend {kind_low!r} must be "
+            "configured via default_judge / PAIRSORT_JUDGE rather than untrusted tool arguments"
+        )
+    if kind_low == "jury":
+        parts = [p.strip() for p in arg.split("+") if p.strip()]
+        if not parts:
+            raise ValueError("jury judge spec requires '+'-separated member specs")
+        for part in parts:
+            _validate_tool_judge_spec(part)
+    return s
+
+
 def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
-    """Resolve tool ``judge`` arg without letting ``null``, ``""``, or ``"auto"`` bypass ``default_judge``."""
+    """Resolve tool ``judge`` arg safely without letting ``null``/``""``/``"auto"`` bypass ``default_judge``."""
     if arg_val is None:
         return default_judge
     if isinstance(arg_val, str):
         s = arg_val.strip()
         if not s or (s.lower() == "auto" and default_judge is not None):
             return default_judge
-        return s
-    return arg_val
+        return _validate_tool_judge_spec(s)
+    if isinstance(arg_val, list):
+        if not arg_val:
+            raise ValueError("tool argument 'judge' list must not be empty")
+        out = []
+        for elem in arg_val:
+            if not isinstance(elem, str):
+                raise ValueError(f"tool argument 'judge' list entries must be strings, got {type(elem).__name__}")
+            out.append(_validate_tool_judge_spec(elem))
+        return out
+    raise ValueError(f"tool argument 'judge' must be a backend spec string, got {type(arg_val).__name__}")
 
 
 def _format_sort_output(res, top: int | None) -> dict[str, Any]:

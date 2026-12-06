@@ -39,7 +39,7 @@ Nemotron 3.5 Lightning), so you can compare quality and cost side by side.
     <span class="eval-kicker">Weather</span>
     <b>Tomorrow, today</b>
     <p class="eval-truth">Truth: airport observations of the next day's high and rain; rankings committed first.</p>
-    <p class="eval-result">First round resolves 2026-09-25.</p>
+    <p class="eval-result">2026-09-24 resolved: Jev high τ +0.72 (86.4%), rain τ +0.30 (68.3%, beat persistence +0.20).</p>
     <span class="eval-link">Details →</span></a>
   <a class="eval-card" href="evaluation.html">
     <span class="eval-kicker">Synthetic + papers</span>

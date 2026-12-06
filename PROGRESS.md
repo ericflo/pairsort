@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 310 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 312 passing (`pytest`, offline, ~6.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -267,6 +267,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 45 — Critical LFI Security Fix in `serve`/`tools`/MCP & Local GPU/RNG Thread-Safety**:
   - `serve.py` & `tools.py`: closed an arbitrary local-file-read (LFI) vulnerability where passing a string file path as `items` / `new_items` to `POST /v1/sort`, `POST /v1/insert`, or MCP/agent `pairsort_sort` flowed into `as_items()` and read arbitrary local files off disk; also rejected `null` `a`/`b` in `handle_compare()`.
   - `backends/open_models.py` & `backends/mock.py`: added per-instance `threading.Lock` serialization around local model inference, `_label_masses` diagnostics, and `SyntheticJudge._rng` so `pairsort serve` (`ThreadingHTTPServer`) is thread-safe under concurrent HTTP traffic (`310` tests passing).
+- **Cycle 46 — Tool/MCP SSRF & RCE Blocking, Schedule Exclude Sanitization & Evals Hub Sync**:
+  - `tools.py`: added `_validate_tool_judge_spec()` inside `_resolve_judge_arg()` to block arbitrary URLs (`://`) and local code-loading specs (`d3:`, `hf-systemone:`, `hf:`, `karpo:`, etc., including recursively inside `jury:`) from untrusted JSON tool/MCP arguments while keeping operator-configured `default_judge` unrestricted.
+  - `schedule.py`: filtered `exclude`/`asked` to valid distinct in-range pairs in `random_pairs()`, `swiss_pairs()`, and `active_pairs()` so bogus entries cannot shrink available pair budgets.
+  - `docs/evals.md`: updated the Weather card with resolved `2026-09-24` METAR scores (`312` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -274,4 +278,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 45).
+Last commit: see `git log -1` (Audit cycle 46).

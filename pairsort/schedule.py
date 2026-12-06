@@ -40,12 +40,21 @@ def _norm(i: int, j: int) -> tuple[int, int]:
     return (i, j) if i < j else (j, i)
 
 
+def _valid_pair_set(pairs, k: int) -> set[tuple[int, int]]:
+    out: set[tuple[int, int]] = set()
+    for a, b in pairs:
+        ia, ib = int(a), int(b)
+        if 0 <= ia < k and 0 <= ib < k and ia != ib:
+            out.add((ia, ib) if ia < ib else (ib, ia))
+    return out
+
+
 def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int, int]]:
     """Balanced random pairs: repeated random perfect matchings, no repeats."""
     if k < 2 or n_pairs <= 0:
         return []
     rng = np.random.default_rng(seed)
-    seen = {_norm(*p) for p in exclude}
+    seen = _valid_pair_set(exclude, k)
     total = k * (k - 1) // 2
     n_pairs = min(int(n_pairs), total - len(seen))
     if n_pairs <= 0:
@@ -81,7 +90,7 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
         return []
     # Scale-invariant random tie-breaking via lexsort (primary: -strength, secondary: uniform random).
     order = np.lexsort((rng.random(k), -strength)).tolist()
-    asked_set = {_norm(*p) for p in asked}
+    asked_set = _valid_pair_set(asked, k)
     used: set[int] = set()
     out: list[tuple[int, int]] = []
     for pos, i in enumerate(order):
@@ -190,7 +199,7 @@ def active_pairs(
     k = len(ls)
     if k < 2 or n_pairs <= 0:
         return []
-    asked_set = {_norm(*p) for p in asked}
+    asked_set = _valid_pair_set(asked, k)
     pool = list(range(k)) if top_m is None else [int(x) for x in np.argsort(-ls, kind="stable")[: min(int(top_m), k)]]
     if len(pool) < 2:
         return []
