@@ -548,6 +548,9 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self.provider_name = provider_name
         self.name = provider_name
         self._require_api_key = require_api_key
+        if not isinstance(mode, str):
+            raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
+        mode = mode.strip().lower()
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode
@@ -922,6 +925,11 @@ def make_preset_judge(
     **kw,
 ) -> OpenAICompatJudge:
     """Build an :class:`OpenAICompatJudge` from :data:`PROVIDER_PRESETS`."""
+    if not isinstance(preset_key, str) or not preset_key.strip():
+        raise ValueError(f"unknown provider preset {preset_key!r}; valid: {sorted(PROVIDER_PRESETS)}")
+    preset_key = preset_key.strip().lower()
+    if preset_key not in PROVIDER_PRESETS:
+        raise ValueError(f"unknown provider preset {preset_key!r}; valid: {sorted(PROVIDER_PRESETS)}")
     preset = PROVIDER_PRESETS[preset_key]
     url = (base_url or "").strip().rstrip("/") or None
     if url is None:
@@ -1300,6 +1308,9 @@ class GeminiJudge(_HTTPJudgeBase):
         if self._base_url.endswith("/models"):
             self._base_url = self._base_url[: -len("/models")]
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
+        if not isinstance(mode, str):
+            raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
+        mode = mode.strip().lower()
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode

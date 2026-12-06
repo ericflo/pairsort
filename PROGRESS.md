@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 555 passing (`pytest`, offline, ~13.4 s).
+- **Tests**: 558 passing (`pytest`, offline, ~14.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -485,6 +485,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 117 — `AnthropicJudge` Partial-Probability Recovery, `GeminiJudge` `/models` URL Fix & Order-Insensitive `insert()` Dimensions**:
   - `backends/providers.py`: recovered complementary probability mass `1 - sum(specified)` when Claude's `submit_judgment` tool input omits options with valid sub-unit probabilities (`{"A": 0.75}` → `0.75 / 0.25` instead of `0.9999`); stripped trailing `/models` from `GeminiJudge` `base_url`/`GEMINI_BASE_URL` to prevent doubled `/models/models/` 404s; classified Gemini HTTP 400 billing/quota errors as `BackendUnavailable` before `_LogprobsRejected`.
   - `sorter.py` & `api.py`: allowed `insert()` / `ainsert()` to accept identical dimension sets in any keyword order and aligned reordered `dimension_specs` to `result.dims` order (`555` tests passing).
+- **Cycle 118 — `parse_answer()` Complementary Mass & Null Fallback, `CloudflareClefJudge`/`DecisionsJudge` & Preset/Mode Normalization**:
+  - `backends/jev.py`: recovered complementary probability mass `1 - sum(specified)` for genuinely omitted options in `_extract_dict_probs()` (preserving zero-sanitization on present negative/bool keys), used `is not None` fallback for `"choice"`/`"selected"` and `"confidence"`/`"probability"` in `parse_answer()`, stripped whitespace-only args/env vars before `or` in `CloudflareClefJudge`, and validated non-empty string `base_url` in `DecisionsJudge`.
+  - `backends/providers.py`: normalized whitespace/casing and raised actionable `ValueError` on unknown/blank presets in `make_preset_judge()`, and normalized `mode` casing/whitespace in `OpenAICompatJudge` and `GeminiJudge` (`558` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -492,4 +495,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 117).
+Last commit: see `git log -1` (Audit cycle 118).

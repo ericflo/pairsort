@@ -273,11 +273,28 @@ def _safe_float(v, default: float = 0.0) -> float:
 
 
 def _extract_dict_probs(mapping: dict, options) -> dict[str, float]:
-    exact = {k: max(0.0, _safe_float(mapping.get(k, 0.0))) for k in options}
-    if any(v > 0.0 for v in exact.values()):
-        return exact
-    ci_map = {str(mk).strip().lower(): mv for mk, mv in mapping.items()}
-    return {k: max(0.0, _safe_float(ci_map.get(str(k).strip().lower(), 0.0))) for k in options}
+    opt_list = list(options)
+    specified: dict[str, float] = {}
+    for k in opt_list:
+        if k in mapping:
+            specified[k] = max(0.0, _safe_float(mapping[k], default=0.0))
+    if not any(v > 0.0 for v in specified.values()):
+        ci_map = {str(mk).strip().lower(): mv for mk, mv in mapping.items()}
+        specified = {}
+        for k in opt_list:
+            kl = str(k).strip().lower()
+            if kl in ci_map:
+                specified[k] = max(0.0, _safe_float(ci_map[kl], default=0.0))
+    if specified and any(v > 0.0 for v in specified.values()):
+        if 0 < len(specified) < len(opt_list):
+            spec_sum = sum(specified.values())
+            if 0.0 < spec_sum < 1.0:
+                missing = [k for k in opt_list if k not in specified]
+                rem = (1.0 - spec_sum) / len(missing)
+                for k in missing:
+                    specified[k] = rem
+        return {k: specified.get(k, 0.0) for k in opt_list}
+    return {k: 0.0 for k in opt_list}
 
 
 def parse_answer(ans: dict, options) -> dict[str, float]:
@@ -293,8 +310,8 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
         extracted_l = {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
         if any(v > 0.0 for v in extracted_l.values()):
             return extracted_l
-    if "choice" in ans or "selected" in ans:
-        choice = ans.get("choice") if "choice" in ans else ans.get("selected")
+    if ans.get("choice") is not None or ans.get("selected") is not None:
+        choice = ans.get("choice") if ans.get("choice") is not None else ans.get("selected")
         if choice not in options and isinstance(choice, str):
             low = choice.strip().lower()
             for opt_k in options:
@@ -303,7 +320,7 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
                     break
         if choice not in options:
             return {k: 1.0 / max(1, len(options)) for k in options}
-        raw_conf = ans.get("confidence") if "confidence" in ans else ans.get("probability", 1.0)
+        raw_conf = ans.get("confidence") if ans.get("confidence") is not None else ans.get("probability", 1.0)
         conf = min(max(_safe_float(raw_conf, 1.0), 0.0), 1.0)
         rest = (1.0 - conf) / max(1, len(options) - 1)
         return {k: (conf if k == choice else rest) for k in options}
@@ -422,16 +439,24 @@ class CloudflareClefJudge(JevWireJudge):
         base_url: str | None = None,
         **kw,
     ):
-        raw_model = (model or os.environ.get("CLOUDFLARE_CLEF_MODEL") or self.DEFAULT_MODEL).strip()
+        raw_model = (
+            (model or "").strip()
+            or (os.environ.get("CLOUDFLARE_CLEF_MODEL") or "").strip()
+            or self.DEFAULT_MODEL
+        )
         resolved_model = CLOUDFLARE_CLEF_MODELS.get(raw_model.lower(), raw_model)
-        self.account_id = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+        self.account_id = (account_id or "").strip() or (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
         key = (
             (api_key or "").strip()
             or (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
             or (os.environ.get("CLOUDFLARE_AUTH_TOKEN") or "").strip()
             or None
         )
-        root = (base_url or os.environ.get("CLOUDFLARE_BASE_URL") or CLOUDFLARE_API_URL).strip().rstrip("/")
+        root = (
+            (base_url or "").strip()
+            or (os.environ.get("CLOUDFLARE_BASE_URL") or "").strip()
+            or CLOUDFLARE_API_URL
+        ).rstrip("/")
         acct = self.account_id or "{account_id}"
         super().__init__(
             base_url=root,
@@ -501,8 +526,10 @@ class DecisionsJudge(JevWireJudge):
     ):
         if question_format not in ("dict", "list"):
             raise ValueError(f"question_format must be 'dict' or 'list', got {question_format!r}")
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError(f"base_url must be a non-empty string, got {base_url!r}")
         super().__init__(
-            base_url=_strip_v1_suffix(base_url),
+            base_url=_strip_v1_suffix(base_url.strip()),
             model=model,
             api_key=api_key,
             path=path,
