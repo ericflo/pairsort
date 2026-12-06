@@ -535,6 +535,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 132 — Minimal-Install `agreement` CLI Degradation, BOM/GitHub/Vote Hardening & `SyntheticJudge._referee` Resilience**:
   - `agreement.py`: degraded gracefully when optional `matplotlib` (`pairsort[plots]`) is absent (raising an actionable `ImportError` in `plot_agreement()` and logging a stderr note while exiting 0 in `main()`) and skipped plotting on `--figure ""`; read `--judges` with `utf-8-sig` + `UnicodeDecodeError` handling; validated `gh` JSON list/issue shapes in `ballots_from_github()` and rejected boolean/container/blank vote fields in `votes_from_ballots()`.
   - `backends/mock.py`: hardened `SyntheticJudge._referee()` against non-list `stability`, boolean/non-finite `kendall_tau_vs_previous`, and malformed `info=` float tokens (`605` tests passing).
+- **Cycle 133 — `BudgetedJudge` Cache-Only Replay Across `VLLMJudge`/`FallbackJudge`, IPv6/Subdomain-Safe `is_local`, `Usage.add()` Guards & `FallbackJudge -> JuryJudge` Unwrapping**:
+  - `backends/{base,jev,openrouter}.py`: added `_lookup_cache_item()` / `_cache_get_for_question()` so `BudgetedJudge(..., max_requests=0)` honors zero-spend cache-only replay across `VLLMJudge(protocol="auto")` delegates (`systemone`/`decisions`/`chat`) and `FallbackJudge` unpacked pair-mode caches; hardened `Usage.add()` integer counters (`requests`, `questions`, `cache_hits`, `input_tokens`, `output_tokens`) against `None`, booleans, negatives, and non-finite floats.
+  - `backends/{_http,jev,__init__}.py` & `sorter.py`: added hostname-parsed `_is_local_http_url()` (recognizing IPv6 `[::1]`/`[::]` loopback while blocking lookalike subdomains like `localhost.evil.com`), capped/bool-guarded `retry_after` at `60.0`s in `_HTTPJudgeBase`, and unwrapped `.active` alongside `._inner` in `PairSorter._unwrap_backend()` (`610` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -542,4 +545,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 132).
+Last commit: see `git log -1` (Audit cycle 133).

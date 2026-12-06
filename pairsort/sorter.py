@@ -249,8 +249,16 @@ class PairSorter:
     @staticmethod
     def _unwrap_backend(backend: JudgeBackend) -> JudgeBackend:
         cur = backend
-        while hasattr(cur, "_inner"):
-            cur = cur._inner
+        seen: set[int] = set()
+        while id(cur) not in seen:
+            seen.add(id(cur))
+            nxt = getattr(cur, "_inner", None)
+            if not isinstance(nxt, JudgeBackend):
+                nxt = getattr(cur, "active", None)
+            if isinstance(nxt, JudgeBackend):
+                cur = nxt
+            else:
+                break
         return cur
 
     def _emit(self, event_type: str, **payload) -> None:

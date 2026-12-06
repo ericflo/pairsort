@@ -151,11 +151,13 @@ class Usage:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     _unrecorded_inflight: int = field(default=0, repr=False, compare=False)
 
+    _INT_FIELDS = frozenset({"requests", "questions", "cache_hits", "input_tokens", "output_tokens"})
+
     def add(self, **kw) -> None:
         with self.lock:
             req_inc = 0
             for k, v in kw.items():
-                if isinstance(v, bool):
+                if v is None or isinstance(v, bool):
                     continue
                 if k == "cost_usd":
                     try:
@@ -164,10 +166,20 @@ class Usage:
                         continue
                     if not math.isfinite(fv) or fv < 0.0:
                         continue
-                    v = fv
-                elif k == "requests":
-                    req_inc = int(v)
-                setattr(self, k, getattr(self, k) + v)
+                    self.cost_usd += fv
+                elif k in self._INT_FIELDS:
+                    try:
+                        fv = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if not math.isfinite(fv) or fv < 0.0:
+                        continue
+                    iv = int(fv)
+                    if k == "requests":
+                        req_inc = iv
+                    setattr(self, k, getattr(self, k) + iv)
+                else:
+                    setattr(self, k, getattr(self, k) + v)
             if req_inc > 0:
                 # Atomically hand off this invocation's in-flight request reservation(s) to usage.requests
                 # under the same lock so concurrent workers see zero overshoot and zero double-counting.
@@ -402,7 +414,7 @@ class JudgeBackend(ABC):
         for k, q in questions.items():
             ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
-            hit = self._cache_get(ck, expected_options=q.options)
+            hit = self._cache_get_for_question(state, q, ck)
             if hit is not None:
                 out[k] = dict(hit)
                 self.usage.add(cache_hits=1)
@@ -495,7 +507,7 @@ class JudgeBackend(ABC):
         for k, q in questions.items():
             ck = self._cache_key_pre(b_json, s_json, q)
             keys[k] = ck
-            hit = self._cache_get(ck, expected_options=q.options)
+            hit = self._cache_get_for_question(state, q, ck)
             if hit is not None:
                 out[k] = dict(hit)
                 self.usage.add(cache_hits=1)
@@ -597,6 +609,12 @@ class JudgeBackend(ABC):
             self._mem_cache.move_to_end(key)
             if len(self._mem_cache) > _MEM_CACHE_MAX:
                 self._mem_cache.popitem(last=False)
+
+    def _cache_get_for_question(self, state, q: Choice, ck: str) -> dict[str, float] | None:
+        return self._cache_get(ck, expected_options=q.options)
+
+    def _lookup_cache_item(self, state, q: Choice) -> dict[str, float] | None:
+        return self._cache_get(self._cache_key(state, q), expected_options=q.options)
 
     def _cache_get(self, key: str, expected_options: dict | None = None) -> dict[str, float] | None:
         if self._cache_dir is None:
@@ -763,6 +781,12 @@ class BudgetedJudge(JudgeBackend):
             else:
                 break
         return cur
+
+    def _lookup_cache_item(self, state, q: Choice) -> dict[str, float] | None:
+        return self._inner._lookup_cache_item(state, q)
+
+    def _cache_get_for_question(self, state, q: Choice, ck: str) -> dict[str, float] | None:
+        return self._inner._lookup_cache_item(state, q)
 
     def _cache_get(self, key: str, expected_options: dict | None = None) -> dict[str, float] | None:
         return self._cache_holder()._cache_get(key, expected_options=expected_options)

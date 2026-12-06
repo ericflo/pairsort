@@ -310,6 +310,11 @@ class FallbackJudge(JudgeBackend):
                 return unpacked
         return state, questions
 
+    def _lookup_cache_item(self, state, q: Choice) -> dict[str, float] | None:
+        cur = self.active
+        s, qs = self._maybe_unpack(cur, state, {"_": q})
+        return cur._lookup_cache_item(s, qs["_"])
+
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
         cur = self.active
         self._propagate_caps(cur)

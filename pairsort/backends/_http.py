@@ -8,9 +8,23 @@ import random
 import threading
 import time
 
+from urllib.parse import urlsplit
+
 import httpx
 
 from .base import JudgeBackend, parse_retry_after
+
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "0.0.0.0", "::1", "::"})
+_MAX_RETRY_AFTER_S = 60.0
+
+
+def _is_local_http_url(url: str) -> bool:
+    """Return True only when ``url`` points to an http(s) loopback host (IPv4, localhost, or IPv6)."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    return parts.scheme in ("http", "https") and host in _LOCAL_HOSTS
 
 
 _QUOTA_EXHAUSTED_PATTERNS = (
@@ -162,8 +176,15 @@ class _HTTPJudgeBase(JudgeBackend):
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:
-                if retry_after is not None and math.isfinite(float(retry_after)):
-                    sleep_s = max(0.0, float(retry_after))
+                if retry_after is not None and not isinstance(retry_after, bool):
+                    try:
+                        ra = float(retry_after)
+                    except (TypeError, ValueError):
+                        ra = float("nan")
+                else:
+                    ra = float("nan")
+                if math.isfinite(ra):
+                    sleep_s = min(max(0.0, ra), _MAX_RETRY_AFTER_S)
                 else:
                     sleep_s = delay + random.random() * delay
                 time.sleep(sleep_s)
@@ -185,8 +206,15 @@ class _HTTPJudgeBase(JudgeBackend):
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:
-                if retry_after is not None and math.isfinite(float(retry_after)):
-                    sleep_s = max(0.0, float(retry_after))
+                if retry_after is not None and not isinstance(retry_after, bool):
+                    try:
+                        ra = float(retry_after)
+                    except (TypeError, ValueError):
+                        ra = float("nan")
+                else:
+                    ra = float("nan")
+                if math.isfinite(ra):
+                    sleep_s = min(max(0.0, ra), _MAX_RETRY_AFTER_S)
                 else:
                     sleep_s = delay + random.random() * delay
                 await asyncio.sleep(sleep_s)
@@ -194,4 +222,4 @@ class _HTTPJudgeBase(JudgeBackend):
         raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
 
 
-__all__ = ["_HTTPJudgeBase", "_is_quota_exhausted", "parse_retry_after"]
+__all__ = ["_HTTPJudgeBase", "_is_local_http_url", "_is_quota_exhausted", "parse_retry_after"]

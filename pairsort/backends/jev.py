@@ -28,7 +28,7 @@ import threading
 
 import httpx
 
-from ._http import _HTTPJudgeBase, _is_quota_exhausted
+from ._http import _HTTPJudgeBase, _is_local_http_url, _is_quota_exhausted
 from .base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
@@ -740,7 +740,7 @@ class VLLMJudge(JudgeBackend):
             api_key=self._key,
             provider_name="vllm",
             require_api_key=False,
-            is_local=self._root_url.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")),
+            is_local=_is_local_http_url(self._root_url),
             **common_kw,
         )
         self._delegates: dict[str, JudgeBackend] = {
@@ -835,6 +835,19 @@ class VLLMJudge(JudgeBackend):
 
         unpacked = _unpack_shared_for_pair_backend(state, questions)
         return unpacked if unpacked is not None else (state, questions)
+
+    def _lookup_cache_item(self, state, q: Choice) -> dict[str, float] | None:
+        protos = (self.active_protocol,) if self.active_protocol is not None else ("systemone", "decisions", "chat")
+        for proto in protos:
+            delegate = self._delegates[proto]
+            if proto == "chat":
+                s, qs = self._prepare_for_chat(state, {"_": q})
+                hit = delegate._lookup_cache_item(s, qs["_"])
+            else:
+                hit = delegate._lookup_cache_item(state, q)
+            if hit is not None:
+                return hit
+        return None
 
     def _call_proto_sync(self, proto: str, state, questions: dict[str, Choice], _allow_pool: bool) -> dict[str, dict[str, float]]:
         delegate = self._delegates[proto]

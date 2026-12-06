@@ -265,13 +265,15 @@ def make_backend(
     if kind in ("openai-compat", "compat", "openai_compat"):
         url, mod = _require_http_url(kind, arg, "--backend openai-compat:http://127.0.0.1:8000/v1#model")
         key = (os.environ.get("OPENAI_COMPAT_API_KEY") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
+        from ._http import _is_local_http_url
+
         return OpenAICompatJudge(
             model=model or mod or "default",
             base_url=url,
             api_key=key,
             provider_name="openai-compat",
             require_api_key=False,
-            is_local=url.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")),
+            is_local=_is_local_http_url(url),
             cache_dir=cache_dir,
             **budget_kw,
         )
