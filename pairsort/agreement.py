@@ -34,6 +34,7 @@ from __future__ import annotations
 import glob
 import json
 import math
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -64,6 +65,8 @@ class Vote:
 
 def parse_ballot(text: str) -> dict | None:
     """Parse a ballot from raw JSON, a markdown ```json block, or JSON embedded in prose."""
+    if not isinstance(text, str):
+        return None
     text = text.strip()
     for cand in [text] + [m.group(1) for m in _JSON_BLOCK.finditer(text)]:
         try:
@@ -90,9 +93,11 @@ def parse_ballot(text: str) -> dict | None:
 
 
 def ballots_from_files(patterns) -> list[dict]:
+    if isinstance(patterns, (str, os.PathLike)):
+        patterns = [patterns]
     out = []
     for pat in patterns:
-        for path in sorted(glob.glob(pat)):
+        for path in sorted(glob.glob(os.fspath(pat))):
             p = Path(path)
             if not p.is_file():
                 continue
@@ -105,6 +110,12 @@ def ballots_from_files(patterns) -> list[dict]:
 
 def ballots_from_github(repo: str, label: str = "human-ballot", limit: int = 1000) -> list[dict]:
     """Read ballots from issues with ``label`` (open or closed) using the gh CLI."""
+    if not isinstance(repo, str) or not repo.strip() or repo.strip().startswith("-"):
+        raise ValueError(f"repo must be a non-empty 'owner/repo' string, got {repo!r}")
+    if not isinstance(label, str) or not label.strip() or label.strip().startswith("-"):
+        raise ValueError(f"label must be a non-empty string, got {label!r}")
+    repo = repo.strip()
+    label = label.strip()
     if isinstance(limit, (bool, float)) or int(limit) < 1:
         raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
     limit = int(limit)
@@ -178,15 +189,58 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 def cohen_kappa(x, y) -> float:
     """Cohen's kappa for two binary raters."""
-    x, y = np.asarray(x, dtype=bool), np.asarray(y, dtype=bool)
-    if x.ndim != 1 or y.ndim != 1:
-        raise ValueError(f"cohen_kappa requires 1D inputs, got shapes {x.shape} and {y.shape}")
-    if len(x) != len(y):
-        raise ValueError(f"cohen_kappa requires equal-length inputs, got {len(x)} and {len(y)}")
-    if len(x) == 0:
+    x_raw, y_raw = np.asarray(x), np.asarray(y)
+    if x_raw.ndim != 1 or y_raw.ndim != 1:
+        raise ValueError(f"cohen_kappa requires 1D inputs, got shapes {x_raw.shape} and {y_raw.shape}")
+    if len(x_raw) != len(y_raw):
+        raise ValueError(f"cohen_kappa requires equal-length inputs, got {len(x_raw)} and {len(y_raw)}")
+    if len(x_raw) == 0:
         return float("nan")
-    po = float(np.mean(x == y))
-    px, py = float(x.mean()), float(y.mean())
+    if x_raw.dtype.kind in ("U", "S") or y_raw.dtype.kind in ("U", "S"):
+        raise ValueError("cohen_kappa requires boolean or numeric binary inputs, not strings")
+    if x_raw.dtype == bool and y_raw.dtype == bool:
+        xb, yb = x_raw, y_raw
+    elif x_raw.dtype == object or y_raw.dtype == object:
+        xs: list[bool] = []
+        ys: list[bool] = []
+        for a, b in zip(x_raw.tolist(), y_raw.tolist()):
+            if a is None or b is None:
+                continue
+            if isinstance(a, (str, bytes)) or isinstance(b, (str, bytes)):
+                raise ValueError("cohen_kappa requires boolean or numeric binary inputs, not strings")
+            if isinstance(a, (bool, np.bool_)):
+                va = bool(a)
+            else:
+                try:
+                    fa = float(a)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"cohen_kappa requires boolean or numeric binary inputs, got {a!r}") from exc
+                if not math.isfinite(fa):
+                    continue
+                va = fa != 0.0
+            if isinstance(b, (bool, np.bool_)):
+                vb = bool(b)
+            else:
+                try:
+                    fb = float(b)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"cohen_kappa requires boolean or numeric binary inputs, got {b!r}") from exc
+                if not math.isfinite(fb):
+                    continue
+                vb = fb != 0.0
+            xs.append(va)
+            ys.append(vb)
+        xb, yb = np.asarray(xs, dtype=bool), np.asarray(ys, dtype=bool)
+    else:
+        xf = x_raw.astype(float, copy=False)
+        yf = y_raw.astype(float, copy=False)
+        valid = np.isfinite(xf) & np.isfinite(yf)
+        xb = xf[valid] != 0.0
+        yb = yf[valid] != 0.0
+    if len(xb) == 0:
+        return float("nan")
+    po = float(np.mean(xb == yb))
+    px, py = float(xb.mean()), float(yb.mean())
     pe = px * py + (1.0 - px) * (1.0 - py)
     return float((po - pe) / (1.0 - pe)) if pe < 1.0 else float("nan")
 
@@ -220,9 +274,12 @@ def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
 def human_bt(votes: list[Vote], ids: list[str]) -> tuple[Coupled, PairwiseMatrix]:
     """Bradley–Terry fit to human votes over ``ids`` (light prior)."""
     idx = {s: n for n, s in enumerate(ids)}
+    if len(idx) != len(ids):
+        raise ValueError("human_bt requires unique ids")
     m = PairwiseMatrix(len(ids))
     for v in votes:
-        m.add(idx[v.a], idx[v.b], 1.0 if v.a_wins else 0.0)
+        if v.a in idx and v.b in idx and v.a != v.b:
+            m.add(idx[v.a], idx[v.b], 1.0 if v.a_wins else 0.0)
     return bradley_terry(m, prior=0.5), m
 
 
@@ -231,6 +288,8 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
 
     ``judges``: {name: {"log_strength": {dim: {item_id: float}}, ...}}.
     """
+    if not isinstance(judges, dict):
+        raise TypeError(f"judges must be a dict, got {type(judges).__name__}")
     if isinstance(min_votes_for_rank, (bool, float)) or int(min_votes_for_rank) < 1:
         raise ValueError(f"min_votes_for_rank must be an integer >= 1, got {min_votes_for_rank!r}")
     min_votes_for_rank = int(min_votes_for_rank)
@@ -238,8 +297,10 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
            "judge_vs_judge": {}}
     dims = sorted({v.dim for v in votes})
     human = np.array([v.a_wins for v in votes], dtype=bool)
+    probs_by_judge: dict[str, list[float | None]] = {}
     for name, j in judges.items():
         probs = [judge_prob(j, v.dim, v.a, v.b) for v in votes]
+        probs_by_judge[name] = probs
         mask = np.array([p is not None for p in probs], dtype=bool)
         jp = np.array([p if p is not None else 0.5 for p in probs], dtype=float)
         decisive = mask & (np.abs(jp - 0.5) > 1e-12)
@@ -289,8 +350,8 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
         for y in names:
             if x >= y:
                 continue
-            px = [judge_prob(judges[x], v.dim, v.a, v.b) for v in votes]
-            py = [judge_prob(judges[y], v.dim, v.a, v.b) for v in votes]
+            px = probs_by_judge[x]
+            py = probs_by_judge[y]
             pairs = [
                 (p > 0.5, q > 0.5)
                 for p, q in zip(px, py)

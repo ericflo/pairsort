@@ -205,20 +205,15 @@ class PairwiseMatrix:
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be finite and positive, got {weight!r}")
         q = q / total
-        m = len(idxs)
-        for a_pos in range(m):
-            ia = idxs[a_pos]
-            qa = float(q[a_pos])
-            for b_pos in range(a_pos + 1, m):
-                ib = idxs[b_pos]
-                qb = float(q[b_pos])
-                mass = qa + qb
-                if mass <= 0.0:
-                    continue
-                self.wins[ia, ib] += w * qa
-                self.wins[ib, ia] += w * qb
-                self.n[ia, ib] += w * mass
-                self.n[ib, ia] += w * mass
+        idx_arr = np.asarray(idxs, dtype=int)
+        mass = q[:, None] + q[None, :]
+        np.fill_diagonal(mass, 0.0)
+        win_add = np.where(mass > 0.0, w * q[:, None], 0.0)
+        n_add = np.where(mass > 0.0, w * mass, 0.0)
+        np.fill_diagonal(win_add, 0.0)
+        np.fill_diagonal(n_add, 0.0)
+        self.wins[np.ix_(idx_arr, idx_arr)] += win_add
+        self.n[np.ix_(idx_arr, idx_arr)] += n_add
 
     def add_ranking(self, order, weight: float = 1.0) -> None:
         """Record a (full or partial) strict ranking ``order`` (best-first) via pairwise rank-breaking."""
@@ -238,9 +233,11 @@ class PairwiseMatrix:
         w = float(weight)
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be finite and positive, got {weight!r}")
-        for pos, ia in enumerate(idxs):
-            for ib in idxs[pos + 1 :]:
-                self.add(ia, ib, 1.0, weight=w)
+        idx_arr = np.asarray(idxs, dtype=int)
+        m = len(idxs)
+        upper = np.triu(np.ones((m, m), dtype=float), k=1)
+        self.wins[np.ix_(idx_arr, idx_arr)] += w * upper
+        self.n[np.ix_(idx_arr, idx_arr)] += w * (upper + upper.T)
 
     @property
     def P(self) -> np.ndarray:

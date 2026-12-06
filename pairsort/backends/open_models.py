@@ -201,7 +201,13 @@ class InProcessSystemOne(JudgeBackend):
             for idx, entry in enumerate(raw_answers):
                 if not isinstance(entry, dict):
                     continue
-                ename = entry.get("name") or entry.get("id") or (q_keys[idx] if idx < len(q_keys) else None)
+                ename = None
+                for field in ("name", "id", "question_id", "key"):
+                    if field in entry and entry[field] is not None:
+                        ename = entry[field]
+                        break
+                if ename is None and idx < len(q_keys):
+                    ename = q_keys[idx]
                 if ename is not None:
                     answers[str(ename)] = entry
         elif isinstance(raw_answers, dict):

@@ -58,6 +58,10 @@ class SyntheticJudge(JudgeBackend):
         """``latent``: {item_id: {dim: value}}. ``questions``: {dim: question text}.
         ``overall``: {item_id: value} used for "overall" / meta questions."""
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        if not isinstance(latent, dict):
+            raise TypeError(f"latent must be a dict, got {type(latent).__name__}")
+        if overall is not None and not isinstance(overall, dict):
+            raise TypeError(f"overall must be a dict or None, got {type(overall).__name__}")
         for pname, pval in (
             ("beta", beta),
             ("overconfidence", overconfidence),
@@ -87,7 +91,23 @@ class SyntheticJudge(JudgeBackend):
 
     @property
     def cache_id(self) -> str:
-        return f"synthetic:{self.seed}"
+        sig = json.dumps(
+            {
+                "beta": self.beta,
+                "overconfidence": self.overconfidence,
+                "position_bias": self.position_bias,
+                "opinion_noise": self.opinion_noise,
+                "call_noise": self.call_noise,
+                "latent": self.latent,
+                "overall": self.overall,
+                "questions": self.questions,
+            },
+            sort_keys=True,
+            default=str,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(sig.encode("utf-8")).hexdigest()[:12]
+        return f"synthetic:{self.seed}:{digest}"
 
     def _dim(self, instructions) -> str | None:
         text = instructions if isinstance(instructions, str) else json.dumps(instructions)
@@ -99,9 +119,28 @@ class SyntheticJudge(JudgeBackend):
     def _value(self, item: str, dim: str | None) -> float:
         if dim is None:
             if self.overall is not None:
-                return float(self.overall[item])
-            return float(np.mean(list(self.latent[item].values())))
-        return float(self.latent[item][dim])
+                val = self.overall[item]
+                if isinstance(val, bool) or not math.isfinite(float(val)):
+                    raise ValueError(f"synthetic judge overall[{item!r}] must be a finite number, got {val!r}")
+                return float(val)
+            entry = self.latent[item]
+            if isinstance(entry, dict):
+                if not entry:
+                    raise ValueError(f"synthetic judge latent[{item!r}] has no dimensions")
+                vals: list[float] = []
+                for dv in entry.values():
+                    if isinstance(dv, bool) or not math.isfinite(float(dv)):
+                        raise ValueError(f"synthetic judge latent[{item!r}] contains non-finite value {dv!r}")
+                    vals.append(float(dv))
+                return float(sum(vals) / len(vals))
+            if isinstance(entry, bool) or not math.isfinite(float(entry)):
+                raise ValueError(f"synthetic judge latent[{item!r}] must be a finite number or dict, got {entry!r}")
+            return float(entry)
+        entry = self.latent[item]
+        val = entry[dim] if isinstance(entry, dict) else entry
+        if isinstance(val, bool) or not math.isfinite(float(val)):
+            raise ValueError(f"synthetic judge latent[{item!r}][{dim!r}] must be a finite number, got {val!r}")
+        return float(val)
 
     def _opinion(self, a: str, b: str, dim) -> float:
         """Persistent antisymmetric per-pair error."""

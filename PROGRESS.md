@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 515 passing (`pytest`, offline, ~13.4 s).
+- **Tests**: 520 passing (`pytest`, offline, ~12.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -452,6 +452,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 106 — `NaN`-Safe ROC Label Filtering, `metrics.py` Shape Checks, `Coupled.pair_stderr()` Index Normalization & `couple.py` Doc Sync**:
   - `metrics.py`: filtered non-finite numeric `labels` in `roc_auc()` and `roc_curve()` so missing `NaN` labels are ignored rather than silently cast to `True`; checked array shape equality before `.ravel()` across `roc_auc`, `roc_curve`, `kendall_tau`, `spearman`, `top_k_recall`, and `ndcg`.
   - `couple.py`: normalized negative Python indices and rejected bool/float indices in `Coupled.pair_stderr()` so `pair_stderr(0, -K) == 0.0`; coerced `self.stderr` to `ndarray` even when `cov` is provided in `Coupled.__post_init__()`; validated boolean `compute_cov` and 1D `init` in `bradley_terry()` and updated the stale module docstring (`515` tests passing).
+- **Cycle 107 — `agreement.py` NaN/Glob/Flag-Injection Hardening, `SyntheticJudge` Cache Isolation & Vectorized `add_choice`/`add_ranking`**:
+  - `agreement.py`: filtered `NaN`/`None` missing values and rejected string labels in `cohen_kappa()`; handled single `str`/`Path` arguments safely in `ballots_from_files()` (preventing character-wise `glob.glob("*")`), guarded non-str inputs in `parse_ballot()`, blocked `-`-prefixed flag injection in `ballots_from_github()`, made `human_bt()` skip out-of-subset votes and reject duplicate ids, and cached per-judge probabilities in `agreement_report()` to avoid redundant $O(J^2 V)$ lookups.
+  - `backends/mock.py`, `backends/open_models.py`, `pairwise.py` & `docs/usage.md`: hashed all `SyntheticJudge` parameters/latent tables into `cache_id` (preventing disk-cache cross-contamination across shared `seed`), supported scalar `{item: score}` latent maps and guarded empty dicts without `RuntimeWarning`, recognized `"question_id"`/`"key"` and `id: 0` on list envelopes in `InProcessSystemOne`, vectorized `PairwiseMatrix.add_choice()`/`add_ranking()`, and synced `docs/usage.md` (`520` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -459,4 +462,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 106).
+Last commit: see `git log -1` (Audit cycle 107).
