@@ -20,8 +20,8 @@ _Last updated: 2026-12-05_
 - **Eval + figures** (Addendum 1): `pairsort/eval.py` (synthetic offline + real-judge, AUC-ROC per dimension
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
-- **CLI**: `pairsort sort | insert | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 109 passing (`pytest`, offline, ~4.1 s).
+- **CLI**: `pairsort sort | insert | explain | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
+- **Tests**: 114 passing (`pytest`, offline, ~4.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -101,6 +101,12 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `calibrate.py` & `cli.py`: added `calibrate_profile()` with item-level out-of-fold cross-validated ECE, adaptive ECE, NLL, and Brier reporting (accepting both array and `{id: value}` dict labels) and wired into `pairsort calibrate --cv-folds`; added `pairsort insert RESULT.json NEW_ITEMS QUESTION...` stateful CLI subcommand and `--stop-confidence` across CLI, `Sorter`, and `pairsort/tools.py`.
   - `backends/providers.py`, `backends/open_models.py`, `backends/jev.py`: extracted `_HTTPJudgeBase` deduplicating sync/async HTTP client lifecycle across OpenAI-compat, Anthropic, and Gemini; added direct `karpo_judge` (`--judge karpo`, Decision Index #3) and `strands_judge` (`--judge strands`, Decision Index #9); fixed `parse_answer()` and `InProcessSystemOne` to handle direct `{option: prob}` maps and `"decisions"`/`"results"` response envelopes without silently falling back to uniform 0.5.
   - Typing craft: achieved 0 missing public return-type annotations across all modules (`109` tests passing).
+- **Cycle 6 — Large-$K$ PCG Speedup, Partial Budget Results, Explainability, Polyglot HTTP API & Docs Refresh**:
+  - `couple.py`, `schedule.py`, `sorter.py`: added Jacobi-preconditioned Conjugate Gradient (`_pcg_solve`) for Bradley–Terry Newton steps at $K \ge 64$ (extending exact Newton up to $K \le 2048$), round-to-round warm-starting (`init`), adaptive `compute_cov` ($K \le 128$ during active rounds, full `cov` on final fit up to $K \le 256$), and 1D candidate-shortlist Sherman–Morrison active updates — cutting $K=200$ active sorting from **4,076 ms → 271 ms (15× faster)** and $K=500$ (2,500 pairs) from **>10 s timeout → 858 ms**.
+  - `backends/base.py`, `sorter.py`, `cli.py`: `BudgetExceededError.partial_result` now preserves the coupled `SortResult` of all completed pairs on mid-sort spend/request limit hits (both sync & async), and `pairsort sort --json` auto-saves the partial ranking before exiting with code 3.
+  - `sorter.py` & `cli.py`: added `SortResult.explain(item=None)` and `SortResult.explain_text()` (rank CI, direct win/loss record, strongest wins, toughest losses, neighbor `win_prob` CIs, and overall #1 vs #2 + biggest upsets) plus `pairsort explain RESULT.json [ITEM_ID]`.
+  - `serve.py`, `tools.py`, `mcp.py`: expanded `pairsort serve` with polyglot `POST /v1/sort`, `POST /v1/compare`, `POST /v1/estimate`, and `--cors` / `OPTIONS` preflight support; added MCP 2025-03-26 `ToolAnnotations` (`readOnlyHint`, `openWorldHint`, etc.) and a 16 MiB `Content-Length` OOM guard in `mcp.py`.
+  - Refreshed `README.md`, `docs/judges.md`, `docs/usage.md`, and `docs/quickstart.md` to reflect all Cycles 1–6 capabilities and the Dec 2026 Jev Decision Index 0.4.1 ecosystem (`114` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -109,4 +115,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 5).
+Last commit: see `git log -1` (Audit cycle 6).

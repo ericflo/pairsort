@@ -1,11 +1,14 @@
-"""``pairsort serve`` — a tiny Jev-wire shim.
+"""``pairsort serve`` — zero-dependency HTTP server for Jev-wire AND polyglot ranking.
 
-Exposes ``POST /v1/systemone`` (and ``/alpha/decisions`` — TypeSafe's System One
-HTTP API, Choice / Noul / Score questions) over ANY pairsort backend — e.g. an
-OpenRouter model, or a local HF checkpoint. Point the official ``typesafe-sdk``
-(``TYPESAFE_BASE_URL``) or pairsort's own ``--backend jev-wire:http://127.0.0.1:8765`` at it.
+Exposes:
+* ``POST /v1/systemone`` and ``POST /alpha/decisions`` — TypeSafe's System One
+  wire API (Choice / Noul / Score) over any pairsort backend.
+* ``POST /v1/sort`` — full pairwise sorting for non-Python clients (JS/TS/Go/Rust).
+* ``POST /v1/compare`` — debiased head-to-head comparison.
+* ``POST /v1/estimate`` — pre-flight pair/judgment/token estimate.
+* ``GET /health`` — readiness probe.
 
-Standard library only (``http.server``); meant for local use and demos.
+Standard library only (``http.server``); optional ``--cors`` for browser clients.
 """
 
 from __future__ import annotations
@@ -100,31 +103,119 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
     return out
 
 
+def handle_sort(backend: JudgeBackend, body: dict) -> dict:
+    """Handle ``POST /v1/sort`` using the server's configured backend."""
+    from .api import sort
+    from .tools import _normalize_questions_arg
+
+    if not isinstance(body, dict):
+        raise ValueError("request body must be a JSON object")
+    items = body.get("items")
+    questions = body.get("questions") if "questions" in body else body.get("by")
+    if not items or questions is None:
+        raise ValueError("'items' and 'questions' (or 'by') are required")
+    extra_kw = {}
+    for opt in (
+        "objective",
+        "budget",
+        "max_pairs",
+        "pair_strategy",
+        "coupling",
+        "fusion",
+        "norm",
+        "focus_top_k",
+        "stop_confidence",
+        "both_orders",
+        "seed",
+    ):
+        if opt in body and body[opt] is not None:
+            extra_kw[opt] = body[opt]
+    res = sort(items, _normalize_questions_arg(questions), judge=backend, **extra_kw)
+    return res.to_dict()
+
+
+def handle_compare(backend: JudgeBackend, body: dict) -> dict:
+    """Handle ``POST /v1/compare`` using the server's configured backend."""
+    from .api import compare
+
+    if not isinstance(body, dict):
+        raise ValueError("request body must be a JSON object")
+    if "a" not in body or "b" not in body:
+        raise ValueError("'a' and 'b' are required")
+    q = str(body.get("question") or "Which is better?")
+    p = compare(body["a"], body["b"], q, judge=backend, objective=str(body.get("objective") or ""))
+    verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
+    return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
+
+
+def handle_estimate(body: dict) -> dict:
+    """Handle ``POST /v1/estimate`` (offline pre-flight pair/token estimator)."""
+    from .api import estimate
+
+    if not isinstance(body, dict) or "n_items" not in body:
+        raise ValueError("'n_items' is required")
+    return estimate(
+        int(body["n_items"]),
+        int(body.get("n_dims", 1)),
+        pair_strategy=str(body.get("pair_strategy", "auto")),
+        max_pairs=body.get("max_pairs"),
+        both_orders=bool(body.get("both_orders", True)),
+        model=body.get("model"),
+        avg_item_chars=int(body.get("avg_item_chars", 300)),
+        context_chars=int(body.get("context_chars", 0)),
+        input_usd_per_1m=body.get("input_usd_per_1m"),
+        output_usd_per_1m=body.get("output_usd_per_1m"),
+    )
+
+
 def serve(
     backend: JudgeBackend,
     host: str = "127.0.0.1",
     port: int = 8765,
     *,
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    cors: bool = False,
 ) -> None:
     class Handler(BaseHTTPRequestHandler):
+        def _cors_headers(self) -> None:
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
         def _send(self, code: int, obj: dict) -> None:
             data = json.dumps(obj).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            self._cors_headers()
             self.end_headers()
             self.wfile.write(data)
 
+        def do_OPTIONS(self):  # noqa: N802
+            if not cors:
+                return self._send(405, {"error": "method not allowed"})
+            self.send_response(204)
+            self._cors_headers()
+            self.end_headers()
+
         def do_GET(self):  # noqa: N802
             if self.path.rstrip("/") in ("", "/health"):
-                self._send(200, {"ok": True, "backend": backend.describe()})
+                self._send(
+                    200,
+                    {
+                        "ok": True,
+                        "backend": backend.describe(),
+                        "endpoints": ["/v1/systemone", "/alpha/decisions", "/v1/sort", "/v1/compare", "/v1/estimate"],
+                    },
+                )
             else:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):  # noqa: N802
-            if self.path.rstrip("/") not in _SYSTEMONE_PATHS:
-                return self._send(404, {"error": "POST /v1/systemone"})
+            path = self.path.rstrip("/")
+            if path not in _SYSTEMONE_PATHS and path not in ("/v1/sort", "/v1/compare", "/v1/estimate"):
+                return self._send(404, {"error": "POST /v1/systemone, /v1/sort, /v1/compare, or /v1/estimate"})
             raw_len = self.headers.get("Content-Length")
             try:
                 length = int(raw_len) if raw_len is not None else 0
@@ -139,7 +230,14 @@ def serve(
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": f"invalid JSON: {e}"})
             try:
-                self._send(200, handle_systemone(backend, body))
+                if path in _SYSTEMONE_PATHS:
+                    self._send(200, handle_systemone(backend, body))
+                elif path == "/v1/sort":
+                    self._send(200, handle_sort(backend, body))
+                elif path == "/v1/compare":
+                    self._send(200, handle_compare(backend, body))
+                else:
+                    self._send(200, handle_estimate(body))
             except ValueError as e:
                 self._send(400, {"error": str(e)})
             except Exception as e:  # noqa: BLE001 — report, don't crash the server
@@ -149,7 +247,7 @@ def serve(
             pass
 
     httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"pairsort: serving {backend.describe()} as a Jev endpoint on http://{host}:{port}/v1/systemone")
+    print(f"pairsort: serving {backend.describe()} on http://{host}:{port} (/v1/systemone, /v1/sort, /v1/compare)")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

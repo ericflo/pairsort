@@ -29,6 +29,13 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "Each pair is judged in both orders to cancel position bias, and multiple questions can be "
             "blended with optional weights. Prefer this over asking an LLM to assign raw 1-10 scores."
         ),
+        "annotations": {
+            "title": "Pairwise Sort",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -100,6 +107,13 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "Compare two candidates head-to-head on a pairwise question in both orders to cancel position bias. "
             "Returns the calibrated probability P(a is better than b)."
         ),
+        "annotations": {
+            "title": "Pairwise Compare",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -119,6 +133,13 @@ _TOOL_SPECS: list[dict[str, Any]] = [
             "Pre-flight estimate of maximum pairs, judgments, and approximate token usage for a sort run "
             "before making any network calls."
         ),
+        "annotations": {
+            "title": "Estimate Pairwise Budget",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -141,6 +162,13 @@ _TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "pairsort_backends",
         "description": "Inspect which AI judge backends (Jev, Fastino GLiDE, OpenAI, Anthropic, Gemini, local Ollama, etc.) are configured and ready in this environment.",
+        "annotations": {
+            "title": "List Configured Backends",
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]

@@ -2,6 +2,7 @@
 
     pairsort sort ITEMS [--objective ...] [--preset papers | --dim NAME="QUESTION" ...]
     pairsort insert RESULT.json NEW_ITEMS QUESTION...
+    pairsort explain RESULT.json [ITEM_ID]
     pairsort compare A B [QUESTION]
     pairsort calibrate LABELED.json --out profile.json
     pairsort eval --synthetic | --data LABELED.json
@@ -229,6 +230,14 @@ def cmd_sort(args) -> int:
             meta_top_m=args.top_m, tau=args.tau, delta=args.delta, seed=args.seed, progress=_progress(args.quiet),
         )
         res = sorter.sort(items)
+    except BudgetExceededError as exc:
+        if exc.partial_result is not None and getattr(args, "json", None):
+            exc.partial_result.save(args.json)
+            print(
+                f"\033[33mwarning:\033[0m saved partial ranking ({exc.partial_result.usage.get('pairs', 0)} pairs) to {args.json}",
+                file=sys.stderr,
+            )
+        raise
     finally:
         backend.close()
     return _render_result(res, args, objective=objective)
@@ -539,10 +548,24 @@ def cmd_cache(args) -> int:
     return 0
 
 
+def cmd_explain(args) -> int:
+    from .sorter import SortResult
+
+    p = Path(args.result)
+    if not p.exists():
+        raise SystemExit(f"error: no such result file: {p}")
+    res = SortResult.load(p)
+    if args.json:
+        print(json.dumps(res.explain(args.item, top_k=args.top_k), indent=2))
+    else:
+        print(res.explain_text(args.item, top_k=args.top_k))
+    return 0
+
+
 def cmd_serve(args) -> int:
     from .serve import serve
 
-    serve(_backend(args), host=args.host, port=args.port)
+    serve(_backend(args), host=args.host, port=args.port, cors=bool(args.cors))
     return 0
 
 
@@ -747,9 +770,23 @@ def build_parser() -> argparse.ArgumentParser:
     cache_p.add_argument("--json", action="store_true")
     cache_p.set_defaults(fn=cmd_cache)
 
-    v = sub.add_parser("serve", help="expose any backend as a Jev /v1/systemone endpoint", formatter_class=_Fmt)
+    exp_p = sub.add_parser(
+        "explain",
+        help="explain why an item (or overall ranking) landed where it did from a saved SortResult JSON",
+        formatter_class=_Fmt,
+        description="  pairsort explain board.json              # overall #1 vs #2, diagnostics, upsets\n"
+                    "  pairsort explain board.json P01          # full dossier for item P01",
+    )
+    exp_p.add_argument("result", help="SortResult JSON saved with `pairsort sort --json` or `res.save()`")
+    exp_p.add_argument("item", nargs="?", default=None, help="optional item id to explain (default: overall summary)")
+    exp_p.add_argument("--top-k", type=int, default=5, help="max strongest wins / toughest losses / upsets to show")
+    exp_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
+    exp_p.set_defaults(fn=cmd_explain)
+
+    v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/sort, /v1/compare)", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8765)
+    v.add_argument("--cors", action="store_true", help="enable Access-Control-Allow-Origin: * for browser clients")
     _common(v)
     v.set_defaults(fn=cmd_serve)
 

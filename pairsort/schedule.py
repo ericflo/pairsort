@@ -196,11 +196,12 @@ def active_pairs(
 
     cov = getattr(coupled, "cov", None)
     se = np.asarray(coupled.stderr, dtype=float) if coupled.stderr is not None else np.ones(k, dtype=float)
-    if k > 800:
+    has_full_cov = cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov))
+    if k > 800 or (k > 128 and not has_full_cov):
         return _active_pairs_large(ls, se, asked_set, int(n_pairs), pool, focus_top_k)
 
     # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
-    if cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov)):
+    if has_full_cov:
         C = np.array(cov, dtype=float, copy=True)
     else:
         C = np.diag(np.where(np.isfinite(se), se, 1.0) ** 2)
@@ -220,7 +221,8 @@ def active_pairs(
         if 0 <= i < k and 0 <= j < k:
             avail[i, j] = False
 
-    if not np.any(avail):
+    n_avail = int(avail.sum())
+    if n_avail == 0:
         return []
 
     R = None
@@ -230,7 +232,50 @@ def active_pairs(
         R = np.outer(r, r)
 
     out: list[tuple[int, int]] = []
-    limit = min(int(n_pairs), int(avail.sum()))
+    limit = min(int(n_pairs), n_avail)
+
+    # For larger K (>128), maintain Sherman–Morrison updates on a 1D shortlist of top candidate pairs.
+    if k > 128 and n_avail > max(2048, 24 * limit):
+        diag0 = np.diag(C)
+        var0 = np.maximum(diag0[:, None] + diag0[None, :] - 2.0 * C, 0.0)
+        init_score = np.log1p(W * var0)
+        if R is not None:
+            init_score = init_score * R
+        ci_all, cj_all = np.nonzero(avail)
+        s_all = init_score[ci_all, cj_all]
+        m_keep = min(len(s_all), max(3072, 24 * limit))
+        top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
+        ci = ci_all[top_idx]
+        cj = cj_all[top_idx]
+        w_cand = W[ci, cj]
+        r_cand = R[ci, cj] if R is not None else None
+        var_cand = var0[ci, cj].copy()
+        chosen = np.zeros(len(ci), dtype=bool)
+
+        for _ in range(limit):
+            sc = np.log1p(w_cand * var_cand)
+            if r_cand is not None:
+                sc = sc * r_cand
+            sc = np.where(chosen, -1.0, sc)
+            best = int(np.argmax(sc))
+            if sc[best] < 0.0:
+                break
+            chosen[best] = True
+            i, j = int(ci[best]), int(cj[best])
+            out.append((i, j))
+            wij = float(w_cand[best])
+            if wij > 0.0:
+                v = C[:, i] - C[:, j]
+                denom = 1.0 + wij * float(v[i] - v[j])
+                if denom > 1e-12:
+                    scale = wij / denom
+                    C -= scale * np.outer(v, v)
+                    # Exact rank-1 update to candidate pairwise variances:
+                    # (C - scale * v v^T)_{aa} + ... - 2(...) = var_{ab} - scale * (v_a - v_b)^2
+                    dv = v[ci] - v[cj]
+                    var_cand = np.maximum(var_cand - scale * (dv * dv), 0.0)
+        return out
+
     for _ in range(limit):
         diag = np.diag(C)
         var_diff = np.maximum(diag[:, None] + diag[None, :] - 2.0 * C, 0.0)

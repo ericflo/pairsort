@@ -30,9 +30,9 @@ import numpy as np
 
 from . import blend as B
 from . import schedule as S
-from .backends.base import Choice, JudgeBackend
+from .backends.base import BudgetExceededError, Choice, JudgeBackend
 from .calibrate import Profile, apply_temperature
-from .couple import Coupled, couple
+from .couple import Coupled, bradley_terry, couple
 from .metrics import kendall_tau, rbo
 from .pairwise import EPS, PairwiseMatrix, position_bias, symmetrize
 
@@ -352,6 +352,217 @@ class SortResult:
                 "p_best": round(float(p_best[idx]), 4),
             }
         return out
+
+    def explain(self, item: str | int | None = None, *, top_k: int = 5) -> dict[str, Any]:
+        """Structured explanation of why an item (or the overall ranking) landed where it did.
+
+        When ``item`` is given (item id or 0-based index), returns its rank, ``P(best)``,
+        95% rank credible interval, per-dimension ranks, direct win/loss record, strongest
+        wins, toughest losses, and head-to-head ``win_prob`` CIs against immediate neighbors.
+        When ``item`` is ``None``, summarizes the #1 vs #2 margin, diagnostics, and top upsets.
+        """
+        K = len(self.items)
+        rank_of = {idx: r for r, idx in enumerate(self.order, 1)}
+        intervals = self.rank_intervals() if K >= 1 else {}
+
+        if item is None:
+            upsets: list[dict[str, Any]] = []
+            for d in self.dims:
+                m = self.matrices[d]
+                imp = self.per_dim[d].implied()
+                iu, ju = np.where(np.triu(m.observed, 1))
+                for i, j in zip(iu.tolist(), ju.tolist()):
+                    p_obs = float(m.P[i, j])
+                    p_imp = float(imp[i, j])
+                    disc = abs(p_obs - p_imp)
+                    if disc >= 0.15 or ((p_obs > 0.5) != (p_imp > 0.5) and abs(p_obs - 0.5) >= 0.05):
+                        upsets.append({
+                            "dim": d,
+                            "a": self.items[i].id,
+                            "b": self.items[j].id,
+                            "a_rank": rank_of[i],
+                            "b_rank": rank_of[j],
+                            "p_observed": round(p_obs, 4),
+                            "p_implied": round(p_imp, 4),
+                            "discrepancy": round(disc, 4),
+                        })
+            upsets.sort(key=lambda u: u["discrepancy"], reverse=True)
+            top2_info: dict[str, Any] | None = None
+            if K >= 2:
+                i0, i1 = self.order[0], self.order[1]
+                p, lo, hi = self.win_prob(i0, i1, ci=True)
+                direct = {
+                    d: round(float(self.matrices[d].P[i0, i1]), 4)
+                    for d in self.dims
+                    if self.matrices[d].observed[i0, i1]
+                }
+                top2_info = {
+                    "first": self.items[i0].id,
+                    "second": self.items[i1].id,
+                    "p_first_beats_second": round(float(p), 4),
+                    "ci_95": [round(float(lo), 4), round(float(hi), 4)],
+                    "direct_observed": direct,
+                    "posterior_gap": round(float(self.fused.posterior[i0] - self.fused.posterior[i1]), 4),
+                }
+            return {
+                "scope": "overall",
+                "n_items": K,
+                "abstained": self.abstained,
+                "reason": self.reason,
+                "top2": top2_info,
+                "diagnostics": self.diagnostics(),
+                "biggest_upsets": upsets[:top_k],
+            }
+
+        idx = self._index_of(item)
+        it = self.items[idx]
+        pos = self.order.index(idx)
+        dim_ranks = {
+            d: int(np.argsort(-self.per_dim[d].posterior, kind="stable").tolist().index(idx) + 1)
+            for d in self.dims
+        }
+        dim_post = {d: round(float(self.per_dim[d].posterior[idx]), 5) for d in self.dims}
+
+        wins_list: list[dict[str, Any]] = []
+        losses_list: list[dict[str, Any]] = []
+        ties = 0
+        compared_opps: set[int] = set()
+        for opp in range(K):
+            if opp == idx:
+                continue
+            obs_probs = [float(self.matrices[d].P[idx, opp]) for d in self.dims if self.matrices[d].observed[idx, opp]]
+            if not obs_probs:
+                continue
+            compared_opps.add(opp)
+            p_avg = float(np.mean(obs_probs))
+            p_imp = float(self.win_prob(idx, opp))
+            entry = {
+                "opponent_id": self.items[opp].id,
+                "opponent_rank": rank_of[opp],
+                "opponent_text": self.items[opp].text.split("\n")[0][:80],
+                "p_observed": round(p_avg, 4),
+                "p_implied": round(p_imp, 4),
+                "per_dim": {
+                    d: round(float(self.matrices[d].P[idx, opp]), 4)
+                    for d in self.dims
+                    if self.matrices[d].observed[idx, opp]
+                },
+            }
+            if p_avg > 0.52:
+                wins_list.append(entry)
+            elif p_avg < 0.48:
+                losses_list.append(entry)
+            else:
+                ties += 1
+
+        wins_list.sort(key=lambda e: (e["opponent_rank"], -e["p_observed"]))
+        losses_list.sort(key=lambda e: (-e["opponent_rank"], e["p_observed"]))
+
+        neighbors: dict[str, Any] = {}
+        if pos > 0:
+            above = self.order[pos - 1]
+            p, lo, hi = self.win_prob(idx, above, ci=True)
+            neighbors["above"] = {
+                "id": self.items[above].id,
+                "rank": pos,
+                "p_beats_above": round(float(p), 4),
+                "ci_95": [round(float(lo), 4), round(float(hi), 4)],
+            }
+        if pos + 1 < K:
+            below = self.order[pos + 1]
+            p, lo, hi = self.win_prob(idx, below, ci=True)
+            neighbors["below"] = {
+                "id": self.items[below].id,
+                "rank": pos + 2,
+                "p_beats_below": round(float(p), 4),
+                "ci_95": [round(float(lo), 4), round(float(hi), 4)],
+            }
+
+        return {
+            "scope": "item",
+            "id": it.id,
+            "text": it.text,
+            "rank": pos + 1,
+            "n_items": K,
+            "posterior": round(float(self.fused.posterior[idx]), 5),
+            "rank_interval_95": intervals.get(it.id),
+            "per_dim_ranks": dim_ranks,
+            "per_dim_posteriors": dim_post,
+            "record": {
+                "comparisons": len(compared_opps),
+                "wins": len(wins_list),
+                "losses": len(losses_list),
+                "ties": ties,
+            },
+            "strongest_wins": wins_list[:top_k],
+            "toughest_losses": losses_list[:top_k],
+            "neighbors": neighbors,
+        }
+
+    def explain_text(self, item: str | int | None = None, *, top_k: int = 5) -> str:
+        """Human-readable explanation rendered from :meth:`explain`."""
+        info = self.explain(item, top_k=top_k)
+        lines: list[str] = []
+        if info["scope"] == "overall":
+            lines.append(f"Ranking summary ({info['n_items']} items): {info['reason']}")
+            t2 = info.get("top2")
+            if t2:
+                lo, hi = t2["ci_95"]
+                lines.append(
+                    f"  #1 ({t2['first']}) vs #2 ({t2['second']}): "
+                    f"P(#1 > #2) = {t2['p_first_beats_second']:.1%} (95% CI {lo:.1%}–{hi:.1%})"
+                )
+            diag = info["diagnostics"]
+            pb = diag["position_bias"]
+            if pb["mean"] is not None:
+                lines.append(f"  position bias: mean={pb['mean']:+.3f} (std={pb['std']:.3f}, n={pb['n_pairs']} pairs)")
+            intr = ", ".join(
+                f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["intransitivity_rate"].items()
+            )
+            lines.append(f"  intransitivity: {intr}")
+            if info["biggest_upsets"]:
+                lines.append("  biggest upsets (observed vs coupled):")
+                for u in info["biggest_upsets"]:
+                    lines.append(
+                        f"    [{u['dim']}] {u['a']} (#{u['a_rank']}) vs {u['b']} (#{u['b_rank']}): "
+                        f"obs={u['p_observed']:.2f} vs coupled={u['p_implied']:.2f}"
+                    )
+            return "\n".join(lines)
+
+        ri = info.get("rank_interval_95") or {}
+        ci_txt = f" (95% rank CI: #{ri['lo']}–#{ri['hi']}, P_best={ri['p_best']:.1%})" if ri else ""
+        lines.append(f"{info['id']} — rank #{info['rank']}/{info['n_items']}, P(best)={info['posterior']:.1%}{ci_txt}")
+        lines.append(f"  text: {info['text'].split(chr(10))[0][:100]}")
+        if len(self.dims) > 1:
+            dr = ", ".join(f"{d}=#{r}" for d, r in info["per_dim_ranks"].items())
+            lines.append(f"  by question: {dr}")
+        rec = info["record"]
+        lines.append(
+            f"  direct record: {rec['wins']}W-{rec['losses']}L-{rec['ties']}T "
+            f"({rec['comparisons']} opponent{'s' if rec['comparisons'] != 1 else ''})"
+        )
+        nb = info["neighbors"]
+        if "above" in nb:
+            a = nb["above"]
+            lines.append(
+                f"  vs #{a['rank']} ({a['id']}): P(beats)={a['p_beats_above']:.1%} "
+                f"(95% CI {a['ci_95'][0]:.1%}–{a['ci_95'][1]:.1%})"
+            )
+        if "below" in nb:
+            b = nb["below"]
+            lines.append(
+                f"  vs #{b['rank']} ({b['id']}): P(beats)={b['p_beats_below']:.1%} "
+                f"(95% CI {b['ci_95'][0]:.1%}–{b['ci_95'][1]:.1%})"
+            )
+        if info["strongest_wins"]:
+            lines.append("  strongest wins:")
+            for w in info["strongest_wins"]:
+                lines.append(f"    beat #{w['opponent_rank']} {w['opponent_id']} (P={w['p_observed']:.2f}): {w['opponent_text']}")
+        if info["toughest_losses"]:
+            lines.append("  toughest losses:")
+            for lo_e in info["toughest_losses"]:
+                lines.append(f"    lost to #{lo_e['opponent_rank']} {lo_e['opponent_id']} (P={lo_e['p_observed']:.2f}): {lo_e['opponent_text']}")
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -994,8 +1205,9 @@ class PairSorter:
         stable: int,
         history: list[dict],
         audit: list[dict],
-    ) -> tuple[Coupled, np.ndarray, int, str | None]:
-        per_dim_now = self._couple_all_bt(mats)
+        prev_per_dim: dict[str, Coupled] | None = None,
+    ) -> tuple[Coupled, dict[str, Coupled], np.ndarray, int, str | None]:
+        per_dim_now = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
         fused_now = self._fuse(per_dim_now)[0]
         ls = fused_now.log_strength
         if self.on_round:
@@ -1045,7 +1257,7 @@ class PairSorter:
                     stop_reason = (
                         f"diminishing returns: {metric_name} >= {self.tau_threshold} for {self.patience} rounds"
                     )
-        return fused_now, ls, stable, stop_reason
+        return fused_now, per_dim_now, ls, stable, stop_reason
 
     def _fresh_refine_pairs(self, fused: Coupled, asked: set, budget: int) -> tuple[list[tuple[int, int]], int]:
         remaining = budget - len(asked)
@@ -1094,32 +1306,50 @@ class PairSorter:
 
         history: list[dict] = []
         prev_ls = None
+        prev_per_dim: dict[str, Coupled] | None = None
         fused_now: Coupled | None = None
         stable = 0
         stop_reason = None
         first = True
-        while len(asked) < budget:
-            if strategy == "referee" and not first:
-                assert fused_now is not None
-                n = min(plan["batch"], budget - len(asked))
-                cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
-                nxt, verdict = B.referee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
-                audit.append({"stage": "referee", **verdict})
-                self._emit("referee", **verdict)
-                if verdict["stop"]:
-                    stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+        try:
+            while len(asked) < budget:
+                if strategy == "referee" and not first:
+                    assert fused_now is not None
+                    n = min(plan["batch"], budget - len(asked))
+                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                    nxt, verdict = B.referee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
+                    audit.append({"stage": "referee", **verdict})
+                    self._emit("referee", **verdict)
+                    if verdict["stop"]:
+                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                        break
+                    nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+                else:
+                    nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
+                first = False
+                if not nxt:
+                    stop_reason = "no unasked pairs left"
                     break
-                nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
-            else:
-                nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
-            first = False
-            if not nxt:
-                stop_reason = "no unasked pairs left"
-                break
-            run(nxt)
-            fused_now, prev_ls, stable, stop_reason = self._after_round(mats, asked, plan, K, prev_ls, stable, history, audit)
-            if stop_reason is not None:
-                break
+                run(nxt)
+                fused_now, prev_per_dim, prev_ls, stable, stop_reason = self._after_round(
+                    mats, asked, plan, K, prev_ls, stable, history, audit, prev_per_dim=prev_per_dim
+                )
+                if stop_reason is not None:
+                    break
+        except BudgetExceededError as exc:
+            if asked:
+                per_dim_p = self._couple_all(mats)
+                fused_p, Z_p, w_p = self._fuse(per_dim_p)
+                ab_p, reas_p = self._abstain(fused_p)
+                sr_p = f"budget limit reached: {exc}"
+                audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                exc.partial_result = self._build_result(
+                    items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
+                    abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
+                    strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=sr_p,
+                    history=history, usage_before=usage_before,
+                )
+            raise
 
         if stop_reason is None:
             stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
@@ -1196,32 +1426,50 @@ class PairSorter:
 
         history: list[dict] = []
         prev_ls = None
+        prev_per_dim: dict[str, Coupled] | None = None
         fused_now: Coupled | None = None
         stable = 0
         stop_reason = None
         first = True
-        while len(asked) < budget:
-            if strategy == "referee" and not first:
-                assert fused_now is not None
-                n = min(plan["batch"], budget - len(asked))
-                cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
-                nxt, verdict = await B.areferee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
-                audit.append({"stage": "referee", **verdict})
-                self._emit("referee", **verdict)
-                if verdict["stop"]:
-                    stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+        try:
+            while len(asked) < budget:
+                if strategy == "referee" and not first:
+                    assert fused_now is not None
+                    n = min(plan["batch"], budget - len(asked))
+                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                    nxt, verdict = await B.areferee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
+                    audit.append({"stage": "referee", **verdict})
+                    self._emit("referee", **verdict)
+                    if verdict["stop"]:
+                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                        break
+                    nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+                else:
+                    nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
+                first = False
+                if not nxt:
+                    stop_reason = "no unasked pairs left"
                     break
-                nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
-            else:
-                nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
-            first = False
-            if not nxt:
-                stop_reason = "no unasked pairs left"
-                break
-            await arun(nxt)
-            fused_now, prev_ls, stable, stop_reason = self._after_round(mats, asked, plan, K, prev_ls, stable, history, audit)
-            if stop_reason is not None:
-                break
+                await arun(nxt)
+                fused_now, prev_per_dim, prev_ls, stable, stop_reason = self._after_round(
+                    mats, asked, plan, K, prev_ls, stable, history, audit, prev_per_dim=prev_per_dim
+                )
+                if stop_reason is not None:
+                    break
+        except BudgetExceededError as exc:
+            if asked:
+                per_dim_p = self._couple_all(mats)
+                fused_p, Z_p, w_p = self._fuse(per_dim_p)
+                ab_p, reas_p = self._abstain(fused_p)
+                sr_p = f"budget limit reached: {exc}"
+                audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                exc.partial_result = self._build_result(
+                    items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
+                    abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
+                    strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=sr_p,
+                    history=history, usage_before=usage_before,
+                )
+            raise
 
         if stop_reason is None:
             stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
@@ -1266,8 +1514,21 @@ class PairSorter:
             history=history, usage_before=usage_before,
         )
 
-    def _couple_all_bt(self, mats):
-        return {d: couple(mats[d], "bt") for d in self.dims}
+    def _couple_all_bt(
+        self,
+        mats,
+        *,
+        init: dict[str, Coupled] | None = None,
+        compute_cov: bool | None = None,
+    ) -> dict[str, Coupled]:
+        return {
+            d: bradley_terry(
+                mats[d],
+                init=(init[d].log_strength if (init is not None and d in init) else None),
+                compute_cov=compute_cov,
+            )
+            for d in self.dims
+        }
 
     # ------------------------------------------------------------------
     def _prepare_insert(self, result: SortResult, new_items, pairs_per_item: int | None):

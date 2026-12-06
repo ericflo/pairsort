@@ -23,13 +23,18 @@ Items can be `.txt` (one per line), `.csv`, `.jsonl` or `.json` (`[{id, text}]` 
 
 | command | what it does |
 |---|---|
-| `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--judge SPEC`, `--format text\|ids\|json` |
+| `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
 | `pairsort sort ITEMS name="QUESTION" name2:2="QUESTION" …` | several questions blended into one ranking; `:2` makes one count double |
+| `pairsort insert BOARD.json NEW.txt "QUESTION"` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs without re-judging old pairs |
+| `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
 | `pairsort compare A B ["QUESTION"]` | one pairwise probability, asked both ways |
-| `pairsort calibrate LABELED.json` | fit per-question temperatures + blend weights → `profile.json` |
+| `pairsort calibrate LABELED.json` | fit per-question temperatures + blend weights with out-of-fold CV ECE reporting → `profile.json` |
+| `pairsort estimate N_ITEMS [--dims D]` | offline pre-flight estimate of pairs, judgments, and approximate token usage |
+| `pairsort mcp [--judge SPEC]` | zero-dependency stdio MCP server exposing `pairsort_sort`, `pairsort_compare`, `pairsort_estimate`, `pairsort_backends` |
+| `pairsort cache stats\|clear` | inspect or clear the content-addressed disk judgment cache |
 | `pairsort eval --synthetic` / `--data FILE` | AUC-ROC, calibration, τ-vs-pairs ([Evaluation](evaluation.md)) |
-| `pairsort backends` | which judges are ready on this machine ([Judges](judges.md)) |
-| `pairsort serve` | expose any judge as a TypeSafe-compatible `/v1/systemone` endpoint |
+| `pairsort backends [--leaderboard]` | which judges are ready locally, or live Jev Decision Index rankings ([Judges](judges.md)) |
+| `pairsort serve [--cors]` | expose any judge over HTTP (`/v1/systemone`, `/v1/sort`, `/v1/compare`, `/v1/estimate`) |
 | `pairsort agreement` | human-vs-judge agreement from ballots ([Humans vs judges](humans-vs-judges.md)) |
 | `pairsort demo` | the 16-paper example, offline if no key |
 
@@ -42,19 +47,34 @@ The [quickstart](quickstart.md) covers the easy path: `pairsort.sort`, `pairsort
 plus every option by keyword:
 
 ```python
-from pairsort import PairSorter
+import pairsort
+from pairsort import PairSorter, SortResult
 
-sorter = PairSorter("llm:deepseek/deepseek-v4.1-flash",
-                   {"clarity": "Which explanation is clearer for a beginner?",       # PairSorter takes questions
-                    "accuracy": "Which explanation is more technically accurate?"},  # as one argument (dict/list/str)
-                   objective="Explain how TCP congestion control works.",
-                   pair_strategy="active", max_pairs=80, fusion="linear+meta")
+sorter = PairSorter(
+    "llm:deepseek/deepseek-v4.1-flash",
+    {"clarity": "Which explanation is clearer for a beginner?",
+     "accuracy": "Which explanation is more technically accurate?"},
+    objective="Explain how TCP congestion control works.",
+    pair_strategy="active", max_pairs=80, focus_top_k=3, stop_confidence=0.95,
+    fusion="linear+meta",
+)
 result = sorter.sort(explanations)
-result.per_dim["accuracy"]    # Coupled: posterior, log_strength, stderr, implied(i, j)
+result.per_dim["accuracy"]      # Coupled: posterior, log_strength, stderr, cov, implied(i, j), ci()
+result.win_prob(0, 1, ci=True)  # coupled P(0 beats 1) with 95% Laplace CI
+result.rank_intervals()         # correlated Bayesian credible rank intervals + epistemic P(best)
+result.explain_text("item1")    # direct record, strongest wins, toughest losses, neighbor CIs
+result.save("board.json")       # lossless persistence -> SortResult.load("board.json")
 ```
 
-Lower level: `pkpd(P)`, `bradley_terry(m)`, `couple(m, "auto")`, `symmetrize(q_ij, q_ji)`,
-`fit_temperature(p, y)`, `LinearBlend().fit_pairwise(...)`, `backend.judge(state, question, candidates)`.
+Also available:
+- **Native async**: `await pairsort.asort(...)`, `await pairsort.acompare(...)`, `await pairsort.ainsert(...)`
+- **Incremental insertion**: `pairsort.insert(result, new_items, by)` ($O(M \log K)$ pairs, preserving prior observations)
+- **DataFrames (zero extra deps)**: `pairsort.sort_dataframe(df, "Which is better?", text_col="body")` (Pandas, Polars, or `list[dict]`)
+- **Multi-judge juries**: `judge=["openai", "anthropic", "gemini"]` or `judge="jury:openai+anthropic"`
+- **Agent tool schemas**: `from pairsort.tools import openai_tools, anthropic_tools, gemini_tools, dispatch_tool`
+- **Spend circuit breaker**: `max_cost_usd=1.00` (if exceeded mid-run, `BudgetExceededError.partial_result` holds the coupled ranking of completed pairs)
+- **Lower level**: `pkpd(P)`, `bradley_terry(m)`, `wlw(m)`, `couple(m, "auto")`, `symmetrize(q_ij, q_ji)`,
+  `fit_temperature(p, y)`, `calibrate_profile(result, labels)`, `LinearBlend().fit_pairwise(...)`, `backend.judge(...)`.
 
 ## Example: sorting research papers on three questions
 
@@ -106,7 +126,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 35 tests, ~2 s, offline
+pytest                                                   # 109+ tests, ~4 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png
@@ -116,15 +136,17 @@ python examples/sort_papers.py                           # the worked example wi
 ## Layout
 
 ```
-pairsort/pairwise.py    P_ij matrix, symmetrize, clip
-pairsort/couple.py      PKPD Eq. 7, Bradley–Terry (MM), win-rate baseline
-pairsort/calibrate.py   temperature scaling, ECE, reliability, profiles
-pairsort/schedule.py    round robin, random, Swiss, active pairs
-pairsort/blend.py       normalization, Option A/B/C, Jev-as-referee
-pairsort/sorter.py      PairSorter: schedule → judge → couple → fuse → accept/abstain
-pairsort/eval.py        synthetic + real-judge harness (AUC-ROC, τ, ECE, cost)
-pairsort/backends/      Jev via OpenRouter, TypeSafe, jev-wire, open models, generic LLM, synthetic
-pairsort/serve.py       /v1/systemone shim over any backend
+pairsort/pairwise.py    P_ij matrix, symmetrize, position_bias, connectivity, intransitivity
+pairsort/couple.py      PKPD Eq. 7, damped Newton/PCG Bradley–Terry + Laplace cov, Wu–Lin–Weng (wlw)
+pairsort/calibrate.py   temperature scaling, ECE, adaptive ECE, reliability, CV calibrate_profile, profiles
+pairsort/schedule.py    round robin, random, Swiss, D-optimal Sherman–Morrison active pairs (+ focus_top_k)
+pairsort/blend.py       normalization (z / rankgauss), Option A/B/C, covariance propagation, referee
+pairsort/sorter.py      PairSorter (sync + async + incremental insert), SortResult (save/load/explain/CIs)
+pairsort/tools.py       OpenAI / Anthropic / Gemini agent tool schemas & sync/async dispatcher
+pairsort/mcp.py         zero-dependency stdio MCP server (JSON-RPC 2.0)
+pairsort/eval.py        synthetic + real-judge harness (AUC-ROC, τ, NDCG, RBO, ECE, cost)
+pairsort/backends/      Jev (OpenRouter/TypeSafe/Fastino), direct providers, JuryJudge, open models, mock
+pairsort/serve.py       zero-dependency HTTP server (/v1/systemone, /v1/sort, /v1/compare, /v1/estimate)
 ```
 
 

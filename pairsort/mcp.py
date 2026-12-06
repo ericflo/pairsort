@@ -18,6 +18,7 @@ from . import __version__
 from .tools import dispatch_tool, tool_schemas
 
 PROTOCOL_VERSION = "2025-03-26"
+MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MiB guard against malformed Content-Length headers
 
 
 def handle_rpc_message(
@@ -105,6 +106,8 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
         length = int(headers.get("content-length", "0"))
         if length <= 0:
             continue
+        if length > MAX_MESSAGE_BYTES:
+            raise ValueError(f"Content-Length {length} exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")
         payload = stream.read(length)
         if not payload:
             return None, "framed"

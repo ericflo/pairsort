@@ -62,7 +62,7 @@ print(result.ids, result.usage["pairs"], "pairs")
 |---|---|
 | items | a list of strings, a list of dicts (`id`/`text`, or `title`/`abstract`/`body`), a `{id: text}` dict, or a path to a `.txt` / `.csv` / `.jsonl` / `.json` file |
 | questions | named keywords, `useful="Which is more useful?"`, or as the `by` argument: a string, a list of strings, `{name: question}`, dicts with `question`/`guidance`, `(name, question)` tuples, `Dimension` objects, or a preset (`"papers"`). Keywords that are option names (`judge`, `budget`, `objective`, ...: `pairsort.reserved_names()`) are always options, and a misspelled option raises an error rather than becoming a question; to name a question `judge`, use `by={"judge": "..."}`. |
-| `judge` | nothing (Jev via OpenRouter, falling back to an LLM judge with a warning), a spec string (`"llm"`, `"llm:MODEL"`, `"typesafe"`, `"jev-wire:URL"`, `"hf:REPO"`...), a backend object, or a function `f(question, a, b)` returning a probability, `"A"`/`"B"`, or a bool (add a `context` parameter to receive the objective) |
+| `judge` | nothing (Jev via OpenRouter, falling back to an LLM judge with a warning), a spec string (`"fastino"`, `"openai"`, `"anthropic"`, `"gemini"`, `"groq"`, `"ollama:MODEL"`, `"llm:MODEL"`, `"jury:openai+anthropic"`, `"karpo"`, `"strands"`, `"d3"`, `"typesafe"`, `"jev-wire:URL"`, `"hf:REPO"`...), a list of judges (`["openai", "anthropic"]` → `JuryJudge`), a backend object, or a function `f(question, a, b)` returning a probability, `"A"`/`"B"`, `"tie"`, or a bool (add a `context` parameter to receive the objective) |
 | `objective` | context every judgment sees |
 | `budget` | the most pairs to compare (default: every pair up to 12 items; beyond that about K·log₂K, stopping early once the ranking is stable) |
 | anything else | every `PairSorter` option: `pair_strategy`, `fusion`, `coupling`, `profile`, `both_orders`, `tau_threshold`, `seed`, ... |
@@ -76,7 +76,10 @@ print(result.ids, result.usage["pairs"], "pairs")
 | `result.best`, `result.top(k)`, `result.sorted`, `for x in result`, `result[0]` | your own objects, best first |
 | `result.ids`, `result.scores` | ids best first; `{id: probability of being best}` |
 | `print(result)` | a table with the overall score and each question |
-| `result.per_dim[name]` | per-question posteriors, strengths and uncertainties |
+| `result.per_dim[name]` | per-question posteriors, strengths, uncertainties (`stderr`, `cov`, `ci()`) |
+| `result.win_prob(a, b, ci=True)`, `result.rank_intervals()` | head-to-head probability + 95% Laplace CI; correlated Bayesian rank intervals |
+| `result.explain(id)`, `result.explain_text(id)`, `result.diagnostics()` | wins, losses, neighbors, upsets, position bias, intransitivity, connectivity |
+| `result.save(path)`, `SortResult.load(path)`, `result.markdown()` | lossless JSON persistence (ready for `pairsort.insert()`) and GFM tables |
 | `result.audit`, `result.to_json()` | every judgment in both orders, for auditing |
 
 ## The builder

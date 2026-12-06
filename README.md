@@ -128,17 +128,30 @@ Eight evals, each with its ground truth stated up front:
 ```python
 pairsort.compare("draft A", "draft B", "Which is clearer?")                                  # -> P(A is better)
 pairsort.sort(ideas, "Which is shorter?", judge=lambda q, a, b: len(a) < len(b))             # any function is a judge
-pairsort.sorter().by("Which is best?").judge("llm:deepseek/deepseek-v4.1-flash").budget(60).meta().sort(ideas)
+pairsort.sort(ideas, "Which is clearer?", judge=["openai", "anthropic", "gemini"])           # multi-judge jury
+await pairsort.asort(ideas, "Which is clearer?", judge="fastino", max_cost_usd=0.25)         # native async + spend cap
+updated = pairsort.insert(result, new_ideas, "Which is clearer?")                            # O(M log K) incremental insert
+df_sorted = pairsort.sort_dataframe(df, "Which ticket is most urgent?", text_col="summary")  # Pandas / Polars / list[dict]
+result.win_prob("a", "b", ci=True)                                                           # coupled P(a > b) + 95% CI
+result.rank_intervals()                                                                      # correlated Bayesian rank CIs
+print(result.explain_text("a"))                                                              # wins, losses, neighbors, upsets
 ```
 
 ```bash
 cat ideas.txt | pairsort sort - "Which is funnier?" --top 3     # from stdin
 pairsort compare "draft A" "draft B" "Which is clearer?"
+pairsort insert board.json new.txt "Which is clearer?" --out board.json
+pairsort explain board.json                                     # #1 vs #2, diagnostics, biggest upsets
+pairsort estimate 50 --dims 3                                   # pre-flight pairs & token estimate
+pairsort backends --leaderboard                                 # live Jev Decision Index rankings
+pairsort mcp                                                    # stdio MCP server for coding & research agents
+pairsort serve --judge openrouter --cors                        # HTTP API (/v1/sort, /v1/compare, /v1/systemone)
 ```
 
-Budgets, active and referee schedules, meta-judges, calibration profiles and every backend (Jev via OpenRouter, any
-OpenRouter LLM via logprobs, open Jev models, your own function) are keywords on `pairsort.sort` or steps on the
-builder. [Quickstart](https://ericflo.github.io/pairsort/quickstart.html) · [Usage & CLI](https://ericflo.github.io/pairsort/usage.html) ·
+Budgets, active D-optimal and referee schedules, Bayesian `stop_confidence` & `focus_top_k`, meta-judges, cross-validated
+calibration profiles, and every backend (Jev via OpenRouter, Fastino GLiDE, direct OpenAI/Anthropic/Gemini/Groq/DeepSeek/Ollama/vLLM,
+multi-judge juries, open Jev models, or your own function) are keywords on `pairsort.sort` or immutable steps on `pairsort.sorter()`.
+[Quickstart](https://ericflo.github.io/pairsort/quickstart.html) · [Usage & CLI](https://ericflo.github.io/pairsort/usage.html) ·
 [Judges](https://ericflo.github.io/pairsort/judges.html)
 
 ## What's next

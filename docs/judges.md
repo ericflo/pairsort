@@ -6,34 +6,43 @@ One interface — every backend answers `system_one(state, {key: Choice})`, and 
 `judge(state, question, candidates) → probs` is a thin wrapper. All answers are cached on disk by content hash, so
 re-runs and re-analyses are free.
 
-| `--backend` | judge | notes |
+| `--judge` / `--backend` | judge | notes |
 |---|---|---|
-| `openrouter` *(default)* | **Jev 1.13 via OpenRouter** — model `typesafe/jev-1.13` | Decisions API `POST /api/alpha/decisions` (or `PAIRSORT_JEV_SURFACE=systemone` for `POST /api/v1/systemone`); `OPENROUTER_API_KEY`; $0.042 / M input tokens, output free. Falls back to `llm` with a loud warning if Jev is unreachable (`--no-fallback` to fail instead). |
-| `llm[:MODEL]` | **generic LLM-as-judge fallback** on OpenRouter, default `deepseek/deepseek-v4.1-flash` | one output token + `logprobs` → P(letter); routes only to providers that honour `logprobs`; verbalized-probability fallback for models without them. Not Jev: no typed, RLCD-calibrated decisions — calibrate it. |
+| `openrouter` *(default)* | **Jev via OpenRouter** — model `typesafe/jev-1.13` | Decisions API `POST /api/alpha/decisions` (or `PAIRSORT_JEV_SURFACE=systemone` for `POST /api/v1/systemone`); `OPENROUTER_API_KEY`. Lazily falls back to `llm` with a warning if Jev is unreachable (`--no-fallback` to fail instead). |
+| `fastino[:MODEL]` | **Fastino GLiDE System One API** (`fastino/GLiDE`) | Hosted GLiDE-27B (top-5 on the Jev Decision Index); `FASTINO_API_KEY`; native `/v1/systemone` shared-state batching. |
+| `llm[:MODEL]` | **generic LLM-as-judge fallback** on OpenRouter, default `deepseek/deepseek-v4.1-flash` | one output token + `logprobs` → P(letter); routes only to logprob-capable providers; verbalized-probability fallback when logprobs are unavailable. |
+| `openai[:MODEL]`, `deepseek`, `groq`, `cerebras`, `together`, `fireworks`, `xai`, `mistral` | **direct OpenAI-compatible REST providers** | Zero extra deps (`httpx` only); reads each provider's standard `*_API_KEY` env var; logprob extraction + automatic verbal fallback. |
+| `anthropic[:MODEL]` | **Claude Messages API** (`claude-sonnet-4-6`) | `ANTHROPIC_API_KEY`; ephemeral prompt caching + forced tool-use probability extraction. |
+| `gemini[:MODEL]` | **Google Gemini API** (`gemini-2.5-flash`) | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); native `responseLogprobs` with JSON fallback. |
+| `ollama[:MODEL]`, `lmstudio`, `vllm`, `sglang`, `litellm`, `openai-compat:URL#MODEL` | **local & self-hosted OpenAI-compatible servers** | Zero API keys needed for local inference servers (`ollama:qwen3:8b`, `vllm:MODEL`, etc.). |
+| `jury:SPEC1+SPEC2[+...]` | **parallel multi-judge ensemble** | Calibrated log-odds (`logit`) or linear (`mean`) pooling across heterogeneous judges with fault tolerance (`min_judges`) and JSD disagreement tracking. In Python: `judge=["openai", "anthropic", "gemini"]`. |
 | `typesafe[:MODEL]` | TypeSafe's hosted Jev directly | `TYPESAFE_API_KEY`, `TYPESAFE_BASE_URL` |
-| `jev-wire:URL[#MODEL]` | any `/v1/systemone` server | [`ekzhang/openjev-sglang`](https://github.com/ekzhang/openjev-sglang), `decider.serve`, Decision-1.0 endpoints, `pairsort serve` |
-| `laya`, `decider`, `nanojev`, `verdict`, `hf:REPO` | open Jev reproductions in process | see below |
+| `jev-wire:URL[#MODEL]` | any `/v1/systemone` server | REAX Engine, karpo, decider, Meteor, Decision-1.0 endpoints, `pairsort serve` |
+| `karpo`, `strands`, `d3`, `meteor`, `laya`, `decider`, `nanojev`, `verdict`, `hf:REPO` | open System One / Jev models in process | see below |
 
-Open Jev-style models (compare them on the
-[Jev Decision Index leaderboard](https://huggingface.co/spaces/multimodalart/jev-decision-index)):
+Open System One / Jev-style models (run `pairsort backends --leaderboard` to fetch live rankings from the
+[Jev Decision Index](https://huggingface.co/spaces/multimodalart/jev-decision-index), edition 0.4.1, 300+ models):
 
 | model | size | how pairsort runs it |
 |---|---|---|
-| [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya) | 421M ModernBERT-large, RLCD, 100+ langs | `--backend laya` (`pip install laya`, its `Router`) |
-| [llm-semantic-router/Decision-1.0-Kai-0.6B](https://huggingface.co/llm-semantic-router/Decision-1.0-Kai-0.6B) (also Lex, Eos, Sol-2B, [Nox-4B](https://huggingface.co/llm-semantic-router/Decision-1.0-Nox-4B), Lux-9B) | 0.6B–9B, Apache-2.0 | `--backend jev-wire:URL#Decision-1.0-Kai-0.6B` (SystemOne-compatible endpoint) |
-| [Mapika/decider-2b](https://huggingface.co/Mapika/decider-2b) | Qwen3.5-2B | `--backend decider` (`decider.infer.Decider(...).system_one`) or `decider.serve` + `jev-wire` |
-| [DoccyHealth/Solomon](https://huggingface.co/DoccyHealth/Solomon) | LoRA + typed heads on Qwen3.8-27B | its `solomon.api.serve` behind a `/v1/systemone` adapter |
-| [pngwn/system-one-qwen3.5-4b-scorer-v2b](https://huggingface.co/pngwn/system-one-qwen3.5-4b-scorer-v2b) | 4B LoRA | `--backend hf:…` + `pairsort calibrate` for temperature scaling |
-| [C-Tianyu/NanoJev](https://huggingface.co/C-Tianyu/NanoJev) | 0.6B Qwen3 + attention Choice head | `--backend nanojev` (its `DecisionPredictor`) |
-| [heman10x/rlcd-modernbert-151m](https://huggingface.co/heman10x/rlcd-modernbert-151m) ("Verdict") | 151M, <35 ms, WebGPU/ONNX | `--backend verdict` (`rlcd.DecisionEngine`) |
-| [AlexWortega/openjev](https://huggingface.co/AlexWortega/openjev) | 0.8B–35B NLI cross-encoders | its SGLang server, or `ekzhang/openjev-sglang` + `jev-wire` |
+| [decisionmodels/REAX-1.4](https://huggingface.co/decisionmodels/REAX-1.4) | 88.6B (#1 Decision Index, 74.8) | `--judge jev-wire:URL#REAX-1.4` (REAX Engine `/v1/systemone`) |
+| [MachinePulseAI/karpo-decision-31B](https://huggingface.co/MachinePulseAI/karpo-decision-31B) | 31.3B Apache-2.0 (#3, 73.9) | `--judge karpo` (`karpo_decision.decider.Decider`) or `jev-wire` |
+| [fastino/GLiDE-27B](https://huggingface.co/fastino/GLiDE-27B) (and 9B) | 26.1B (#5, 73.4) | `--judge fastino` (hosted API) or `jev-wire` |
+| [StrandsAgents/strands-decider-31B-gemma4-v2-2611](https://huggingface.co/StrandsAgents/strands-decider-31B-gemma4-v2-2611) | 31.3B (#9, 72.1) | `--judge strands` (`pip install strands-decider`) or `jev-wire` |
+| [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (turbo, base, d3.1-nano) | 0.6B–26.1B Apache-2.0 (#21, 70.2) | `--judge d3:ultra` (`AutoModel.system_one()`) or `jev-wire` |
+| [Mapika/decider-31b](https://huggingface.co/Mapika/decider-31b) (and decider-2b) | 2B–31B Apache-2.0 | `--judge decider` (`decider.infer.Decider`) or `jev-wire` |
+| [chiranko/PKU-KCL-Meteor-v1.5-9B](https://huggingface.co/chiranko/PKU-KCL-Meteor-v1.5-9B) (4B/2B/0.8B) | 0.8B–8.4B (top ≤10B, 63.6) | `--judge meteor` (`meteor.Meteor().decide`) or `jev-wire` |
+| [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya) | 421M ModernBERT-large, 100+ langs | `--judge laya` (`pip install laya`, its `Router`) |
+| [C-Tianyu/NanoJev](https://huggingface.co/C-Tianyu/NanoJev) | 0.6B Qwen3 + attention Choice head | `--judge nanojev` (its `DecisionPredictor`) |
+| [heman10x/rlcd-modernbert-151m](https://huggingface.co/heman10x/rlcd-modernbert-151m) ("Verdict") | 151M, <35 ms, WebGPU/ONNX | `--judge verdict` (`rlcd.DecisionEngine`) |
 
 The in-process adapters wrap each project's own published Python API (lazy imports, so pairsort itself only needs
-`numpy` and `httpx`); they are thin and have not all been exercised against every checkpoint — issues and PRs welcome.
-`pairsort backends` shows what's ready on your machine.
+`numpy` and `httpx`). Run `pairsort backends` to see what's configured locally, or `pairsort backends --leaderboard --max-params 10`
+to browse the top compact open judges live.
 
-**Serve shim.** `pairsort serve --backend llm` exposes *any* backend as a TypeSafe-compatible `POST /v1/systemone`
-endpoint (Choice, Noul and Score), so the official TypeSafe SDKs work unchanged against an open model or an LLM.
+**Serve shim + polyglot HTTP API.** `pairsort serve --judge openrouter --cors` exposes *any* backend both as a
+TypeSafe-compatible `POST /v1/systemone` (and `/alpha/decisions`) endpoint AND as high-level `POST /v1/sort`,
+`POST /v1/compare`, and `POST /v1/estimate` JSON endpoints for JS/TS, Go, Rust, or browser clients.
 
 ### Jev via OpenRouter
 

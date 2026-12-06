@@ -184,11 +184,45 @@ def _bt_grad_hess(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: fl
     return g, H
 
 
+def _pcg_solve(H: np.ndarray, b: np.ndarray, tol: float = 1e-10, max_iter: int = 120) -> tuple[np.ndarray, bool]:
+    """Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite BT Hessians."""
+    inv_d = 1.0 / np.maximum(np.diag(H), 1e-12)
+    x = np.zeros_like(b, dtype=float)
+    r = b.astype(float, copy=True)
+    bnorm = float(np.linalg.norm(r))
+    if bnorm <= 1e-15:
+        return x, True
+    z = inv_d * r
+    p = z.copy()
+    rz = float(np.dot(r, z))
+    target = tol * bnorm
+    for _ in range(max_iter):
+        Hp = H @ p
+        denom = float(np.dot(p, Hp))
+        if denom <= 1e-30:
+            break
+        alpha = rz / denom
+        x += alpha * p
+        r -= alpha * Hp
+        if float(np.linalg.norm(r)) <= target:
+            return x, True
+        z = inv_d * r
+        rz_new = float(np.dot(r, z))
+        if rz_new <= 1e-30:
+            break
+        p = z + (rz_new / rz) * p
+        rz = rz_new
+    return x, float(np.linalg.norm(r)) <= 1e-5 * bnorm
+
+
 def bradley_terry(
     m,
     prior: float = 0.5,
     max_iter: int = 2000,
     tol: float = 1e-9,
+    *,
+    init: np.ndarray | None = None,
+    compute_cov: bool | None = None,
 ) -> Coupled:
     """Fit Bradley–Terry strengths by safeguarded damped Newton–Raphson.
 
@@ -198,6 +232,10 @@ def bradley_terry(
     ``prior`` adds that many virtual wins *and* losses for every item against a
     reference item of strength 1 — a light regularizer that keeps undefeated or
     winless items finite and makes disconnected comparison graphs identifiable.
+
+    ``init`` optionally warm-starts ``theta`` (e.g. from the previous active round).
+    ``compute_cov`` defaults to ``True`` for ``K <= 256`` (exact full Laplace
+    covariance) and ``False`` for larger ``K`` (diagonal Laplace standard errors).
     """
     if prior < 0.0 or not math.isfinite(prior):
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
@@ -217,13 +255,20 @@ def bradley_terry(
 
     W, N = m.wins, m.n
     W_sum = W.sum(axis=1)
-    theta = np.zeros(K, dtype=float)
+    if init is not None and len(init) == K and np.all(np.isfinite(init)):
+        theta = np.asarray(init, dtype=float).copy()
+        if prior == 0.0:
+            theta = np.clip(theta - theta.mean(), -35.0, 35.0)
+    else:
+        theta = np.zeros(K, dtype=float)
     it = 0
+    want_cov = (K <= 256) if compute_cov is None else bool(compute_cov)
 
-    if K <= 512:
-        # Safeguarded damped Newton–Raphson: quadratic convergence (~5-12 iters).
-        eye = np.eye(K, dtype=float)
-        ones_mat = np.full((K, K), 1.0 / K, dtype=float)
+    if K <= 2048:
+        # Safeguarded damped Newton–Raphson: quadratic convergence (~2-10 iters).
+        # Use Jacobi-PCG for K >= 64 (avoids O(K^3) LU & BLAS thread contention on sparse graphs).
+        eye = np.eye(K, dtype=float) if K < 64 else None
+        ones_mat = np.full((K, K), 1.0 / K, dtype=float) if prior == 0.0 else None
         ll_cur = _bt_loglik(theta, W_sum, N, prior)
         n_iters = min(max_iter, 200)
         for it in range(1, n_iters + 1):
@@ -234,16 +279,23 @@ def bradley_terry(
                 break
             H_sys = H if prior > 0.0 else (H + max(float(np.mean(np.diag(H))), 1e-6) * ones_mat)
             step = None
-            ridge = 0.0
-            for _ in range(8):
-                try:
-                    step = np.linalg.solve(H_sys + ridge * eye, g)
-                    if np.all(np.isfinite(step)) and float(np.dot(g, step)) > 0.0:
-                        break
-                except np.linalg.LinAlgError:
-                    pass
-                ridge = 1e-8 if ridge == 0.0 else ridge * 100.0
-                step = None
+            if K >= 64:
+                cand_step, ok = _pcg_solve(H_sys, g, tol=1e-10, max_iter=min(160, K))
+                if ok and np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                    step = cand_step
+            if step is None:
+                if eye is None:
+                    eye = np.eye(K, dtype=float)
+                ridge = 0.0
+                for _ in range(8):
+                    try:
+                        cand_step = np.linalg.solve(H_sys + ridge * eye, g)
+                        if np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                            step = cand_step
+                            break
+                    except np.linalg.LinAlgError:
+                        pass
+                    ridge = 1e-8 if ridge == 0.0 else ridge * 100.0
             if step is None:
                 break
             if prior == 0.0:
@@ -270,18 +322,22 @@ def bradley_terry(
             if not accepted or float(np.max(np.abs(alpha * step))) < tol:
                 break
 
-        # Exact Laplace covariance at the MAP optimum.
+        # Laplace uncertainty at the MAP optimum.
         _, H = _bt_grad_hess(theta, W_sum, N, prior)
-        if prior > 0.0:
-            try:
-                cov_raw = np.linalg.inv(H)
-            except np.linalg.LinAlgError:
-                cov_raw = np.linalg.pinv(H, rcond=1e-10)
-            cov = _center_cov(cov_raw)
+        if want_cov:
+            if prior > 0.0:
+                try:
+                    cov_raw = np.linalg.inv(H)
+                except np.linalg.LinAlgError:
+                    cov_raw = np.linalg.pinv(H, rcond=1e-10)
+                cov = _center_cov(cov_raw)
+            else:
+                cov = np.linalg.pinv(H, rcond=1e-10)
+                cov = 0.5 * (cov + cov.T)
+            stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
         else:
-            cov = np.linalg.pinv(H, rcond=1e-10)
-            cov = 0.5 * (cov + cov.T)
-        stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+            cov = None
+            stderr = 1.0 / np.sqrt(np.maximum(np.diag(H), 1e-12))
     else:
         # Large-K fallback: exact MM iterations (O(K^2) per iteration, O(K) memory).
         s = np.ones(K, dtype=float)

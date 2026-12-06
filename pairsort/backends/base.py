@@ -44,7 +44,15 @@ class BackendUnavailable(RuntimeError):
 
 
 class BudgetExceededError(RuntimeError):
-    """Raised when a backend reaches its configured ``max_cost_usd`` or ``max_requests`` limit."""
+    """Raised when a backend reaches its configured ``max_cost_usd`` or ``max_requests`` limit.
+
+    When raised mid-sort after at least one pair has been judged, ``exc.partial_result``
+    holds the coupled :class:`~pairsort.sorter.SortResult` from all completed pairs.
+    """
+
+    def __init__(self, message: str, *, partial_result: Any = None):
+        super().__init__(message)
+        self.partial_result = partial_result
 
 
 def parse_retry_after(value: str | None, cap: float = 60.0) -> float | None:
