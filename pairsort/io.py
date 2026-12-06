@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from .sorter import Item
+
+_MAX_CSV_FIELD_BYTES = min(sys.maxsize, 10 * 1024 * 1024)  # 10 MiB per cell (handles long docs safely)
 
 
 def _first_present(d: dict, keys: tuple[str, ...]):
@@ -56,44 +59,52 @@ def load_items(path) -> tuple[list[Item], dict]:
     p = Path(path)
     extra: dict = {}
     suffix = p.suffix.lower()
-    if suffix == ".jsonl":
-        rows = []
-        for lineno, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
-            if not line.strip():
-                continue
+    try:
+        if suffix == ".jsonl":
+            rows = []
+            for lineno, line in enumerate(p.read_text(encoding="utf-8-sig").splitlines(), 1):
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{p}:{lineno}: invalid JSONL ({exc.msg})") from exc
+        elif suffix in (".csv", ".tsv"):
+            delim = "\t" if suffix == ".tsv" else ","
+            if csv.field_size_limit() < _MAX_CSV_FIELD_BYTES:
+                csv.field_size_limit(_MAX_CSV_FIELD_BYTES)
+            with p.open(newline="", encoding="utf-8-sig") as f:
+                try:
+                    rows = [
+                        {k: v for k, v in r.items() if k is not None}
+                        for r in csv.DictReader(f, delimiter=delim)
+                        if any(v is not None and str(v).strip() != "" for k, v in r.items() if k is not None)
+                    ]
+                except csv.Error as exc:
+                    raise ValueError(f"{p}: invalid CSV/TSV ({exc})") from exc
+        elif suffix == ".json":
             try:
-                rows.append(json.loads(line))
+                data = json.loads(p.read_text(encoding="utf-8-sig"))
             except json.JSONDecodeError as exc:
-                raise ValueError(f"{p}:{lineno}: invalid JSONL ({exc.msg})") from exc
-    elif suffix in (".csv", ".tsv"):
-        delim = "\t" if suffix == ".tsv" else ","
-        with p.open(newline="", encoding="utf-8-sig") as f:
-            rows = [
-                {k: v for k, v in r.items() if k is not None}
-                for r in csv.DictReader(f, delimiter=delim)
-                if any(v is not None and str(v).strip() != "" for k, v in r.items() if k is not None)
-            ]
-    elif suffix == ".json":
-        try:
-            data = json.loads(p.read_text(encoding="utf-8-sig"))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
-        if isinstance(data, dict):
-            if "items" in data:
-                rows = data["items"]
-                if not isinstance(rows, list):
-                    raise ValueError(f"{p}: 'items' must be a JSON list, got {type(rows).__name__}")
-                extra = {k: v for k, v in data.items() if k != "items"}
-            elif data and all(isinstance(v, str) for v in data.values()):
-                rows = [{"id": str(k), "text": v} for k, v in data.items()]
+                raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
+            if isinstance(data, dict):
+                if "items" in data:
+                    rows = data["items"]
+                    if not isinstance(rows, list):
+                        raise ValueError(f"{p}: 'items' must be a JSON list, got {type(rows).__name__}")
+                    extra = {k: v for k, v in data.items() if k != "items"}
+                elif data and all(isinstance(v, str) for v in data.values()):
+                    rows = [{"id": str(k), "text": v} for k, v in data.items()]
+                else:
+                    raise ValueError(f"{p}: JSON object must contain an 'items' list or map item ids to strings")
+            elif isinstance(data, list):
+                rows = data
             else:
-                raise ValueError(f"{p}: JSON object must contain an 'items' list or map item ids to strings")
-        elif isinstance(data, list):
-            rows = data
-        else:
-            raise ValueError(f"{p}: expected JSON array or object, got {type(data).__name__}")
-    else:  # plain text: one item per non-empty line
-        rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+                raise ValueError(f"{p}: expected JSON array or object, got {type(data).__name__}")
+        else:  # plain text: one item per non-empty line
+            rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{p}: file is not valid UTF-8 ({exc.reason})") from exc
     items = [_item_from(r, n) if isinstance(r, dict) else Item(f"item{n + 1}", str(r)) for n, r in enumerate(rows)]
     ids = [it.id for it in items]
     if len(set(ids)) != len(ids):
@@ -133,19 +144,20 @@ def labels_of(items: list[Item], key: str) -> Any:
 
     out = []
     for it in items:
-        raw_lab = it.meta.get("labels")
+        meta = it.meta if isinstance(it.meta, dict) else {}
+        raw_lab = meta.get("labels")
         lab = raw_lab if isinstance(raw_lab, dict) else {}
         if key in lab:
             fv = _try_float(lab[key])
             out.append(float("nan") if fv is None else fv)
         elif key == "overall":
-            fv = _try_float(it.meta.get("overall"))
+            fv = _try_float(meta.get("overall"))
             if fv is not None:
                 out.append(fv)
             else:
                 vals = [v for v in (_try_float(x) for x in lab.values()) if v is not None]
                 out.append(float(np.mean(vals)) if vals else float("nan"))
         else:
-            fv = _try_float(it.meta.get(key))
+            fv = _try_float(meta.get(key))
             out.append(float("nan") if fv is None else fv)
     return np.array(out, dtype=float)

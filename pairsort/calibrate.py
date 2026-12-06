@@ -24,7 +24,12 @@ from .pairwise import clip
 
 
 def logit(p, eps: float = 1e-6) -> np.ndarray:
-    p = np.clip(np.asarray(p, dtype=float), eps, 1.0 - eps)
+    if isinstance(eps, bool):
+        raise ValueError(f"eps must be finite and in (0, 0.5), got {eps!r}")
+    e = float(eps)
+    if not math.isfinite(e) or not (0.0 < e < 0.5):
+        raise ValueError(f"eps must be finite and in (0, 0.5), got {eps!r}")
+    p = np.clip(np.asarray(p, dtype=float), e, 1.0 - e)
     return np.log(p) - np.log1p(-p)
 
 
@@ -58,6 +63,8 @@ def apply_temperature_multi(p, T: float) -> np.ndarray:
     """Temperature-scale a categorical distribution (last axis)."""
     T = _check_temperature(T)
     arr = np.asarray(p, dtype=float)
+    if arr.ndim == 0:
+        raise ValueError("apply_temperature_multi requires at least a 1D probability array; use apply_temperature() for scalars")
     if arr.size == 0:
         return arr.copy()
     lp = np.log(np.clip(arr, 1e-12, 1.0)) / T
