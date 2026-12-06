@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pairsort"
-version = "1.1.0"
+version = "1.2.0"
 description = "Rank anything with AI judges: many small pairwise questions, coupled into one calibrated ranking (PKPD / Bradley-Terry)"
 readme = "README.md"
 license = "MIT"

@@ -597,6 +597,7 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 153 — `AnthropicJudge` List & `choice`/`confidence` Tool-Use Parsing + `SortResult.merge()` Permutation Verification**:
   - `backends/providers.py`: extended `AnthropicJudge._record_and_parse()` to parse positional list-shaped `probabilities` (raw or JSON-stringified, including percentages and explicit ties) and `choice`/`confidence` fallbacks inside Claude `tool_use` blocks instead of falling back to empty-text uniform 50/50.
   - Verified `SortResult.merge()` parity across reversed item order, reversed dimension order, partial overlap, and disjoint shards, plus clean audit of `GeminiJudge` thought-part filtering and `docs/app.js` (`667` tests passing).
+- **Release `v1.2.0`**: Bumped version to `1.2.0` (`pyproject.toml`, `pairsort/__init__.py`, `docs/index.html`), verified all `667` offline tests + clean-room wheel/sdist build & sdist test suite, tagged `v1.2.0`, pushed to `origin`, published GitHub Release + PyPI trusted release, and verified GitHub Pages.
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -604,4 +605,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 153).
+Last commit: see `git log -1` (Release v1.2.0).
