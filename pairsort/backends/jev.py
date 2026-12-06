@@ -677,6 +677,8 @@ class VLLMJudge(JudgeBackend):
 
     def _call_proto_sync(self, proto: str, state, questions: dict[str, Choice], _allow_pool: bool) -> dict[str, dict[str, float]]:
         delegate = self._delegates[proto]
+        delegate.max_cost_usd = self.max_cost_usd
+        delegate.max_requests = self.max_requests
         s, qs = self._prepare_for_chat(state, questions) if proto == "chat" else (state, questions)
         try:
             return delegate.system_one(s, qs, _allow_pool=_allow_pool)
@@ -685,6 +687,8 @@ class VLLMJudge(JudgeBackend):
 
     async def _call_proto_async(self, proto: str, state, questions: dict[str, Choice], _sem) -> dict[str, dict[str, float]]:
         delegate = self._delegates[proto]
+        delegate.max_cost_usd = self.max_cost_usd
+        delegate.max_requests = self.max_requests
         s, qs = self._prepare_for_chat(state, questions) if proto == "chat" else (state, questions)
         try:
             return await delegate.asystem_one(s, qs, _sem=_sem)
@@ -696,6 +700,8 @@ class VLLMJudge(JudgeBackend):
         self._sys1.model = model_id
         self._dec.model = model_id
         self._chat.model = model_id
+        if self._chat.mode == "auto" and self._chat._is_thinking_model():
+            self._chat._logprobs_ok = False
 
     def _discover_model_sync(self) -> None:
         """Auto-discover the served model ID from ``GET /v1/models`` once when ``model`` was omitted."""
@@ -734,7 +740,6 @@ class VLLMJudge(JudgeBackend):
             pass
 
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
-        self._check_budget()
         proto = self.active_protocol
         if proto is not None and self._model_resolved:
             return self._call_proto_sync(proto, state, questions, _allow_pool)
@@ -762,6 +767,8 @@ class VLLMJudge(JudgeBackend):
         rest = requests[1:]
         proto = self.active_protocol or "systemone"
         delegate = self._delegates[proto]
+        delegate.max_cost_usd = self.max_cost_usd
+        delegate.max_requests = self.max_requests
         prep = [self._prepare_for_chat(s, q) for s, q in rest] if proto == "chat" else rest
         try:
             tail = delegate.system_one_many(prep)
@@ -777,7 +784,6 @@ class VLLMJudge(JudgeBackend):
         return self._aproto_lock
 
     async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
-        self._check_budget()
         proto = self.active_protocol
         if proto is not None and self._model_resolved:
             return await self._call_proto_async(proto, state, questions, _sem)
@@ -803,6 +809,8 @@ class VLLMJudge(JudgeBackend):
         rest = requests[1:]
         proto = self.active_protocol or "systemone"
         delegate = self._delegates[proto]
+        delegate.max_cost_usd = self.max_cost_usd
+        delegate.max_requests = self.max_requests
         prep = [self._prepare_for_chat(s, q) for s, q in rest] if proto == "chat" else rest
         try:
             tail = await delegate.asystem_one_many(prep)

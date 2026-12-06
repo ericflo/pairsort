@@ -466,7 +466,9 @@ class OpenAICompatJudge(_HTTPJudgeBase):
 
     def _is_openai_reasoning(self) -> bool:
         bare = self.model.strip().lower().split("/")[-1]
-        return self.provider_name == "openai" and bare.startswith(("o1", "o3", "o4", "gpt-5"))
+        return self.provider_name == "openai" and (
+            bare.startswith(("o1", "o3", "o4")) or (bare.startswith("gpt-5") and "chat" not in bare)
+        )
 
     def _is_thinking_model(self) -> bool:
         """Detect non-OpenAI (or proxy-routed) dedicated reasoning/thinking models."""

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 356 passing (`pytest`, offline, ~7.2 s).
+- **Tests**: 359 passing (`pytest`, offline, ~6.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -315,6 +315,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `couple.py` & `eval.py`: rejected boolean parameters in `bradley_terry()`/`wlw()` and validated `k >= 2` and finite `rho in [-1, 1]` in `synthetic_world()`/`synthetic_suite()` (`353` tests passing).
 - **Cycle 58 — Truncated/Scratchpad-Only Thinking-Model Hardening & Proxy GPT-5 Detection**:
   - `backends/providers.py`: stripped unclosed/truncated `<think>`/`<thought>`/`<reasoning>` blocks in `_parse_verbal_response()` and returned neutral uniform `1/K` when a response contains only scratchpad thinking with no visible answer; stopped `GeminiJudge._extract_text()` from falling back to hidden `"thought": true` parts (plus malformed candidate guards) and raised thinking-model `maxOutputTokens` to `>= 1024` for `2.5-pro`/`gemini-3*`/`*thinking*`; detected proxy-routed `gpt-5*` reasoning models (excluding `*-chat*`) in `OpenAICompatJudge._is_thinking_model()` (`356` tests passing).
+- **Cycle 59 — `VLLMJudge` Thinking-Model Auto-Discovery & Cache-Only Replay, Direct `gpt-5-chat` Handling**:
+  - `backends/jev.py`: re-evaluated `self._chat._is_thinking_model()` inside `VLLMJudge._apply_discovered_model()` so auto-discovered thinking models skip the doomed 1-token logprobs probe on chat fallback; removed premature pre-cache `_check_budget()` in `VLLMJudge.system_one()`/`asystem_one()` (propagating caps to delegates) so warm cache-only replays (`max_requests=0`) succeed without network calls.
+  - `backends/providers.py`: excluded `*-chat*` models from `OpenAICompatJudge._is_openai_reasoning()` so direct `openai:gpt-5-chat-latest` sends `temperature=0` and `max_tokens` instead of `reasoning_effort` (`359` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -322,4 +325,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 58).
+Last commit: see `git log -1` (Audit cycle 59).
