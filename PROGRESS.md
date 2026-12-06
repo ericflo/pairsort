@@ -343,6 +343,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 67 — Large-K Active Band Widening & `Profile`/`wilson`/`judge_prob`/`_normalize` Hardening**:
   - `schedule.py`: added progressive band widening in `_active_pairs_large()` when the initial neighbor window + anchors run dry (preventing premature exhaustion on dense budgets without full covariance); validated `focus_top_k >= 1` and rejected boolean integer args in `active_pairs()`.
   - `calibrate.py`, `agreement.py` & `backends/base.py`: rejected boolean `blend_weights`/`blend_bias` in `Profile.load()` and boolean `cv_folds` in `calibrate_profile()`; rejected booleans in `wilson()` and safely returned `None` on malformed values in `judge_prob()`; hardened `_normalize()` against empty `options`, non-dict inputs, and boolean probabilities (`385` tests passing).
+- **Cycle 68 — Underflow-Safe `Coupled.order`, `sort_dataframe` Ergonomics, `Sorter` Fail-Fast & `PairwiseMatrix` Boolean Guards**:
+  - `couple.py`: switched `Coupled.order` (and thus `Coupled.ranks` / per-dimension ranks) to sort in `log_strength` space rather than `posterior` (eliminating softmax-underflow false ties on wide spreads), and rejected booleans in `Coupled.ci()`.
+  - `api.py`: supported tuple `text_col=("title", "body")`, rejected empty/invalid `text_col`, handled blank `id_col` cells and zero-dep Pandas `NAType`/`NaTType` sentinels in `sort_dataframe()`; added fail-fast validation across `Sorter` builder methods (`.ask`, `.budget`, `.max_cost`, `.max_requests`, `.focus_top_k`, `.stop_confidence`).
+  - `pairwise.py`: rejected boolean indices/probabilities/weights across `clip()` and `PairwiseMatrix` (`389` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -350,4 +354,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 67).
+Last commit: see `git log -1` (Audit cycle 68).

@@ -914,7 +914,7 @@ def sort_dataframe(
     df,
     by=None,
     *,
-    text_col: str | list[str] | None = None,
+    text_col: str | list[str] | tuple[str, ...] | None = None,
     id_col: str | None = None,
     score_col: str = "pairsort_score",
     rank_col: str = "pairsort_rank",
@@ -937,10 +937,29 @@ def sort_dataframe(
     else:
         raise TypeError(f"sort_dataframe expects a Pandas/Polars DataFrame or list[dict], got {type(df).__name__}")
 
+    if text_col is not None:
+        if isinstance(text_col, (list, tuple)):
+            if not text_col or not all(isinstance(c, str) and c for c in text_col):
+                raise ValueError("text_col sequence must contain one or more non-empty column names")
+            text_cols: list[str] | str | None = list(text_col)
+        elif isinstance(text_col, str):
+            if not text_col:
+                raise ValueError("text_col must be a non-empty column name")
+            text_cols = text_col
+        else:
+            raise TypeError(f"text_col must be str, list[str], tuple[str, ...], or None, got {type(text_col).__name__}")
+    else:
+        text_cols = None
+
+    def _is_missing(v: Any) -> bool:
+        if v is None:
+            return True
+        if isinstance(v, float) and math.isnan(v):
+            return True
+        return type(v).__name__ in ("NAType", "NaTType")
+
     def _cell_str(v: Any) -> str:
-        if v is None or (isinstance(v, float) and math.isnan(v)):
-            return ""
-        return str(v)
+        return "" if _is_missing(v) else str(v)
 
     if records:
         if not all(isinstance(r, dict) for r in records):
@@ -950,7 +969,7 @@ def sort_dataframe(
             avail_cols.update(r.keys())
         if id_col is not None and id_col not in avail_cols:
             raise KeyError(f"id_col {id_col!r} not found in columns {sorted(avail_cols, key=str)}")
-        req_text_cols = text_col if isinstance(text_col, list) else ([text_col] if isinstance(text_col, str) else [])
+        req_text_cols = text_cols if isinstance(text_cols, list) else ([text_cols] if isinstance(text_cols, str) else [])
         missing_cols = [c for c in req_text_cols if c not in avail_cols]
         if missing_cols:
             raise KeyError(f"text_col {missing_cols!r} not found in columns {sorted(avail_cols, key=str)}")
@@ -958,16 +977,16 @@ def sort_dataframe(
     items: list[Item] = []
     for idx, row in enumerate(records):
         raw_id = row[id_col] if (id_col is not None and id_col in row) else None
-        iid = str(raw_id) if (raw_id is not None and not (isinstance(raw_id, float) and math.isnan(raw_id))) else f"row{idx}"
-        if isinstance(text_col, list):
+        iid = str(raw_id) if (not _is_missing(raw_id) and str(raw_id) != "") else f"row{idx}"
+        if isinstance(text_cols, list):
             parts = []
-            for c in text_col:
+            for c in text_cols:
                 s = _cell_str(row.get(c))
                 if s != "":
                     parts.append(f"{c}: {s}")
             text = "\n".join(parts)
-        elif isinstance(text_col, str):
-            text = _cell_str(row.get(text_col))
+        elif isinstance(text_cols, str):
+            text = _cell_str(row.get(text_cols))
         else:
             from .io import _item_from
 
@@ -1039,6 +1058,10 @@ class Sorter:
         return self._clone(dims=dims)
 
     def ask(self, question: str, name: str | None = None, guidance: str = "", context=None, weight: float = 1.0) -> "Sorter":
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be a finite number, got {weight!r}")
         dims = list(self._dims)
         dims.append(Dimension(name or _slug(question), question, guidance, context, weight=float(weight)))
         return self._clone(dims=dims)
@@ -1054,15 +1077,21 @@ class Sorter:
         return self.option(objective=text)
 
     def budget(self, max_pairs: int) -> "Sorter":
+        if isinstance(max_pairs, bool) or not isinstance(max_pairs, int) or max_pairs < 1:
+            raise ValueError(f"max_pairs must be an integer >= 1, got {max_pairs!r}")
         return self.option(max_pairs=max_pairs)
 
     def max_cost(self, usd: float) -> "Sorter":
         """Hard spend circuit breaker in USD."""
+        if isinstance(usd, bool) or not math.isfinite(float(usd)) or float(usd) < 0.0:
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {usd!r}")
         return self.option(max_cost_usd=float(usd))
 
     def max_requests(self, count: int) -> "Sorter":
         """Hard request-count circuit breaker."""
-        return self.option(max_requests=int(count))
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"max_requests must be an integer >= 0, got {count!r}")
+        return self.option(max_requests=count)
 
     def coupling(self, name: str) -> "Sorter":
         """Pairwise coupling method: 'auto', 'pkpd', 'bt', 'wlw', or 'winrate'."""
@@ -1070,10 +1099,14 @@ class Sorter:
 
     def focus_top_k(self, k: int) -> "Sorter":
         """Focus active pair selection on the top-k boundary."""
-        return self.option(focus_top_k=int(k))
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError(f"focus_top_k must be an integer >= 1, got {k!r}")
+        return self.option(focus_top_k=k)
 
     def stop_confidence(self, conf: float) -> "Sorter":
         """Stop early once Laplace posterior separation of the top-k items reaches ``conf`` (e.g. 0.95)."""
+        if isinstance(conf, bool) or not (0.5 < float(conf) < 1.0):
+            raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {conf!r}")
         return self.option(stop_confidence=float(conf))
 
     def norm(self, name: str) -> "Sorter":

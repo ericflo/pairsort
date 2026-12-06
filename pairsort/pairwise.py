@@ -23,6 +23,8 @@ EPS = 1e-3
 
 def clip(p, eps: float = EPS) -> np.ndarray | float:
     """Clip probabilities to ``[eps, 1 - eps]``."""
+    if isinstance(eps, bool):
+        raise ValueError(f"eps must be finite and in [0, 0.5), got {eps!r}")
     e = float(eps)
     if not math.isfinite(e) or not (0.0 <= e < 0.5):
         raise ValueError(f"eps must be finite and in [0, 0.5), got {eps!r}")
@@ -58,6 +60,8 @@ class PairwiseMatrix:
     """
 
     def __init__(self, k: int):
+        if isinstance(k, bool):
+            raise ValueError(f"k must be a non-negative integer, got {k!r}")
         k = int(k)
         if k < 0:
             raise ValueError(f"k must be non-negative, got {k}")
@@ -123,6 +127,12 @@ class PairwiseMatrix:
 
     def add(self, i: int, j: int, p_ij: float, weight: float = 1.0) -> None:
         """Record one judgment that i beats j with probability ``p_ij``."""
+        if isinstance(i, bool) or isinstance(j, bool):
+            raise ValueError(f"pair indices must be integers, got ({i!r}, {j!r})")
+        if isinstance(p_ij, bool):
+            raise ValueError(f"p_ij must be finite and in [0, 1], got {p_ij!r}")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
         i, j = int(i), int(j)
         if not (0 <= i < self.k and 0 <= j < self.k):
             raise IndexError(f"pair ({i}, {j}) out of range for k={self.k}")
@@ -141,6 +151,8 @@ class PairwiseMatrix:
 
     def add_both_orders(self, i: int, j: int, q_ij: float, q_ji: float, weight: float = 1.0) -> float:
         """Record a symmetrized judgment; returns the debiased ``P_ij``."""
+        if isinstance(q_ij, bool) or isinstance(q_ji, bool):
+            raise ValueError(f"q_ij and q_ji must be finite and in [0, 1], got ({q_ij!r}, {q_ji!r})")
         qa, qb = float(q_ij), float(q_ji)
         if not (math.isfinite(qa) and 0.0 <= qa <= 1.0 and math.isfinite(qb) and 0.0 <= qb <= 1.0):
             raise ValueError(f"q_ij and q_ji must be finite and in [0, 1], got ({q_ij!r}, {q_ji!r})")
@@ -163,7 +175,10 @@ class PairwiseMatrix:
         * For exact Luce probabilities ``q_a ∝ exp(theta_a)``, ``wins[a, b] / n[a, b]``
           recovers ``sigmoid(theta_a - theta_b)`` identically.
         """
-        idxs = [int(i) for i in indices]
+        raw_idxs = list(indices)
+        if any(isinstance(i, bool) for i in raw_idxs):
+            raise ValueError("add_choice indices must be integers, not booleans")
+        idxs = [int(i) for i in raw_idxs]
         q = np.asarray(probs, dtype=float).ravel()
         if len(idxs) != len(q):
             raise ValueError(f"indices length {len(idxs)} != probs length {len(q)}")
@@ -179,6 +194,8 @@ class PairwiseMatrix:
         total = float(q.sum())
         if total <= 0.0:
             raise ValueError("probs must have positive sum")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
         w = float(weight)
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be finite and positive, got {weight!r}")
@@ -200,7 +217,10 @@ class PairwiseMatrix:
 
     def add_ranking(self, order, weight: float = 1.0) -> None:
         """Record a (full or partial) strict ranking ``order`` (best-first) via pairwise rank-breaking."""
-        idxs = [int(i) for i in order]
+        raw_order = list(order)
+        if any(isinstance(i, bool) for i in raw_order):
+            raise ValueError("add_ranking indices must be integers, not booleans")
+        idxs = [int(i) for i in raw_order]
         if len(idxs) < 2:
             raise ValueError("add_ranking requires at least 2 items")
         if len(set(idxs)) != len(idxs):
@@ -208,6 +228,8 @@ class PairwiseMatrix:
         for idx in idxs:
             if not (0 <= idx < self.k):
                 raise IndexError(f"item index {idx} out of range for k={self.k}")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be finite and positive, got {weight!r}")
         w = float(weight)
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be finite and positive, got {weight!r}")
@@ -303,6 +325,8 @@ class PairwiseMatrix:
             raise TypeError(f"expected PairwiseMatrix, got {type(other).__name__}")
         if other.k != self.k:
             raise ValueError(f"dimension mismatch: {self.k} vs {other.k}")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be positive and finite, got {weight!r}")
         w = float(weight)
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be positive and finite, got {weight!r}")

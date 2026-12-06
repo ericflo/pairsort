@@ -63,8 +63,8 @@ class Coupled:
 
     @property
     def order(self) -> np.ndarray:
-        """Indices sorted best-first."""
-        return np.argsort(-self.posterior, kind="stable")
+        """Indices sorted best-first (in log-strength space to avoid softmax-underflow ties)."""
+        return np.argsort(-self.log_strength, kind="stable")
 
     @property
     def ranks(self) -> np.ndarray:
@@ -102,7 +102,7 @@ class Coupled:
         """Symmetric Wald/Laplace confidence intervals on ``log_strength``."""
         if self.stderr is None:
             return None
-        if not (0.0 < level < 1.0):
+        if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         z = NormalDist().inv_cdf(0.5 + level / 2.0)
         return (self.log_strength - z * self.stderr, self.log_strength + z * self.stderr)
