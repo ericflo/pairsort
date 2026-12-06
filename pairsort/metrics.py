@@ -27,14 +27,29 @@ def _rankdata(x):
     return ranks
 
 
+def _check_matching_shapes(a: np.ndarray, b: np.ndarray, name_a: str, name_b: str) -> None:
+    if a.shape != b.shape:
+        if a.ndim == 1 and b.ndim == 1:
+            raise ValueError(f"length mismatch: len({name_a})={len(a)} vs len({name_b})={len(b)}")
+        raise ValueError(f"shape mismatch: {name_a} {a.shape} vs {name_b} {b.shape}")
+
+
+def _clean_roc_inputs(scores, labels) -> tuple[np.ndarray, np.ndarray]:
+    s_arr = np.asarray(scores, dtype=float)
+    l_raw = np.asarray(labels)
+    _check_matching_shapes(s_arr, l_raw, "scores", "labels")
+    s_flat = s_arr.ravel()
+    if l_raw.dtype == bool:
+        valid = np.isfinite(s_flat)
+        return s_flat[valid], l_raw.ravel()[valid]
+    l_flt = l_raw.astype(float).ravel()
+    valid = np.isfinite(s_flat) & np.isfinite(l_flt)
+    return s_flat[valid], l_flt[valid].astype(bool)
+
+
 def roc_auc(scores, labels) -> float:
-    """AUC-ROC via the Mann–Whitney U statistic (ties count half; non-finite scores are ignored)."""
-    scores = np.asarray(scores, dtype=float).ravel()
-    labels = np.asarray(labels).astype(bool).ravel()
-    if len(scores) != len(labels):
-        raise ValueError(f"length mismatch: len(scores)={len(scores)} vs len(labels)={len(labels)}")
-    valid = np.isfinite(scores)
-    scores, labels = scores[valid], labels[valid]
+    """AUC-ROC via the Mann–Whitney U statistic (ties count half; non-finite scores/labels are ignored)."""
+    scores, labels = _clean_roc_inputs(scores, labels)
     n_pos, n_neg = int(labels.sum()), int((~labels).sum())
     if n_pos == 0 or n_neg == 0:
         return float("nan")
@@ -43,13 +58,8 @@ def roc_auc(scores, labels) -> float:
 
 
 def roc_curve(scores, labels) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0) (non-finite scores ignored)."""
-    scores = np.asarray(scores, dtype=float).ravel()
-    labels = np.asarray(labels).astype(bool).ravel()
-    if len(scores) != len(labels):
-        raise ValueError(f"length mismatch: len(scores)={len(scores)} vs len(labels)={len(labels)}")
-    valid = np.isfinite(scores)
-    scores, labels = scores[valid], labels[valid]
+    """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0) (non-finite scores/labels ignored)."""
+    scores, labels = _clean_roc_inputs(scores, labels)
     if len(scores) == 0:
         return np.array([0.0]), np.array([0.0]), np.array([np.inf])
     order = np.argsort(-scores, kind="mergesort")
@@ -94,10 +104,11 @@ def _count_inversions(ranks: np.ndarray, max_rank: int) -> int:
 
 def kendall_tau(a, b) -> float:
     """Exact Kendall's tau-b between two score vectors in O(n log n) (Knight 1966)."""
-    a = np.asarray(a, dtype=float).ravel()
-    b = np.asarray(b, dtype=float).ravel()
-    if len(a) != len(b):
-        raise ValueError(f"length mismatch: len(a)={len(a)} vs len(b)={len(b)}")
+    a_arr = np.asarray(a, dtype=float)
+    b_arr = np.asarray(b, dtype=float)
+    _check_matching_shapes(a_arr, b_arr, "a", "b")
+    a = a_arr.ravel()
+    b = b_arr.ravel()
     n = len(a)
     if n < 2 or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
         return float("nan")
@@ -129,10 +140,11 @@ def kendall_tau(a, b) -> float:
 
 
 def spearman(a, b) -> float:
-    a = np.asarray(a, dtype=float).ravel()
-    b = np.asarray(b, dtype=float).ravel()
-    if len(a) != len(b):
-        raise ValueError(f"length mismatch: len(a)={len(a)} vs len(b)={len(b)}")
+    a_arr = np.asarray(a, dtype=float)
+    b_arr = np.asarray(b, dtype=float)
+    _check_matching_shapes(a_arr, b_arr, "a", "b")
+    a = a_arr.ravel()
+    b = b_arr.ravel()
     if len(a) < 2 or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
         return float("nan")
     ra, rb = _rankdata(a), _rankdata(b)
@@ -236,10 +248,11 @@ def top_k_recall(pred_scores, truth, k: int) -> float:
     """Expected top-``k`` recall (tie-aware across both ``truth`` and ``pred_scores``)."""
     if isinstance(k, (bool, float)):
         raise ValueError(f"k must be an integer, got {k!r}")
-    pred_scores = np.asarray(pred_scores, dtype=float).ravel()
-    truth = np.asarray(truth, dtype=float).ravel()
-    if len(pred_scores) != len(truth):
-        raise ValueError(f"length mismatch: len(pred_scores)={len(pred_scores)} vs len(truth)={len(truth)}")
+    p_arr = np.asarray(pred_scores, dtype=float)
+    t_arr = np.asarray(truth, dtype=float)
+    _check_matching_shapes(p_arr, t_arr, "pred_scores", "truth")
+    pred_scores = p_arr.ravel()
+    truth = t_arr.ravel()
     valid = np.isfinite(pred_scores) & np.isfinite(truth)
     pred_scores, truth = pred_scores[valid], truth[valid]
     if k <= 0 or len(truth) == 0:
@@ -285,10 +298,11 @@ def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) ->
         raise ValueError(f"k must be an integer or None, got {k!r}")
     if not isinstance(exponential, bool):
         raise ValueError(f"exponential must be a bool, got {exponential!r}")
-    pred_scores = np.asarray(pred_scores, dtype=float).ravel()
-    truth = np.asarray(truth, dtype=float).ravel()
-    if len(pred_scores) != len(truth):
-        raise ValueError(f"length mismatch: len(pred_scores)={len(pred_scores)} vs len(truth)={len(truth)}")
+    p_arr = np.asarray(pred_scores, dtype=float)
+    t_arr = np.asarray(truth, dtype=float)
+    _check_matching_shapes(p_arr, t_arr, "pred_scores", "truth")
+    pred_scores = p_arr.ravel()
+    truth = t_arr.ravel()
     if len(truth) == 0 or not (np.all(np.isfinite(pred_scores)) and np.all(np.isfinite(truth))):
         return float("nan")
     k = len(truth) if k is None else min(int(k), len(truth))

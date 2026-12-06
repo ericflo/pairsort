@@ -11,10 +11,11 @@ Couplers:
   calibrated judge.
 
 * :func:`bradley_terry` — ``P(i beats j) = s_i / (s_i + s_j)`` fit by
-  safeguarded damped Newton–Raphson (with MM fallback for very large K),
-  returning the full Laplace covariance matrix ``cov`` and standard errors
-  ``stderr``. Handles missing pairs, repeated and hard votes, and intransitive
-  cycles gracefully. The default for large K, sparse schedules, or hard votes.
+  safeguarded damped Newton–Raphson with a matrix-free ``O(K + |E|)``
+  sparse-edge Jacobi-PCG solver across all K, returning the full Laplace
+  covariance matrix ``cov`` and standard errors ``stderr``. Handles missing
+  pairs, repeated and hard votes, and intransitive cycles gracefully. The
+  default for large K, sparse schedules, or hard votes.
 
 * :func:`wlw` — Wu, Lin & Weng (JMLR 2004, Eq. 14) linear-system pairwise
   coupling. Exact on consistent matrices, handles sparse graphs, and never
@@ -59,7 +60,7 @@ class Coupled:
             self.cov = np.asarray(self.cov, dtype=float)
             if self.stderr is None:
                 self.stderr = np.sqrt(np.maximum(np.diag(self.cov), 0.0))
-        elif self.stderr is not None:
+        if self.stderr is not None:
             self.stderr = np.asarray(self.stderr, dtype=float)
 
     @property
@@ -85,20 +86,29 @@ class Coupled:
 
     def pair_stderr(self, i: int, j: int) -> float:
         """Laplace standard error of the log-strength difference ``ls[i] - ls[j]``."""
-        _ = self.log_strength[i], self.log_strength[j]
-        if i == j:
+        if isinstance(i, (bool, float)) or isinstance(j, (bool, float)):
+            raise ValueError(f"pair indices must be integers, got ({i!r}, {j!r})")
+        k = len(self.log_strength)
+        ii, jj = int(i), int(j)
+        if ii < 0:
+            ii += k
+        if jj < 0:
+            jj += k
+        if not (0 <= ii < k and 0 <= jj < k):
+            raise IndexError(f"pair ({i}, {j}) out of range for k={k}")
+        if ii == jj:
             return 0.0
-        if self.component_ids is not None and int(self.component_ids[i]) != int(self.component_ids[j]):
+        if self.component_ids is not None and int(self.component_ids[ii]) != int(self.component_ids[jj]):
             return float("inf")
         if self.stderr is not None and (
-            not math.isfinite(float(self.stderr[i])) or not math.isfinite(float(self.stderr[j]))
+            not math.isfinite(float(self.stderr[ii])) or not math.isfinite(float(self.stderr[jj]))
         ):
             return float("inf")
         if self.cov is not None:
-            var = float(self.cov[i, i] + self.cov[j, j] - 2.0 * self.cov[i, j])
+            var = float(self.cov[ii, ii] + self.cov[jj, jj] - 2.0 * self.cov[ii, jj])
             return math.sqrt(max(var, 0.0))
         if self.stderr is not None:
-            return float(math.hypot(float(self.stderr[i]), float(self.stderr[j])))
+            return float(math.hypot(float(self.stderr[ii]), float(self.stderr[jj])))
         return float("nan")
 
     def ci(self, level: float = 0.95) -> tuple[np.ndarray, np.ndarray] | None:
@@ -419,6 +429,8 @@ def bradley_terry(
         raise ValueError(f"max_iter must be an integer >= 1, got {max_iter!r}")
     if isinstance(tol, bool) or not math.isfinite(float(tol)) or float(tol) <= 0.0:
         raise ValueError(f"tol must be finite and positive, got {tol!r}")
+    if compute_cov is not None and not isinstance(compute_cov, bool):
+        raise ValueError(f"compute_cov must be a bool or None, got {compute_cov!r}")
     prior, max_iter, tol = float(prior), int(max_iter), float(tol)
     m = _as_matrix(m)
     K = m.k
@@ -441,8 +453,9 @@ def bradley_terry(
     mask_u = n_r < n_c
     u_r, u_c = n_r[mask_u], n_c[mask_u]
     u_v = N[u_r, u_c]
-    if init is not None and len(init) == K and np.all(np.isfinite(init)):
-        theta = np.asarray(init, dtype=float).copy()
+    init_arr = np.asarray(init, dtype=float) if init is not None else None
+    if init_arr is not None and init_arr.ndim == 1 and len(init_arr) == K and np.all(np.isfinite(init_arr)):
+        theta = init_arr.copy()
         if prior == 0.0:
             theta = np.clip(theta - theta.mean(), -35.0, 35.0)
     else:

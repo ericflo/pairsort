@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 513 passing (`pytest`, offline, ~12.8 s).
+- **Tests**: 515 passing (`pytest`, offline, ~13.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -449,6 +449,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 105 — `active_pairs()` Large Disconnected Shortlist Anti-Starvation, `default_budget()` Normalization, Vectorized `sampled_outcomes()` & `calibrate.py` Hardening**:
   - `schedule.py`: partitioned the `K > 128` full-covariance shortlist in `active_pairs()` between cross-component bridges and top within-component pairs so disconnected components cannot flood the 3,072-pair shortlist and starve within-component picks after the first bridge merge; normalized hyphenated strategies (`"round-robin"`) and validated `strategy` in `default_budget()`.
   - `calibrate.py` & `eval.py`: checked `p.shape != y.shape` before `.ravel()` in `fit_temperature()` and `reliability()` and guarded `result`, `labels_by_dim`, and malformed audit rows in `calibrate_profile()`; vectorized `sampled_outcomes()` (~100× faster at `K=200`) with `lat`/`seed` validation; stripped/validated `question` in `audit_judge()` and boolean `quick`/`meta`/`referee` flags (`513` tests passing).
+- **Cycle 106 — `NaN`-Safe ROC Label Filtering, `metrics.py` Shape Checks, `Coupled.pair_stderr()` Index Normalization & `couple.py` Doc Sync**:
+  - `metrics.py`: filtered non-finite numeric `labels` in `roc_auc()` and `roc_curve()` so missing `NaN` labels are ignored rather than silently cast to `True`; checked array shape equality before `.ravel()` across `roc_auc`, `roc_curve`, `kendall_tau`, `spearman`, `top_k_recall`, and `ndcg`.
+  - `couple.py`: normalized negative Python indices and rejected bool/float indices in `Coupled.pair_stderr()` so `pair_stderr(0, -K) == 0.0`; coerced `self.stderr` to `ndarray` even when `cov` is provided in `Coupled.__post_init__()`; validated boolean `compute_cov` and 1D `init` in `bradley_terry()` and updated the stale module docstring (`515` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -456,4 +459,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 105).
+Last commit: see `git log -1` (Audit cycle 106).
