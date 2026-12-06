@@ -81,16 +81,6 @@ class JevWireJudge(_HTTPJudgeBase):
         self.model = model
         self._key = api_key
         self.max_questions_per_request = max_questions_per_request
-        self._diag_lock = threading.Lock()
-        self._label_masses: list[float] = []
-
-    @property
-    def mean_label_mass(self) -> float | None:
-        """Mean cumulative probability mass on valid label tokens (when reported by vLLM/Decisions servers)."""
-        with self._diag_lock:
-            if not self._label_masses:
-                return None
-            return float(sum(self._label_masses) / len(self._label_masses))
 
     @property
     def cache_id(self) -> str:
@@ -148,9 +138,7 @@ class JevWireJudge(_HTTPJudgeBase):
         diag = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else data.get("diagnostics")
         if isinstance(diag, dict) and diag.get("label_mass") is not None:
             lm = _safe_float(diag.get("label_mass"), default=float("nan"))
-            if math.isfinite(lm):
-                with self._diag_lock:
-                    self._label_masses.append(lm)
+            self._record_label_mass(lm)
 
         raw_answers = None
         for envelope_key in ("answers", "results", "decisions"):
@@ -600,12 +588,9 @@ class VLLMJudge(JudgeBackend):
 
     @property
     def mean_label_mass(self) -> float | None:
-        proto = self.active_protocol
-        if proto == "systemone":
-            return self._sys1.mean_label_mass
-        if proto == "decisions":
-            return self._dec.mean_label_mass
-        return None
+        if self.active_protocol is None:
+            return None
+        return getattr(self._delegates[self.active_protocol], "mean_label_mass", None)
 
     def describe(self) -> str:
         proto = self.active_protocol or "auto"

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 212 passing (`pytest`, offline, ~5.4 s).
+- **Tests**: 217 passing (`pytest`, offline, ~5.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -196,6 +196,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `tools.py`: returned `copy.deepcopy()` schemas from `tool_schemas()`, `openai_tools()`, and `anthropic_tools()` so agent SDK strict-mode in-place mutations never corrupt the module-level `_TOOL_SPECS` singleton; validated `top >= 1` before calling `sort()`/`asort()` (preventing wasted spend on bad agent args); exposed `model` in `pairsort_estimate` schema & dispatcher.
   - `api.py`: validated requested `text_col` and `id_col` exist in `sort_dataframe()` before making any judge calls (raising a clear `KeyError` listing available columns on typos) and sanitized float `NaN` cell values to `""` instead of literal `"nan"`.
   - `cli.py` & `README.md`: defaulted CLI `--norm` to `None` so `pairsort sort --profile` honors calibrated `Profile.meta["norm"]`; upgraded `pairsort audit --items` to extract ground truth from per-dimension labels via `labels_of(..., "overall")` (works out of the box on `examples/data/papers.json`); closed `backend` in `cmd_demo()`; caught unknown item ID cleanly in `cmd_explain()`; added Cloudflare Clef env hints, JSON sanitization in `cmd_explain`/`cmd_estimate`, and verified clean wheel/sdist build (`212` tests passing).
+- **Cycle 28 — Unified `label_mass` Observability, Non-Finite Logprob Safety, Balanced `real_suite` Calibrated ROC & Public Exports**:
+  - `backends/_http.py`, `backends/providers.py`, `backends/jev.py`, `backends/openrouter.py`: unified thread-safe `_record_label_mass()` / `mean_label_mass` onto `_HTTPJudgeBase`, tracking exact pre-renormalization valid-letter probability mass across `OpenAICompatJudge`, `GeminiJudge`, `JevWireJudge`, `DecisionsJudge`, `CloudflareClefJudge`, `VLLMJudge` (all 3 protocols including chat fallback), and `FallbackJudge` — automatically surfaced in `SortResult.diagnostics()["label_mass"]`, `explain_text()`, and `audit_judge()`.
+  - `backends/providers.py`: guarded `_extract_logprob_mass` and `_extract_gemini_logprob_mass` against `null`/`-inf`/`NaN` logprob tokens from quirky inference servers; broadened `_parse_verbal_response` with `"selected"`/`"answer"`/`"winner"` and `"probability"` aliases; guarded empty `"choices": []` responses cleanly.
+  - `eval.py`, `__init__.py`, `pyproject.toml`: fixed missing alternating pair orientation in `real_suite()` calibrated ROC/reliability calculation (which previously returned `NaN` AUC on pre-sorted labeled datasets); exported `CloudflareClefJudge`, `format_audit`, and `resolve_default_judge` from top-level `pairsort`; expanded PyPI discovery keywords (`217` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -204,4 +208,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 27).
+Last commit: see `git log -1` (Audit cycle 28).

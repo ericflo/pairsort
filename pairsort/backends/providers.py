@@ -119,35 +119,55 @@ def render_prompt(state, q: Choice, *, verbal: bool = False) -> tuple[str, list[
     return f"{prefix}\n\n{opts_block}\n\n{tail}", keys
 
 
-def _extract_logprob_mass(content: list[dict], letters: str) -> tuple[dict[str, float] | None, bool]:
-    """Extract letter probability distribution from OpenAI-style ``logprobs.content``.
+def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple[dict[str, float] | None, bool, float | None]:
+    """Extract letter probability distribution and raw label mass from OpenAI-style ``logprobs.content``.
 
-    Returns ``(dist_or_none, leading_whitespace_only)``.
+    Returns ``(dist_or_none, leading_whitespace_only, raw_label_mass_or_none)``.
     """
     if not content:
-        return None, False
+        return None, False, None
     for idx, entry in enumerate(content):
         tops = entry.get("top_logprobs") or []
         if not tops:
             continue
         mass = {L: 0.0 for L in letters}
+        finite_lps: list[float] = []
         for t in tops:
+            raw_lp = t.get("logprob")
+            if raw_lp is None:
+                continue
+            try:
+                lp = float(raw_lp)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(lp):
+                continue
+            finite_lps.append(lp)
             tok = re.sub(r"[^A-Za-z]", "", str(t.get("token", ""))).upper()
             if tok in mass:
-                mass[tok] += math.exp(float(t["logprob"]))
+                mass[tok] += math.exp(lp)
         total = sum(mass.values())
-        if total >= 0.5:
-            floor = min(1e-4, math.exp(min(float(t["logprob"]) for t in tops)))
+        if total >= 0.5 and finite_lps:
+            floor = min(1e-4, math.exp(min(finite_lps)))
             mass = {L: max(v, floor) for L, v in mass.items()}
             norm = sum(mass.values())
-            return {L: v / norm for L, v in mass.items()}, False
+            return {L: v / norm for L, v in mass.items()}, False, min(total, 1.0)
         chosen_tok = str(entry.get("token", ""))
         if chosen_tok.strip() == "":
             if idx == len(content) - 1:
-                return None, True
+                return None, True, None
             continue
-        return None, False
-    return None, False
+        return None, False, None
+    return None, False, None
+
+
+def _extract_logprob_mass(content: list[dict], letters: str) -> tuple[dict[str, float] | None, bool]:
+    """Extract letter probability distribution from OpenAI-style ``logprobs.content``.
+
+    Returns ``(dist_or_none, leading_whitespace_only)``.
+    """
+    dist, leading_ws, _ = _extract_logprob_mass_with_total(content, letters)
+    return dist, leading_ws
 
 
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
@@ -185,16 +205,19 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                         continue
                     if math.isfinite(fv) and fv >= 0.0:
                         parsed[key] = fv
-            if not parsed and isinstance(obj.get("choice"), str):
-                ch = obj["choice"].strip().upper()
-                if ch in valid_set:
-                    try:
-                        cf = float(obj.get("confidence", 0.9))
-                        cf = min(max(cf, 0.0), 1.0) if math.isfinite(cf) else 0.9
-                    except (TypeError, ValueError):
-                        cf = 0.9
-                    rest = (1.0 - cf) / max(1, len(letters) - 1)
-                    parsed = {L: (cf if L == ch else rest) for L in letters}
+            if not parsed:
+                raw_ch = next((obj.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(obj.get(ck), str)), None)
+                if raw_ch is not None:
+                    ch = raw_ch.strip().upper()
+                    if ch in valid_set:
+                        raw_cf = obj.get("confidence") if "confidence" in obj else obj.get("probability", 0.9)
+                        try:
+                            cf = float(raw_cf)
+                            cf = min(max(cf, 0.0), 1.0) if math.isfinite(cf) else 0.9
+                        except (TypeError, ValueError):
+                            cf = 0.9
+                        rest = (1.0 - cf) / max(1, len(letters) - 1)
+                        parsed = {L: (cf if L == ch else rest) for L in letters}
             if parsed and any(v > 0.0 for v in parsed.values()):
                 best_dist = parsed
 
@@ -487,8 +510,10 @@ class OpenAICompatJudge(_HTTPJudgeBase):
                 content = data["choices"][0]["logprobs"]["content"]
             except (KeyError, IndexError, TypeError):
                 return None
-            dist, leading_ws = _extract_logprob_mass(content, letters)
+            dist, leading_ws, raw_mass = _extract_logprob_mass_with_total(content, letters)
             if dist is not None:
+                if raw_mass is not None:
+                    self._record_label_mass(raw_mass)
                 return dist
             if not leading_ws:
                 return None
@@ -504,22 +529,29 @@ class OpenAICompatJudge(_HTTPJudgeBase):
                 content = data["choices"][0]["logprobs"]["content"]
             except (KeyError, IndexError, TypeError):
                 return None
-            dist, leading_ws = _extract_logprob_mass(content, letters)
+            dist, leading_ws, raw_mass = _extract_logprob_mass_with_total(content, letters)
             if dist is not None:
+                if raw_mass is not None:
+                    self._record_label_mass(raw_mass)
                 return dist
             if not leading_ws:
                 return None
         return None
 
+    def _extract_chat_text(self, data: dict) -> str:
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise RuntimeError(f"{self.provider_name}: response contained no choices")
+        msg = choices[0].get("message") or {}
+        return str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
+
     def _via_verbal(self, prompt: str, letters: str) -> dict[str, float]:
         data = self._post(self._verbal_body(prompt, len(letters)))
-        text = (data["choices"][0]["message"].get("content") or "").strip()
-        return _parse_verbal_response(text, letters)
+        return _parse_verbal_response(self._extract_chat_text(data), letters)
 
     async def _avia_verbal(self, prompt: str, letters: str) -> dict[str, float]:
         data = await self._apost(self._verbal_body(prompt, len(letters)))
-        text = (data["choices"][0]["message"].get("content") or "").strip()
-        return _parse_verbal_response(text, letters)
+        return _parse_verbal_response(self._extract_chat_text(data), letters)
 
     def _answer(self, state, questions):
         return {k: self._answer_one(state, q) for k, q in questions.items()}
@@ -812,7 +844,7 @@ class AnthropicJudge(_HTTPJudgeBase):
 # Google Gemini REST API judge (native responseLogprobs + structured JSON fallback)
 
 
-def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] | None:
+def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[dict[str, float] | None, float | None]:
     lp_res = cand.get("logprobsResult") or {}
     top_cands = lp_res.get("topCandidates") or []
     for step in top_cands:
@@ -820,18 +852,33 @@ def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] |
         if not items:
             continue
         mass = {L: 0.0 for L in letters}
+        finite_lps: list[float] = []
         for item in items:
+            raw_lp = item.get("logProbability")
+            if raw_lp is None:
+                continue
+            try:
+                lp = float(raw_lp)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(lp):
+                continue
+            finite_lps.append(lp)
             tok = re.sub(r"[^A-Za-z]", "", str(item.get("token", ""))).upper()
-            lp = item.get("logProbability")
-            if tok in mass and lp is not None:
-                mass[tok] += math.exp(float(lp))
-        if sum(mass.values()) >= 0.5:
-            min_lp = min(float(x["logProbability"]) for x in items if x.get("logProbability") is not None)
-            floor = min(1e-4, math.exp(min_lp))
+            if tok in mass:
+                mass[tok] += math.exp(lp)
+        total = sum(mass.values())
+        if total >= 0.5 and finite_lps:
+            floor = min(1e-4, math.exp(min(finite_lps)))
             mass = {L: max(v, floor) for L, v in mass.items()}
             norm = sum(mass.values())
-            return {L: v / norm for L, v in mass.items()}
-    return None
+            return {L: v / norm for L, v in mass.items()}, min(total, 1.0)
+    return None, None
+
+
+def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] | None:
+    dist, _ = _extract_gemini_logprob_mass_with_total(cand, letters)
+    return dist
 
 
 class GeminiJudge(_HTTPJudgeBase):
@@ -975,7 +1022,12 @@ class GeminiJudge(_HTTPJudgeBase):
         try:
             data = self._post(self._lp_body(prompt, letters))
             cands = data.get("candidates") or []
-            return _extract_gemini_logprob_mass(cands[0], letters) if cands else None
+            if not cands:
+                return None
+            dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
+            if dist is not None and raw_mass is not None:
+                self._record_label_mass(raw_mass)
+            return dist
         except _LogprobsRejected:
             return None
 
@@ -983,7 +1035,12 @@ class GeminiJudge(_HTTPJudgeBase):
         try:
             data = await self._apost(self._lp_body(prompt, letters))
             cands = data.get("candidates") or []
-            return _extract_gemini_logprob_mass(cands[0], letters) if cands else None
+            if not cands:
+                return None
+            dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
+            if dist is not None and raw_mass is not None:
+                self._record_label_mass(raw_mass)
+            return dist
         except _LogprobsRejected:
             return None
 

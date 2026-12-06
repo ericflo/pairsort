@@ -29,6 +29,7 @@ from .api import (
     estimate,
     insert,
     reserved_names,
+    resolve_default_judge,
     sort,
     sort_dataframe,
     sorter,
@@ -38,6 +39,7 @@ from .backends import (
     BackendUnavailable,
     BudgetExceededError,
     Choice,
+    CloudflareClefJudge,
     DecisionsJudge,
     FastinoJudge,
     GeminiJudge,
@@ -52,7 +54,7 @@ from .backends import (
 from .blend import LinearBlend
 from .calibrate import Profile, adaptive_ece, apply_temperature, calibrate_profile, ece, fit_temperature
 from .couple import Coupled, bradley_terry, couple, pkpd, wlw
-from .eval import audit_judge
+from .eval import audit_judge, format_audit
 from .pairwise import PairwiseMatrix, clip, position_bias, symmetrize
 from .sorter import PAPER_DIMENSIONS, Dimension, Item, PairSorter, SortResult
 
@@ -67,9 +69,11 @@ __all__ = [
     "compare",
     "acompare",
     "audit_judge",
+    "format_audit",
     "estimate",
     "sorter",
     "reserved_names",
+    "resolve_default_judge",
     "Sorter",
     "FunctionJudge",
     "as_dimensions",
@@ -78,6 +82,7 @@ __all__ = [
     "BackendUnavailable",
     "BudgetExceededError",
     "Choice",
+    "CloudflareClefJudge",
     "DecisionsJudge",
     "OpenAIDecisionsJudge",
     "VLLMJudge",

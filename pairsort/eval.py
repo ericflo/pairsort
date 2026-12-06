@@ -344,11 +344,14 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
         for which in ("raw", "sym"):
             s, y = _oriented(rec, t, which)
             blk[which] = _curve(s, y)
-        # calibrated: every pair scored with the temperature of the *other* fold
+        # calibrated: every pair scored with the temperature of the *other* fold (alternating orientation for class balance)
         s, y = [], []
         for n, (i, j, q_ab, q_ba, p_sym) in enumerate(rec):
             if not (np.isfinite(t[i]) and np.isfinite(t[j])) or t[i] == t[j]:
                 continue
+            if n % 2:
+                i, j = j, i
+                p_sym = 1.0 - p_sym
             T = Ts[1 - fold[i]] if fold[i] == fold[j] else (Ts[0] * Ts[1]) ** 0.5
             p = float(apply_temperature(p_sym, T))
             s.append(p)

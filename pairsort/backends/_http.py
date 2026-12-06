@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import random
 import threading
 import time
@@ -38,6 +39,21 @@ class _HTTPJudgeBase(JudgeBackend):
         self._probe_lock = threading.Lock()
         self._aprobe_lock: asyncio.Lock | None = None
         self._aprobe_loop = None
+        self._diag_lock = threading.Lock()
+        self._label_masses: list[float] = []
+
+    def _record_label_mass(self, value: float) -> None:
+        if math.isfinite(value):
+            with self._diag_lock:
+                self._label_masses.append(min(max(float(value), 0.0), 1.0))
+
+    @property
+    def mean_label_mass(self) -> float | None:
+        """Mean cumulative probability mass on valid option labels (logprobs or Structured Decisions diagnostics)."""
+        with self._diag_lock:
+            if not self._label_masses:
+                return None
+            return float(sum(self._label_masses) / len(self._label_masses))
 
     def _headers(self) -> dict[str, str]:
         return {"Content-Type": "application/json"}

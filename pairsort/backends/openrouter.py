@@ -212,6 +212,10 @@ class FallbackJudge(JudgeBackend):
     def cache_id(self) -> str:
         return self.active.cache_id
 
+    @property
+    def mean_label_mass(self) -> float | None:
+        return getattr(self.active, "mean_label_mass", None)
+
     def describe(self) -> str:
         return self.active.describe()
 
