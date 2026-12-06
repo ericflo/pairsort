@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 176 passing (`pytest`, offline, ~5.4 s).
+- **Tests**: 180 passing (`pytest`, offline, ~5.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -168,6 +168,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 20 — Self-Contained `SortResult`, Zero-Repetition `insert()` & Calibration Preservation**:
   - `sorter.py`, `api.py`, `cli.py`, `serve.py`: persisted `"dimension_specs"` (`name`, `question`, `guidance`, `weight`, JSON-safe `context`) in `SortResult.config` (and filtered cleanly across `SortResult.merge()`) so `pairsort.insert(result, new_items)`, `await pairsort.ainsert(result, new_items)`, `pairsort insert board.json new.txt`, and `POST /v1/insert` all work with zero repeated questions while preserving exact guidance and signed weights.
   - `api.py` & `cli.py`: automatically restored saved `Profile(temperatures=...)` during incremental `insert()`/`ainsert()` whenever no explicit profile is passed, eliminating silent calibration drift between old and newly inserted pairs; guarded `len(p) > 1` in `cli._summary()` for single-item abstentions; refreshed `README.md` & `docs/usage.md` (`176` tests passing).
+- **Cycle 21 — Provider Gateway Resilience, Cache Scoping & Clean `result.py` / `sorter.py` Separation**:
+  - `backends/providers.py`: normalized scheme-less / `0.0.0.0` `OLLAMA_HOST` values (`0.0.0.0:11434` → `http://127.0.0.1:11434/v1`); fixed `AnthropicJudge` double-`/v1/v1/messages` bug and honored standard `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` gateway overrides; scoped local & `openai-compat` `cache_id` by `base_url` to prevent multi-server cache collisions; broadened HTTP `400`/`422` logprob-rejection fallback in `mode="auto"`.
+  - `result.py` & `sorter.py`: extracted `SortResult`, `Item`, `Dimension`, `PAPER_DIMENSIONS`, `PRESETS`, `_sanitize_json`, and `_effective_delta` into a clean, acyclic `pairsort/result.py` (1,080 lines) while keeping 100% re-export compatibility in `pairsort/sorter.py` (1,251 lines); updated `docs/usage.md` & `docs/judges.md` (`180` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -176,4 +179,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 20).
+Last commit: see `git log -1` (Audit cycle 21).

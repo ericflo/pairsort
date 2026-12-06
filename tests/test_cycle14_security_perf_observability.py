@@ -256,17 +256,17 @@ def test_pkpd_tiers_caches_bt_fallback_and_respects_norm(monkeypatch):
     res = PairSorter(j, [Dimension("q", "Which?")], coupling="pkpd", norm="rankgauss").sort(items)
     assert res.fused.cov is None
 
-    sorter_mod = sys.modules["pairsort.sorter"]
+    result_mod = sys.modules["pairsort.result"]
 
     calls = 0
-    orig_bt = sorter_mod.bradley_terry
+    orig_bt = result_mod.bradley_terry
 
     def counted_bt(*a, **kw):
         nonlocal calls
         calls += 1
         return orig_bt(*a, **kw)
 
-    monkeypatch.setattr(sorter_mod, "bradley_terry", counted_bt)
+    monkeypatch.setattr(result_mod, "bradley_terry", counted_bt)
     tiers = res.tiers(level=0.95)
     _ = res.rank_intervals(n_samples=200)
     _ = res.explain()

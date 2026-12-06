@@ -370,6 +370,8 @@ class OpenAICompatJudge(_HTTPJudgeBase):
 
     @property
     def cache_id(self) -> str:
+        if self._is_local or self.provider_name == "openai-compat":
+            return f"{self.provider_name}:{self.base_url}:{self.model}:{self.mode}:{PROMPT_VERSION}"
         return f"{self.provider_name}:{self.model}:{self.mode}:{PROMPT_VERSION}"
 
     def describe(self) -> str:
@@ -424,7 +426,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             err_str = str(err)[:300]
             if code in (408, 429, 500, 502, 503, 504, 524, 529) and attempt < self.max_retries - 1:
                 return None, err_str[:200], parse_retry_after(r.headers.get("Retry-After"))
-            if r.status_code == 400 and body.get("logprobs") and "logprob" in err_str.lower():
+            if r.status_code in (400, 422) and body.get("logprobs") and (self.mode == "auto" or "logprob" in err_str.lower()):
                 raise _LogprobsRejected(err_str)
             raise RuntimeError(f"{self.provider_name} error: {err_str}")
         self._record_usage(data)
@@ -575,8 +577,13 @@ def make_preset_judge(
     url = base_url
     if url is None:
         if preset_key == "ollama" and os.environ.get("OLLAMA_HOST"):
-            host = os.environ["OLLAMA_HOST"].rstrip("/")
+            host = os.environ["OLLAMA_HOST"].strip().rstrip("/")
+            if "://" not in host:
+                host = f"http://{host}"
+            host = host.replace("://0.0.0.0", "://127.0.0.1")
             url = host if host.endswith("/v1") else f"{host}/v1"
+        elif preset_key == "openai" and os.environ.get("OPENAI_BASE_URL"):
+            url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
         else:
             url = preset.base_url
     key = api_key or (os.environ.get(preset.env_key) if preset.env_key else None)
@@ -636,7 +643,16 @@ class AnthropicJudge(_HTTPJudgeBase):
         )
         self.model = model or os.environ.get("ANTHROPIC_MODEL") or self.DEFAULT_MODEL
         self._key = api_key or os.environ.get("ANTHROPIC_API_KEY")
-        self._endpoint = f"{base_url.rstrip('/')}/v1/messages" if base_url else self.API_URL
+        raw_base = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
+        if raw_base:
+            if raw_base.endswith("/messages"):
+                self._endpoint = raw_base
+            elif raw_base.endswith("/v1"):
+                self._endpoint = f"{raw_base}/messages"
+            else:
+                self._endpoint = f"{raw_base}/v1/messages"
+        else:
+            self._endpoint = self.API_URL
         self.prompt_cache = prompt_cache
 
     @property

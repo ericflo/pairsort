@@ -147,7 +147,8 @@ pairsort/couple.py      PKPD Eq. 7, damped Newton/PCG Bradley–Terry + Laplace 
 pairsort/calibrate.py   temperature scaling, ECE, adaptive ECE, reliability, CV calibrate_profile, profiles
 pairsort/schedule.py    round robin, random, Swiss, D-optimal Sherman–Morrison active pairs (+ focus_top_k)
 pairsort/blend.py       normalization (z / rankgauss), Option A/B/C, covariance propagation, referee
-pairsort/sorter.py      PairSorter (sync + async + incremental insert), SortResult (save/load/explain/CIs)
+pairsort/result.py      SortResult, Item, Dimension, explain/diff/merge/tiers/CIs, save/load, to_dataframe
+pairsort/sorter.py      PairSorter (sync + async + incremental insert scheduling/judging/fusion engine)
 pairsort/tools.py       OpenAI / Anthropic / Gemini agent tool schemas & sync/async dispatcher
 pairsort/mcp.py         zero-dependency stdio MCP server (JSON-RPC 2.0)
 pairsort/eval.py        synthetic + real-judge harness (AUC-ROC, τ, NDCG, RBO, ECE, cost)
