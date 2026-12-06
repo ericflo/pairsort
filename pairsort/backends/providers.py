@@ -64,6 +64,16 @@ def estimate_token_cost(
     cached_discount: float = 0.1,
 ) -> float:
     """Compute USD cost from token counts and caller-supplied per-1M rates."""
+    for pname, pval in (
+        ("input_tokens", input_tokens),
+        ("output_tokens", output_tokens),
+        ("input_usd_per_1m", input_usd_per_1m),
+        ("output_usd_per_1m", output_usd_per_1m),
+        ("cached_input_tokens", cached_input_tokens),
+        ("cached_discount", cached_discount),
+    ):
+        if isinstance(pval, bool):
+            raise ValueError(f"{pname} must be numeric, not boolean, got {pval!r}")
     r_in = float(input_usd_per_1m)
     r_out = float(output_usd_per_1m)
     disc = float(cached_discount)
@@ -209,6 +219,31 @@ _UNCLOSED_THINK_RE = re.compile(
 )
 
 
+def _parse_prob_scalar(v) -> float | None:
+    """Parse a non-negative finite numeric or percentage string (e.g. ``'75%'`` -> ``0.75``)."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        is_pct = s.endswith("%")
+        if is_pct:
+            s = s[:-1].strip()
+        try:
+            fv = float(s)
+        except ValueError:
+            return None
+        if not math.isfinite(fv) or fv < 0.0:
+            return None
+        return fv / 100.0 if is_pct else fv
+    try:
+        fv = float(v)
+    except (TypeError, ValueError):
+        return None
+    return fv if (math.isfinite(fv) and fv >= 0.0) else None
+
+
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
@@ -248,11 +283,8 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
             for k, v in cand.items():
                 key = str(k).strip().upper()
                 if key in valid_set:
-                    try:
-                        fv = float(v)
-                    except (TypeError, ValueError):
-                        continue
-                    if math.isfinite(fv) and fv >= 0.0:
+                    fv = _parse_prob_scalar(v)
+                    if fv is not None:
                         parsed[key] = fv
             if not parsed:
                 raw_ch = next((obj.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(obj.get(ck), str)), None)
@@ -260,11 +292,13 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                     ch = raw_ch.strip().upper()
                     if ch in valid_set:
                         raw_cf = obj.get("confidence") if "confidence" in obj else obj.get("probability", 0.9)
-                        try:
-                            cf = float(raw_cf)
-                            cf = min(max(cf, 0.0), 1.0) if math.isfinite(cf) else 0.9
-                        except (TypeError, ValueError):
+                        cf_parsed = _parse_prob_scalar(raw_cf)
+                        if cf_parsed is None:
                             cf = 0.9
+                        else:
+                            if 1.0 < cf_parsed <= 100.0:
+                                cf_parsed = cf_parsed / 100.0
+                            cf = min(max(cf_parsed, 0.0), 1.0)
                         rest = (1.0 - cf) / max(1, len(letters) - 1)
                         parsed = {L: (cf if L == ch else rest) for L in letters}
             if parsed and any(v > 0.0 for v in parsed.values()):
@@ -518,7 +552,7 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             details.get("cached_tokens") if details.get("cached_tokens") is not None else u.get("prompt_cache_hit_tokens")
         )
         raw_cost = u.get("cost")
-        if raw_cost is not None:
+        if raw_cost is not None and not isinstance(raw_cost, bool):
             try:
                 fc = float(raw_cost)
                 cost = fc if (math.isfinite(fc) and fc >= 0.0) else 0.0
@@ -561,10 +595,16 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             raise ValueError(f"{self.provider_name}: expected JSON object, got {type(data).__name__}")
         if r.status_code >= 400 or ("error" in data and not data.get("choices")):
             err = data.get("error", {})
-            code = err.get("code") if isinstance(err, dict) else None
+            raw_code = err.get("code") if isinstance(err, dict) else None
+            try:
+                code = int(raw_code) if (raw_code is not None and not isinstance(raw_code, bool)) else None
+            except (TypeError, ValueError):
+                code = None
             err_str = str(err)[:300]
             if code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529) and attempt < self.max_retries - 1:
                 return None, err_str[:200], parse_retry_after(r.headers.get("Retry-After"))
+            if code in (401, 402, 403, 404):
+                raise BackendUnavailable(f"{self.provider_name} HTTP {code}: {err_str}")
             if r.status_code in (400, 422) and body.get("logprobs") and (self.mode == "auto" or "logprob" in err_str.lower()):
                 raise _LogprobsRejected(err_str)
             raise RuntimeError(f"{self.provider_name} error: {err_str}")

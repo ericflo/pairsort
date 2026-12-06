@@ -332,17 +332,10 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
 
 
 def _per_request_caps(backend: JudgeBackend, body: dict) -> tuple[float | None, int | None]:
-    from .tools import _effective_max_cost
+    from .tools import _effective_max_cost, _effective_max_requests
 
     max_cost = _effective_max_cost(body.get("max_cost_usd"), backend.max_cost_usd)
-    max_req = backend.max_requests
-    if body.get("max_requests") is not None:
-        if isinstance(body["max_requests"], bool):
-            raise ValueError(f"max_requests must be a non-negative integer, got {body['max_requests']!r}")
-        rc = int(body["max_requests"])
-        if rc < 0:
-            raise ValueError(f"max_requests must be >= 0, got {body['max_requests']!r}")
-        max_req = rc if max_req is None else min(rc, max_req)
+    max_req = _effective_max_requests(body.get("max_requests"), backend.max_requests)
     return max_cost, max_req
 
 
@@ -485,12 +478,15 @@ def serve(
 
         def _send(self, code: int, obj: dict) -> None:
             data = json.dumps(_sanitize_json(obj), allow_nan=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self._cors_headers()
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_OPTIONS(self):  # noqa: N802
             if not cors:

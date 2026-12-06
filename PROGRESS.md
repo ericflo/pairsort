@@ -354,6 +354,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `sorter.py`: shared `_commit_chunk_size()` across `sort()`, `asort()`, `insert()`, and `ainsert()` so paid shared-state HTTP request chunks commit immediately to `mats` and survive mid-batch `BudgetExceededError` in `exc.partial_result`; normalized single-string `tie_break="dim"` and validated active dimension names upfront; rejected bool/float indices in `_validate_pairs()`; guarded non-finite `stderr`/`cov` in `_top_k_separation_confidence()` (`395` tests passing).
 - **Cycle 71 — Monotonic `max_requests` Circuit Breaker Across Agent Tools & MCP Server**:
   - `tools.py`, `mcp.py`, `cli.py` & `docs/usage.md`: added strictly monotonic `_effective_max_requests()` (agent tool calls can tighten `default_max_requests` down to `0` for cache-only replay, never raise or bypass operator caps) so local (`ollama`, `vllm`, `sglang`) and unpriced direct providers are protected from runaway agent loops; exposed `max_requests` in OpenAI/Anthropic/Gemini/MCP tool schemas, wired `default_max_requests` through `dispatch_tool()`/`adispatch_tool()`/`handle_rpc_message()`/`serve_stdio()`, and added `pairsort mcp --max-requests N` (`398` tests passing).
+- **Cycle 72 — Percentage-String Verbal Parsing Fix, OpenRouter HTTP-200 Error Codes & `serve` Caps/Disconnect**:
+  - `backends/providers.py`: fixed a critical verdict-inversion bug in `_parse_verbal_response()` where percentage-formatted JSON (`{"A": "75%", "B": "25%"}`) failed `float()` and fell through to the last standalone letter `"B"` (and scaled `1..100` confidence percentages like `"85%"` / `85` to `[0, 1]`); raised `BackendUnavailable` on HTTP-200 JSON error envelopes with codes `401/402/403/404` (OpenRouter compatibility); guarded boolean `usage.cost` and `estimate_token_cost()` arguments.
+  - `serve.py`: reused monotonic `_effective_max_requests()` in `_per_request_caps()` (also rejecting float caps) and suppressed `(BrokenPipeError, ConnectionResetError)` tracebacks on cancelled HTTP clients (`401` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -361,4 +364,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 71).
+Last commit: see `git log -1` (Audit cycle 72).
