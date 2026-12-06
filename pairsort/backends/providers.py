@@ -272,6 +272,38 @@ def _normalize_letter_key(raw: str, valid_set: set[str]) -> str | None:
     return None
 
 
+def _complete_partial_probs(
+    parsed: dict[str, float],
+    present_keys: set[str],
+    letters: str,
+) -> dict[str, float] | None:
+    """Complete a parsed option-probability dict with complementary mass for genuinely omitted keys.
+
+    Handles sub-unit probabilities (``{"A": 0.75}`` -> ``0.75 / 0.25``, ``{"A": 0.0}`` -> ``0.0 / 1.0``),
+    percentage-scale partial dicts (``{"A": 75}`` -> ``0.75 / 0.25``), explicit all-zero ties
+    (``{"A": 0, "B": 0}`` -> uniform ``1/K``), and avoids awarding complementary mass to keys that were
+    present with invalid values (e.g. ``{"A": -0.5, "B": 0.5}``).
+    """
+    if not parsed:
+        return None
+    out = dict(parsed)
+    missing = [L for L in letters if L not in present_keys]
+    if missing:
+        spec_sum = sum(out.values())
+        if 0.0 <= spec_sum < 1.0:
+            rem = (1.0 - spec_sum) / len(missing)
+            for L in missing:
+                out[L] = rem
+        elif 1.0 < spec_sum <= 100.0:
+            out = {L: v / 100.0 for L, v in out.items()}
+            rem = (1.0 - spec_sum / 100.0) / len(missing)
+            for L in missing:
+                out[L] = rem
+    if any(v > 0.0 for v in out.values()):
+        return out
+    return {L: 1.0 / len(letters) for L in letters}
+
+
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
@@ -314,13 +346,18 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
             if cand is None:
                 cand = obj
             parsed: dict[str, float] = {}
+            present_keys: set[str] = set()
             for k, v in cand.items():
                 key = _normalize_letter_key(k, valid_set)
                 if key is not None:
+                    present_keys.add(key)
                     fv = _parse_prob_scalar(v)
                     if fv is not None:
                         parsed[key] = fv
-            if not parsed:
+            completed = _complete_partial_probs(parsed, present_keys, letters)
+            if completed is not None:
+                best_dist = completed
+            else:
                 raw_ch = next((obj.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(obj.get(ck), str)), None)
                 if raw_ch is not None:
                     ch = _normalize_letter_key(raw_ch, valid_set)
@@ -334,19 +371,7 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                                 cf_parsed = cf_parsed / 100.0
                             cf = min(max(cf_parsed, 0.0), 1.0)
                         rest = (1.0 - cf) / max(1, len(letters) - 1)
-                        parsed = {L: (cf if L == ch else rest) for L in letters}
-            if parsed and any(v > 0.0 for v in parsed.values()):
-                # If the model reported valid sub-unit probabilities for a proper subset of options
-                # (e.g. {"A": 0.75} on binary A/B), assign the complementary mass (1 - sum) to omitted
-                # options instead of collapsing P(A) to 0.9999 via the 1e-4 floor.
-                if 0 < len(parsed) < len(letters):
-                    spec_sum = sum(parsed.values())
-                    if 0.0 < spec_sum < 1.0:
-                        missing = [L for L in letters if L not in parsed]
-                        rem = (1.0 - spec_sum) / len(missing)
-                        for L in missing:
-                            parsed[L] = rem
-                best_dist = parsed
+                        best_dist = {L: (cf if L == ch else rest) for L in letters}
 
     if not best_dist:
         L_pat = re.escape(letters)
@@ -1128,15 +1153,9 @@ class AnthropicJudge(_HTTPJudgeBase):
                             fv = _parse_prob_scalar(norm_probs[L])
                             if fv is not None:
                                 specified[L] = fv
-                    if specified and any(v > 0.0 for v in specified.values()):
-                        if 0 < len(specified) < len(letters):
-                            spec_sum = sum(specified.values())
-                            if 0.0 < spec_sum < 1.0:
-                                missing = [L for L in letters if L not in specified]
-                                rem = (1.0 - spec_sum) / len(missing)
-                                for L in missing:
-                                    specified[L] = rem
-                        vals = {L: max(specified.get(L, 0.0), 1e-4) for L in letters}
+                    completed = _complete_partial_probs(specified, set(norm_probs.keys()), letters)
+                    if completed is not None:
+                        vals = {L: max(completed.get(L, 0.0), 1e-4) for L in letters}
                         tot = sum(vals.values())
                         dist = {L: v / tot for L, v in vals.items()}
                         break

@@ -494,7 +494,8 @@ def cmd_insert(args) -> int:
 
 def _summary(res) -> None:
     """The plain-English footer under a ranking: blend, spend, and whether #1 is a clear winner."""
-    u = res.usage
+    u = res.usage if isinstance(res.usage, dict) else {}
+    cfg = res.config if isinstance(res.config, dict) else {}
     if len(res.dims) > 1:
         shares = res.shares()
         parts = [f"{('-' if res.weights.get(d, 1.0) < 0 else '')}{d} {round(100 * shares[d])}%" for d in res.dims]
@@ -502,24 +503,40 @@ def _summary(res) -> None:
     c = u.get("cost_usd") or 0
     cost = (f", ${c:.4f}" if c >= 0.01 else f", ${c:.6f}") if c >= 5e-7 else ""
     cached = f" (+{u['cache_hits']} cached)" if u.get("cache_hits") else ""
-    orders_str = "2 orders" if res.config.get("both_orders", True) else "1 order"
+    orders_str = "2 orders" if cfg.get("both_orders", True) else "1 order"
+    n_pairs = u.get("pairs", 0)
+    n_possible = u.get("pairs_possible", len(res.items) * (len(res.items) - 1) // 2)
+    n_q = u.get("questions", u.get("judgments", 0))
+    stop_reason = cfg.get("stop_reason") or "done"
     print(
         _c(
             "2",
-            f"{u['pairs']}/{u['pairs_possible']} pairs x {len(res.dims)} question{'s' if len(res.dims) > 1 else ''} "
-            f"x {orders_str}: {u['questions']} judgments{cached}{cost}; {res.config['stop_reason']}",
+            f"{n_pairs}/{n_possible} pairs x {len(res.dims)} question{'s' if len(res.dims) > 1 else ''} "
+            f"x {orders_str}: {n_q} judgments{cached}{cost}; {stop_reason}",
         )
     )
     for m in res.meta:
-        if m.kind == "meta" and m.candidates:
-            probs = ", ".join(f"{res.items[i].id}={p:.2f}" for i, p in zip(m.candidates, m.probs))
-            print(_c("2", f"meta-judge over the top {len(m.candidates)}: {probs}{'  -> changed #1' if m.changed else ''}"))
-        if m.kind == "pairwise-meta" and m.candidates:
+        kind = getattr(m, "kind", None)
+        cands = getattr(m, "candidates", None)
+        if kind == "meta" and isinstance(cands, list) and cands:
+            m_probs = getattr(m, "probs", None)
+            if isinstance(m_probs, list):
+                pairs_txt = []
+                for idx, pv in zip(cands, m_probs):
+                    if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < len(res.items):
+                        try:
+                            pairs_txt.append(f"{res.items[idx].id}={float(pv):.2f}")
+                        except (TypeError, ValueError):
+                            pass
+                if pairs_txt:
+                    probs = ", ".join(pairs_txt)
+                    print(_c("2", f"meta-judge over the top {len(pairs_txt)}: {probs}{'  -> changed #1' if getattr(m, 'changed', False) else ''}"))
+        if kind == "pairwise-meta" and isinstance(cands, list) and cands:
             print(
                 _c(
                     "2",
-                    f"close call: re-judged {len(m.candidates)} pair(s) head to head overall"
-                    f"{', which changed the order' if m.changed else ''}",
+                    f"close call: re-judged {len(cands)} pair(s) head to head overall"
+                    f"{', which changed the order' if getattr(m, 'changed', False) else ''}",
                 )
             )
     p = sorted(res.fused.posterior, reverse=True)

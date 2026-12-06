@@ -483,15 +483,19 @@ class SortResult:
         fused = self.fused
         cov = fused.cov
         stderr = fused.stderr
+        bt_fused: Coupled | None = None
         if cov is None and stderr is None:
             bt_fused = self._bt_fallback_fused()
             cov, stderr = bt_fused.cov, bt_fused.stderr
+
+        comp_ids = getattr(fused, "component_ids", None)
+        if comp_ids is None and bt_fused is not None:
+            comp_ids = getattr(bt_fused, "component_ids", None)
 
         rng = np.random.default_rng(seed)
         mu = np.asarray(fused.log_strength, dtype=float)
         if cov is not None and cov.shape == (K, K) and np.all(np.isfinite(cov)):
             cov_use = np.array(cov, dtype=float, copy=True)
-            comp_ids = getattr(fused, "component_ids", None)
             if comp_ids is not None and len(comp_ids) == K:
                 base_var = float(np.max(np.diag(cov_use))) if K else 1.0
                 lift_var = max(25.0, 10.0 * max(base_var, 1.0))
@@ -523,7 +527,6 @@ class SortResult:
         else:
             sd = np.where(np.isfinite(stderr), stderr, 5.0) if stderr is not None else np.full(K, 0.5)
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) * sd[None, :]
-            comp_ids = getattr(fused, "component_ids", None)
             if comp_ids is not None and len(comp_ids) == K:
                 uniq_c, inv_c = np.unique(comp_ids, return_inverse=True)
                 if len(uniq_c) > 1:
@@ -1459,12 +1462,18 @@ class SortResult:
             order = [int(i) for i in fused.order]
 
         meta_fields = {f.name for f in fields(B.MetaResult)}
-        metas = [
-            B.MetaResult(**{k: v for k, v in m.items() if k in meta_fields})
-            if isinstance(m, dict) and "kind" in m
-            else m
-            for m in raw_meta
-        ]
+        metas: list[Any] = []
+        for m in raw_meta:
+            if isinstance(m, dict) and isinstance(m.get("kind"), str):
+                kw_m = {k: v for k, v in m.items() if k in meta_fields}
+                for list_field in ("candidates", "probs", "raw"):
+                    if list_field in kw_m and not isinstance(kw_m[list_field], list):
+                        kw_m[list_field] = []
+                if "changed" in kw_m:
+                    kw_m["changed"] = bool(kw_m["changed"])
+                metas.append(B.MetaResult(**kw_m))
+            elif isinstance(m, B.MetaResult):
+                metas.append(m)
         return cls(
             items=items,
             dims=dims,

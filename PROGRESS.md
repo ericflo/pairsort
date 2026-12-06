@@ -496,6 +496,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/providers.py`, `backends/jev.py` & `tools.py`: blocked URL path-traversal, query/fragment, percent-encoding, whitespace, and control-char injection in `GeminiJudge.model`, `CloudflareClefJudge.model`/`account_id`, and untrusted agent/MCP tool `judge` specs (`..`, `?`, `#`, `\`, `%`, ASCII control chars).
   - `serve.py`: rejected malformed/empty explicit `"criteria"` on `score` questions in `handle_decisions()` with per-question errors instead of silently fabricating a `[0, 1]` rubric, and forwarded caller `compact` flag to HTTP 402 `BudgetExceededError` partial results.
   - `backends/providers.py` & `backends/openrouter.py`: stripped whitespace-only `base_url` / `surface` overrides before `or` env fallback in `AnthropicJudge` and `OpenRouterJevJudge`, and used `is not None` for `"confidence"`/`"probability"` fallback in `_parse_verbal_response()` (`566` tests passing).
+- **Cycle 121 — Verbal/Anthropic Zero-Prob & Partial-Percent Parsing Fixes, Resilient CLI `_summary()` & `from_dict()` Meta Validation**:
+  - `backends/providers.py`: added shared `_complete_partial_probs()` across `_parse_verbal_response()` and `AnthropicJudge._record_and_parse()`, fixing three verdict-distortion traps: zero-probability JSON (`{"A": 0.0}` → `0.0 / 1.0`, `{"A": 0, "B": 0}` → `0.5 / 0.5` instead of falling through to regex and flipping to `0.90`), present invalid keys (`{"A": -0.5, "B": 0.5}` no longer leaking complementary mass onto `"A"`), and partial integer percentages (`{"A": 75}` → `0.75 / 0.25`).
+  - `cli.py` & `result.py`: hardened `cli._summary()` against missing `usage`/`config` keys and out-of-bounds `meta.candidates`, validated `MetaResult` list fields in `SortResult.from_dict()`, and propagated `bt_fused.component_ids` in `SortResult.rank_intervals()` (`569` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -503,4 +506,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 120).
+Last commit: see `git log -1` (Audit cycle 121).
