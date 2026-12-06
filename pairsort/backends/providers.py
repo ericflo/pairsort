@@ -595,19 +595,24 @@ class OpenAICompatJudge(_HTTPJudgeBase):
             details.get("cached_tokens") if details.get("cached_tokens") is not None else u.get("prompt_cache_hit_tokens")
         )
         raw_cost = u.get("cost")
+        if raw_cost is None:
+            raw_cost = u.get("cost_usd") if u.get("cost_usd") is not None else u.get("total_cost")
+        cost: float | None = None
         if raw_cost is not None and not isinstance(raw_cost, bool):
             try:
                 fc = float(raw_cost)
-                cost = fc if (math.isfinite(fc) and fc >= 0.0) else 0.0
+                if math.isfinite(fc) and fc >= 0.0:
+                    cost = fc
             except (TypeError, ValueError):
+                pass
+        if cost is None:
+            if self.pricing is not None:
+                cost = estimate_token_cost(
+                    in_tok, out_tok, input_usd_per_1m=self.pricing[0], output_usd_per_1m=self.pricing[1],
+                    cached_input_tokens=cached_tok,
+                )
+            else:
                 cost = 0.0
-        elif self.pricing is not None:
-            cost = estimate_token_cost(
-                in_tok, out_tok, input_usd_per_1m=self.pricing[0], output_usd_per_1m=self.pricing[1],
-                cached_input_tokens=cached_tok,
-            )
-        else:
-            cost = 0.0
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
     def _handle_response(self, r: httpx.Response, body: dict, attempt: int) -> tuple[dict | None, str | None, float | None]:
@@ -860,7 +865,7 @@ def make_preset_judge(
 ) -> OpenAICompatJudge:
     """Build an :class:`OpenAICompatJudge` from :data:`PROVIDER_PRESETS`."""
     preset = PROVIDER_PRESETS[preset_key]
-    url = base_url
+    url = (base_url or "").strip().rstrip("/") or None
     if url is None:
         if preset_key == "ollama" and (os.environ.get("OLLAMA_HOST") or "").strip():
             url = _normalize_ollama_host(os.environ["OLLAMA_HOST"])
@@ -873,10 +878,10 @@ def make_preset_judge(
             url = raw_host if raw_host.endswith(("/v1", "/chat/completions")) else f"{raw_host}/v1"
         else:
             url = preset.base_url
-    key = api_key or (os.environ.get(preset.env_key) if preset.env_key else None)
+    key = (api_key or "").strip() or ((os.environ.get(preset.env_key) or "").strip() if preset.env_key else "") or None
     mode = kw.pop("mode", "auto" if preset.supports_logprobs else "verbal")
     return OpenAICompatJudge(
-        model=model or preset.default_model,
+        model=(model or "").strip() or preset.default_model,
         base_url=url,
         api_key=key,
         provider_name=preset.key,
@@ -1203,7 +1208,7 @@ class GeminiJudge(_HTTPJudgeBase):
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
-        raw_model = (model or os.environ.get("GEMINI_MODEL") or self.DEFAULT_MODEL).strip()
+        raw_model = (model or "").strip() or (os.environ.get("GEMINI_MODEL") or "").strip() or self.DEFAULT_MODEL
         if raw_model.startswith("models/"):
             raw_model = raw_model[len("models/") :]
         self.model = raw_model or self.DEFAULT_MODEL

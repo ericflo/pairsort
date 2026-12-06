@@ -71,6 +71,8 @@ class SyntheticJudge(JudgeBackend):
             raise ValueError(f"opinion_noise must be >= 0, got {opinion_noise!r}")
         if float(call_noise) < 0.0:
             raise ValueError(f"call_noise must be >= 0, got {call_noise!r}")
+        if isinstance(seed, (bool, float)) or int(seed) < 0:
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
         self.latent = latent
         self.questions = questions or {}
         self.beta = float(beta)
@@ -78,9 +80,9 @@ class SyntheticJudge(JudgeBackend):
         self.position_bias = float(position_bias)
         self.opinion_noise = float(opinion_noise)
         self.call_noise = float(call_noise)
-        self.seed = seed
+        self.seed = int(seed)
         self.overall = overall
-        self._rng = np.random.default_rng(seed)
+        self._rng = np.random.default_rng(self.seed)
         self._rng_lock = threading.Lock()
 
     @property
@@ -121,11 +123,22 @@ class SyntheticJudge(JudgeBackend):
         taus = [h.get("kendall_tau_vs_previous") for h in (state.get("stability") or [])]
         taus = [t for t in taus if t is not None]
         stable = len(taus) >= 2 and min(taus[-2:]) >= 0.97
-        infos = {}
+        infos: dict[str, float] = {}
+        bridge_keys: list[str] = []
         for k, v in q.options.items():
-            m = re.search(r"info=([0-9.eE+-]+)", str(v))
+            sv = str(v)
+            if "info=high" in sv:
+                bridge_keys.append(k)
+                continue
+            m = re.search(r"info=([0-9.eE+-]+)", sv)
             if m:
-                infos[k] = float(m.group(1))
+                val = float(m.group(1))
+                if math.isfinite(val) and val >= 0.0:
+                    infos[k] = val
+        if bridge_keys:
+            high_w = max((max(infos.values()) * 10.0) if infos else 0.0, 100.0)
+            for bk in bridge_keys:
+                infos[bk] = high_w
         p_stop = 0.9 if stable else 0.05
         others = [k for k in q.options if k != "STOP"]
         tot = sum(infos.get(k, 0.0) for k in others)

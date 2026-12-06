@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 478 passing (`pytest`, offline, ~12.0 s).
+- **Tests**: 481 passing (`pytest`, offline, ~10.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -417,6 +417,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 94 — Rank-1 Shifted Cholesky `rank_intervals()` (143× Faster Factor), `serve.py`/`mcp.py` Hardening & Protocol Verification**:
   - `result.py`: upgraded `SortResult.rank_intervals()` covariance factorization to ranking-invariant rank-1 shifted Cholesky `cholesky(cov + (λ/K) 11^T)` (exact to `2.78e-17` on every pairwise difference, **143× faster factor at `K=200`**: `94.1ms → 0.66ms`, ~5× faster end-to-end) with seamless `eigh` fallback on rank-deficient covariances; validated `seed` (non-bool, non-float, `>= 0`).
   - `serve.py`, `mcp.py` & `docs/judges.md`: rejected non-boolean `both_orders` in `handle_estimate()` and boolean `mean_label_mass` in `handle_systemone()`/`handle_decisions()`; enforced strict ASCII decimal digits for `Content-Length` in `mcp._read_message()`; verified live vLLM `/v1/systemone` & `/v1/decisions` + Jev Decision Index specs and clarified `--logprobs-mode raw_logprobs | processed_logprobs` in `docs/judges.md` (`478` tests passing).
+- **Cycle 95 — Balanced `pair_scores_labels()`, Bridge-Aware `SyntheticJudge` Referee & OpenAI Cost/Preset Hygiene**:
+  - `metrics.py`: fixed `pair_scores_labels()` to alternate orientation on kept-pair count (`len(s) % 2`) instead of raw index `n % 2`, eliminating single-class collapse / `NaN` ROC-AUC across strided ties or NaNs; rejected float `k` in `top_k_recall()`/`ndcg()` and non-boolean `exponential` in `ndcg()`.
+  - `backends/mock.py` & `backends/providers.py`: updated `SyntheticJudge._referee()` to prioritize `info=high (unobserved/bridge)` bridge pairs instead of assigning zero weight and validated `seed`; recognized `usage.cost_usd`/`total_cost` and fell back to caller-supplied `pricing=` on malformed `cost` in `OpenAICompatJudge._record_usage()`; stripped whitespace-only args in `make_preset_judge()` and `GeminiJudge.__init__()` (`481` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -424,4 +427,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 94).
+Last commit: see `git log -1` (Audit cycle 95).

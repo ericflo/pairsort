@@ -177,12 +177,12 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
         raise ValueError(f"shape mismatch: P {P.shape} does not match truth length {n_items}")
     it = pairs if pairs is not None else itertools.combinations(range(n_items), 2)
     s, y = [], []
-    for n, (i, j) in enumerate(it):
+    for i, j in it:
         if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j]:
             continue
         p_ij = P[i, j]
         p_ji = P[j, i]
-        if n % 2:  # alternate orientation so both classes are populated
+        if len(s) % 2:  # alternate on kept pairs so both classes stay balanced across ties/NaNs
             if np.isfinite(p_ji):
                 score = float(p_ji)
             elif np.isfinite(p_ij):
@@ -234,7 +234,7 @@ def _expected_capped_hypergeom(pop: int, successes: int, draws: int, cap: int) -
 
 def top_k_recall(pred_scores, truth, k: int) -> float:
     """Expected top-``k`` recall (tie-aware across both ``truth`` and ``pred_scores``)."""
-    if isinstance(k, bool):
+    if isinstance(k, (bool, float)):
         raise ValueError(f"k must be an integer, got {k!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
     truth = np.asarray(truth, dtype=float).ravel()
@@ -281,8 +281,10 @@ def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) ->
     group (McSherry & Najork 2008), so constant or tied predictions are invariant
     to input order.
     """
-    if isinstance(k, bool):
+    if isinstance(k, (bool, float)):
         raise ValueError(f"k must be an integer or None, got {k!r}")
+    if not isinstance(exponential, bool):
+        raise ValueError(f"exponential must be a bool, got {exponential!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
     truth = np.asarray(truth, dtype=float).ravel()
     if len(pred_scores) != len(truth):
