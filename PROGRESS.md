@@ -347,6 +347,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `couple.py`: switched `Coupled.order` (and thus `Coupled.ranks` / per-dimension ranks) to sort in `log_strength` space rather than `posterior` (eliminating softmax-underflow false ties on wide spreads), and rejected booleans in `Coupled.ci()`.
   - `api.py`: supported tuple `text_col=("title", "body")`, rejected empty/invalid `text_col`, handled blank `id_col` cells and zero-dep Pandas `NAType`/`NaTType` sentinels in `sort_dataframe()`; added fail-fast validation across `Sorter` builder methods (`.ask`, `.budget`, `.max_cost`, `.max_requests`, `.focus_top_k`, `.stop_confidence`).
   - `pairwise.py`: rejected boolean indices/probabilities/weights across `clip()` and `PairwiseMatrix` (`389` tests passing).
+- **Cycle 69 — Underflow-Safe Per-Dimension Ranks in `SortResult` & `result`/`blend` Validation**:
+  - `result.py`: switched `rows()`, `explain()`, and `to_records()` to derive per-dimension ranks from `per_dim[d].order` / `per_dim[d].ranks` (matching `Coupled.order` under softmax underflow and speeding up `explain()`); hardened `Dimension.__post_init__`, `SortResult.from_dict()` (rejecting boolean `fused_log_strength` and wrapping non-numeric matrix cells in `ValueError`), and boolean checks in `top()`, `win_prob()`, `rank_intervals()`, `tiers()`, `compare_with()`, and `merge()`.
+  - `blend.py`: validated finite `l2 >= 0` and `iters >= 1` in `_logreg()`, and rejected booleans in `_validate_meta_params()` and `close_pairs()` (`392` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -354,4 +357,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 68).
+Last commit: see `git log -1` (Audit cycle 69).

@@ -80,6 +80,8 @@ class Dimension:
     weight: float = 1.0
 
     def __post_init__(self) -> None:
+        if isinstance(self.weight, bool):
+            raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}")
         w = float(self.weight)
         if not math.isfinite(w):
             raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}")
@@ -173,6 +175,8 @@ class SortResult:
 
     def top(self, k: int = 1) -> list:
         """The k best, as the caller's original objects."""
+        if isinstance(k, bool):
+            raise ValueError(f"k must be >= 0, got {k!r}")
         ki = int(k)
         if ki < 0:
             raise ValueError(f"k must be >= 0, got {k!r}")
@@ -200,7 +204,7 @@ class SortResult:
     _RESERVED_ROW_KEYS = frozenset({"rank", "id", "fused", "ranks"})
 
     def rows(self) -> list[dict]:
-        ranks = {d: {int(i): r for r, i in enumerate(np.argsort(-self.per_dim[d].posterior, kind="stable"), 1)} for d in self.dims}
+        ranks = {d: {int(i): r for r, i in enumerate(self.per_dim[d].order, 1)} for d in self.dims}
         dim_keys: list[tuple[str, str]] = []
         used: set[str] = set(self._RESERVED_ROW_KEYS)
         for d in self.dims:
@@ -408,7 +412,7 @@ class SortResult:
         p = float(sigmoid(diff))
         if not ci:
             return p
-        if not (0.0 < level < 1.0):
+        if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         se = self.fused.pair_stderr(ia, ib)
         if not math.isfinite(se):
@@ -423,7 +427,7 @@ class SortResult:
         and returns ``{item_id: {"rank": int, "lo": int, "hi": int, "p_best": float}}``
         ordered best-first (ranks are 1-based).
         """
-        if not (0.0 < level < 1.0):
+        if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         if isinstance(n_samples, bool) or int(n_samples) < 1:
             raise ValueError(f"n_samples must be >= 1, got {n_samples!r}")
@@ -492,7 +496,7 @@ class SortResult:
         0.5 (``lo <= 0.5``). Once ``lo > 0.5`` (statistically significant separation), a
         new tier begins.
         """
-        if not (0.0 < level < 1.0):
+        if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         if not self.order:
             return []
@@ -598,7 +602,7 @@ class SortResult:
         it = self.items[idx]
         pos = self.order.index(idx)
         dim_ranks = {
-            d: int(np.argsort(-self.per_dim[d].posterior, kind="stable").tolist().index(idx) + 1)
+            d: int(self.per_dim[d].ranks[idx]) + 1
             for d in self.dims
         }
         dim_post = {d: round(float(self.per_dim[d].posterior[idx]), 5) for d in self.dims}
@@ -772,6 +776,8 @@ class SortResult:
 
         Useful for evaluating two judges (e.g. Jev vs Claude), two prompts, or active vs round-robin.
         """
+        if isinstance(top_k, bool):
+            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
         tk = int(top_k)
         if tk < 1:
             raise ValueError(f"top_k must be >= 1, got {top_k!r}")
@@ -885,6 +891,8 @@ class SortResult:
         """
         if not isinstance(other, SortResult):
             raise TypeError(f"expected SortResult, got {type(other).__name__}")
+        if isinstance(weight, bool):
+            raise ValueError(f"weight must be positive and finite, got {weight!r}")
         w = float(weight)
         if not math.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be positive and finite, got {weight!r}")
@@ -990,7 +998,7 @@ class SortResult:
     def to_records(self, *, include_ci: bool = False, level: float = 0.95) -> list[dict[str, Any]]:
         """Tidy list-of-dicts table ordered best-first (ideal for Pandas, Polars, DuckDB, or CSV export)."""
         dim_ranks = {
-            d: {int(i): r for r, i in enumerate(np.argsort(-self.per_dim[d].posterior, kind="stable"), 1)}
+            d: {int(i): r for r, i in enumerate(self.per_dim[d].order, 1)}
             for d in self.dims
         }
         intervals = self.rank_intervals(level=level) if include_ci else None
@@ -1142,11 +1150,17 @@ class SortResult:
             P_raw = pw_map.get(d)
             N_raw = cnt_map.get(d)
             if P_raw is not None:
-                P_arr = np.array(P_raw, dtype=float)
+                try:
+                    P_arr = np.array(P_raw, dtype=float)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"pairwise matrix for {d!r} must be a {K}x{K} numeric array") from exc
                 if P_arr.shape != (K, K):
                     raise ValueError(f"pairwise matrix for {d!r} has shape {P_arr.shape}, expected ({K}, {K})")
                 if N_raw is not None:
-                    N_arr = np.array(N_raw, dtype=float)
+                    try:
+                        N_arr = np.array(N_raw, dtype=float)
+                    except (TypeError, ValueError) as exc:
+                        raise ValueError(f"pairwise_counts for {d!r} must be a {K}x{K} numeric array") from exc
                     if N_arr.shape != (K, K):
                         raise ValueError(f"pairwise_counts for {d!r} has shape {N_arr.shape}, expected ({K}, {K})")
                     N_arr = np.where(np.isfinite(N_arr) & (N_arr > 0.0), N_arr, 0.0)
@@ -1195,6 +1209,8 @@ class SortResult:
         if saved_ls is not None:
             if not isinstance(saved_ls, list) or len(saved_ls) != K:
                 raise ValueError(f"fused_log_strength must be a list of length {K}")
+            if any(isinstance(x, bool) for x in saved_ls):
+                raise ValueError("fused_log_strength entries must be finite numbers, not booleans")
             try:
                 ls = np.asarray(saved_ls, dtype=float)
             except (TypeError, ValueError) as exc:

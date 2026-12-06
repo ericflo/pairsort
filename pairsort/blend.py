@@ -82,6 +82,10 @@ def dimension_features(coupled: dict[str, Coupled], dims: list[str], norm: str =
 
 def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 100):
     """L2-regularized logistic regression by Armijo-damped Newton / IRLS."""
+    if isinstance(l2, bool) or not math.isfinite(float(l2)) or float(l2) < 0.0:
+        raise ValueError(f"l2 must be finite and non-negative, got {l2!r}")
+    if isinstance(iters, bool) or int(iters) < 1:
+        raise ValueError(f"iters must be >= 1, got {iters!r}")
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
     if X.ndim != 2:
@@ -322,6 +326,8 @@ def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta
 
 
 def _validate_meta_params(alpha: float, meta_temperature: float) -> tuple[float, float]:
+    if isinstance(alpha, bool) or isinstance(meta_temperature, bool):
+        raise ValueError(f"meta parameters must be numeric, not booleans: alpha={alpha!r}, meta_temperature={meta_temperature!r}")
     a = float(alpha)
     t = float(meta_temperature)
     if not math.isfinite(a) or not (0.0 <= a <= 1.0):
@@ -374,6 +380,8 @@ async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, 
 def close_pairs(fused: Coupled, top_n: int, margin: float) -> list[tuple[int, int]]:
     """Adjacent pairs in the fused ranking (within the top-n) whose implied
     probability is within ``margin`` of a coin flip."""
+    if isinstance(top_n, bool) or isinstance(margin, bool):
+        raise ValueError(f"close_pairs arguments must be numeric, not booleans: top_n={top_n!r}, margin={margin!r}")
     n_top = max(0, int(top_n))
     mf = float(margin)
     if not math.isfinite(mf) or mf < 0.0:
