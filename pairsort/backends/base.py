@@ -554,6 +554,10 @@ class BudgetedJudge(JudgeBackend):
     def cache_id(self) -> str:
         return self._inner.cache_id
 
+    @property
+    def mean_label_mass(self) -> float | None:
+        return getattr(self._inner, "mean_label_mass", None)
+
     def describe(self) -> str:
         return self._inner.describe()
 

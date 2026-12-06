@@ -524,10 +524,14 @@ class PairSorter:
             cfg["profile_blend_weights"] = {d: float(self.profile.blend_weights[d]) for d in self.dims if d in self.profile.blend_weights}
             if self.profile.blend_bias:
                 cfg["profile_blend_bias"] = float(self.profile.blend_bias)
-        root_backend = getattr(self.backend, "_inner", self.backend)
+        root_backend = self.backend
+        while hasattr(root_backend, "_inner"):
+            root_backend = root_backend._inner
         if hasattr(root_backend, "disagreement_summary"):
             cfg["jury_disagreement"] = root_backend.disagreement_summary()
-        lm = getattr(root_backend, "mean_label_mass", None)
+        lm = getattr(self.backend, "mean_label_mass", None)
+        if lm is None:
+            lm = getattr(root_backend, "mean_label_mass", None)
         if lm is not None and math.isfinite(float(lm)):
             cfg["mean_label_mass"] = round(float(lm), 5)
 

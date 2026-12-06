@@ -149,11 +149,11 @@ pairsort audit --judge ollama:qwen3                             # pre-flight jud
 pairsort estimate 50 --dims 3                                   # pre-flight pairs & token estimate
 pairsort backends --leaderboard                                 # live Jev Decision Index rankings
 pairsort mcp                                                    # stdio MCP server for coding & research agents
-pairsort serve --judge openrouter --cors                        # HTTP API (/v1/sort, /v1/insert, /v1/compare, /v1/systemone)
+pairsort serve --judge openrouter --cors                        # HTTP API (/v1/sort, /v1/insert, /v1/compare, /v1/decisions, /v1/systemone)
 ```
 
 Budgets, active D-optimal and referee schedules, Bayesian `stop_confidence` & `focus_top_k`, meta-judges, cross-validated
-calibration profiles, and every backend (Jev via OpenRouter, Fastino GLiDE, vLLM & OpenAI Structured Decisions `/v1/decisions`,
+calibration profiles, and every backend (Jev via OpenRouter, Fastino GLiDE, Cloudflare Clef, vLLM & OpenAI Structured Decisions `/v1/decisions`,
 direct OpenAI/Anthropic/Gemini/Groq/DeepSeek/Ollama/SGLang, multi-judge juries, open Jev models, or your own function)
 are keywords on `pairsort.sort` or immutable steps on `pairsort.sorter()`.
 [Quickstart](https://ericflo.github.io/pairsort/quickstart.html) · [Usage & CLI](https://ericflo.github.io/pairsort/usage.html) ·

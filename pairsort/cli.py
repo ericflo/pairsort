@@ -469,6 +469,7 @@ def cmd_compare(args) -> int:
 def cmd_judge(args) -> int:
     from .pairwise import position_bias, symmetrize
 
+    _validate_run_args(args)
     backend = _backend(args)
     try:
         q = args.question
@@ -684,6 +685,7 @@ def cmd_estimate(args) -> int:
 def cmd_mcp(args) -> int:
     from .mcp import serve_stdio
 
+    _validate_run_args(args)
     return serve_stdio(default_judge=args.judge, default_max_cost_usd=args.max_cost)
 
 
@@ -823,12 +825,14 @@ def cmd_audit(args) -> int:
     objective = args.objective or ""
     if args.items:
         loaded, extra = load_items(args.items)
+        if not loaded:
+            raise SystemExit(f"error: no items found in {args.items}")
         items = loaded
         if not objective and extra.get("objective"):
             objective = str(extra["objective"])
         ov = labels_of(loaded, "overall")
-        if len(ov) == len(loaded) and len(ov) >= 2 and bool(np.all(np.isfinite(ov))):
-            truth = {it.id: float(val) for it, val in zip(loaded, ov.tolist())}
+        if len(ov) == len(loaded) and int(np.isfinite(ov).sum()) >= 2:
+            truth = {it.id: float(val) for it, val in zip(loaded, ov.tolist()) if np.isfinite(val)}
     backend = _backend(args)
     try:
         report = audit_judge(
@@ -853,7 +857,12 @@ def cmd_audit(args) -> int:
 def cmd_serve(args) -> int:
     from .serve import serve
 
-    serve(_backend(args), host=args.host, port=args.port, cors=bool(args.cors))
+    _validate_run_args(args)
+    backend = _backend(args)
+    try:
+        serve(backend, host=args.host, port=args.port, cors=bool(args.cors))
+    finally:
+        backend.close()
     return 0
 
 
@@ -862,6 +871,8 @@ def cmd_demo(args) -> int:
     from .eval import synthetic_judge
     from .io import labels_of, load_items
     from .metrics import kendall_tau
+
+    _validate_run_args(args)
 
     data = Path(__file__).resolve().parent / "data" / "papers.json"  # installed wheel
     if not data.exists():

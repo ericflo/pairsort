@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 295 passing (`pytest`, offline, ~6.6 s).
+- **Tests**: 299 passing (`pytest`, offline, ~6.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -251,6 +251,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/providers.py`: filtered Gemini `"thought": true` parts out of `GeminiJudge._extract_text()` so internal reasoning traces never contaminate verbal/JSON parsing; included `usageMetadata.thoughtsTokenCount` in `output_tokens` and caller-priced `cost_usd`; skipped the doomed 1-token `responseLogprobs` probe on `gemini-3*` and `*-thinking*` models in `mode="auto"`; aligned HTTP `402` to raise `BackendUnavailable` in `AnthropicJudge` and `GeminiJudge`.
   - `pairwise.py`: validated all indices upfront in `PairwiseMatrix.add_ranking()` for strong exception safety (no partial mutation on out-of-range index).
   - `eval.py`: supported partial / `None` truth dicts in `audit_judge()`, masked missing ground-truth labels cleanly via `_masked_corr()` in `audit_judge()` and `real_suite()` so one unlabeled item never collapses `kendall_tau`/`spearman` to `NaN`, and made `summarize()` `None`/`NaN`-safe (`295` tests passing).
+- **Cycle 42 — HTTP Param Validation, Nested `BudgetedJudge` Diagnostics, Partial-Label CLI Audit & `serve` Cleanup**:
+  - `backends/_http.py`: fail-fast validated `max_concurrency >= 1`, `max_retries >= 1`, and finite `timeout > 0` across all REST judge backends.
+  - `backends/base.py` & `sorter.py`: forwarded `mean_label_mass` through `BudgetedJudge` and unwrapped nested `_inner` proxies iteratively in `PairSorter._build_result()` so `label_mass` and `jury_disagreement` never vanish behind budget caps.
+  - `cli.py` & `README.md`: enabled partial-label ground-truth extraction and empty-file fail-fast in `pairsort audit --items`; closed `backend` cleanly in `cmd_serve()`; added `_validate_run_args()` to `cmd_serve`, `cmd_judge`, `cmd_mcp`, and `cmd_demo`; updated `README.md` to include Cloudflare Clef and `/v1/decisions` (`299` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -259,4 +263,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 41).
+Last commit: see `git log -1` (Audit cycle 42).

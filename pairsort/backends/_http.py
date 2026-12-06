@@ -28,9 +28,16 @@ class _HTTPJudgeBase(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        self.max_concurrency = max_concurrency
-        self.timeout = timeout
-        self.max_retries = max_retries
+        if int(max_concurrency) < 1:
+            raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency!r}")
+        if int(max_retries) < 1:
+            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        tf = float(timeout)
+        if not math.isfinite(tf) or tf <= 0.0:
+            raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
+        self.max_concurrency = int(max_concurrency)
+        self.timeout = tf
+        self.max_retries = int(max_retries)
         self.pricing = pricing
         self._client: httpx.Client | None = None
         self._aclient: httpx.AsyncClient | None = None
