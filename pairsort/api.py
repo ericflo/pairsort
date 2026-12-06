@@ -94,7 +94,10 @@ def as_dimensions(by) -> list[Dimension]:
         elif isinstance(d, dict):
             out.append(_dim_from_dict(d))
         elif isinstance(d, (tuple, list)) and len(d) in (2, 3):
-            out.append(Dimension(*d))
+            dim = Dimension(*d)
+            if not isinstance(dim.question, str) or not dim.question.strip():
+                raise ValueError(f"dimension {dim.name!r} question must be a non-empty string")
+            out.append(dim)
         else:
             raise TypeError(f"can't turn {d!r} into a question")
     seen: dict[str, int] = {}
@@ -186,7 +189,7 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
         raw_ids = []
         for it in originals:
             rid = it.get("id") if isinstance(it, dict) else getattr(it, "id", None)
-            raw_ids.append(str(rid) if (rid is not None and rid != "") else None)
+            raw_ids.append(str(rid) if (rid is not None and not callable(rid) and rid != "") else None)
         use_raw = all(r is not None for r in raw_ids) and len(set(raw_ids)) == len(raw_ids)
         for n, it in enumerate(originals):
             iid = raw_ids[n] if use_raw else f"item{n + 1}"
@@ -338,6 +341,10 @@ _AUTO_JUDGE_ENV: tuple[tuple[str, str], ...] = (
 )
 
 
+def _env_present(name: str) -> bool:
+    return bool((os.environ.get(name) or "").strip())
+
+
 def resolve_default_judge() -> tuple[str | None, str | None]:
     """Return ``(judge_spec, env_var)`` for zero-config auto-selection.
 
@@ -349,23 +356,23 @@ def resolve_default_judge() -> tuple[str | None, str | None]:
         if val:
             return val, env_name
     for env_name, spec in _AUTO_JUDGE_ENV[:3]:
-        if os.environ.get(env_name):
+        if _env_present(env_name):
             return spec, env_name
-    cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
-    cf_tok_env = "CLOUDFLARE_API_TOKEN" if os.environ.get("CLOUDFLARE_API_TOKEN") else (
-        "CLOUDFLARE_AUTH_TOKEN" if os.environ.get("CLOUDFLARE_AUTH_TOKEN") else None
+    cf_acct = _env_present("CLOUDFLARE_ACCOUNT_ID")
+    cf_tok_env = "CLOUDFLARE_API_TOKEN" if _env_present("CLOUDFLARE_API_TOKEN") else (
+        "CLOUDFLARE_AUTH_TOKEN" if _env_present("CLOUDFLARE_AUTH_TOKEN") else None
     )
     if cf_acct and cf_tok_env:
         return "cloudflare", f"CLOUDFLARE_ACCOUNT_ID+{cf_tok_env}"
     for env_name, spec in _AUTO_JUDGE_ENV[3:]:
-        if os.environ.get(env_name):
+        if _env_present(env_name):
             return spec, env_name
     return None, None
 
 
 def _missing_openrouter_hint() -> str:
-    found = [f"judge={spec!r} ({env})" for env, spec in _AUTO_JUDGE_ENV if env != "OPENROUTER_API_KEY" and os.environ.get(env)]
-    if os.environ.get("CLOUDFLARE_ACCOUNT_ID") and (os.environ.get("CLOUDFLARE_API_TOKEN") or os.environ.get("CLOUDFLARE_AUTH_TOKEN")):
+    found = [f"judge={spec!r} ({env})" for env, spec in _AUTO_JUDGE_ENV if env != "OPENROUTER_API_KEY" and _env_present(env)]
+    if _env_present("CLOUDFLARE_ACCOUNT_ID") and (_env_present("CLOUDFLARE_API_TOKEN") or _env_present("CLOUDFLARE_AUTH_TOKEN")):
         found.insert(0, "judge='cloudflare' (CLOUDFLARE_ACCOUNT_ID+CLOUDFLARE_API_TOKEN)")
     if found:
         return (
@@ -412,7 +419,7 @@ def as_judge(
         judge = spec
     if isinstance(judge, str):
         kind = judge.partition(":")[0].strip().lower()
-        if not os.environ.get("OPENROUTER_API_KEY") and kind in _OPENROUTER_KINDS:
+        if not _env_present("OPENROUTER_API_KEY") and kind in _OPENROUTER_KINDS:
             raise RuntimeError(_missing_openrouter_hint())
         return make_backend(
             judge,
@@ -423,7 +430,8 @@ def as_judge(
             max_requests=max_requests,
         )
     if callable(judge):
-        return FunctionJudge(judge, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        fn_cache = cache if isinstance(cache, (str, os.PathLike)) else None
+        return FunctionJudge(judge, cache_dir=fn_cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     raise TypeError(f"can't use {judge!r} as a judge")
 
 
@@ -467,6 +475,15 @@ def _split_kwargs(kwargs: dict) -> tuple[dict, dict]:
             hint = f" Did you mean {close[0]!r}?" if close else ""
             raise TypeError(f"unknown option {k}={v!r}.{hint} Questions are passed as name=\"Which ...?\" strings.")
     return questions, options
+
+
+def _resolve_budget_option(budget: int | None, options: dict) -> int | None:
+    """Resolve ``budget`` and ``max_pairs`` without letting ``max_pairs=None`` erase ``budget``."""
+    mp = options.pop("max_pairs", None)
+    if budget is not None and mp is not None:
+        if isinstance(budget, (bool, float)) or isinstance(mp, (bool, float)) or int(budget) != int(mp):
+            raise ValueError(f"conflicting budget={budget!r} and max_pairs={mp!r}; pass only one")
+    return budget if mp is None else mp
 
 
 def sort(
@@ -517,7 +534,7 @@ def sort(
             backend,
             dims,
             objective if objective is not None else extra.get("objective", ""),
-            max_pairs=options.pop("max_pairs", budget),
+            max_pairs=_resolve_budget_option(budget, options),
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
@@ -563,7 +580,7 @@ async def asort(
             backend,
             dims,
             objective if objective is not None else extra.get("objective", ""),
-            max_pairs=options.pop("max_pairs", budget),
+            max_pairs=_resolve_budget_option(budget, options),
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
@@ -678,6 +695,12 @@ def estimate(
         ("max_pairs", max_pairs),
         ("avg_item_chars", avg_item_chars),
         ("context_chars", context_chars),
+        ("max_round_robin", max_round_robin),
+        ("max_shared_chars", max_shared_chars),
+    ):
+        if pval is not None and isinstance(pval, (bool, float)):
+            raise ValueError(f"{pname} must be an integer, got {pval!r}")
+    for pname, pval in (
         ("input_usd_per_1m", input_usd_per_1m),
         ("output_usd_per_1m", output_usd_per_1m),
     ):
@@ -695,6 +718,14 @@ def estimate(
         raise ValueError(f"avg_item_chars must be >= 0, got {avg_item_chars!r}")
     if int(context_chars) < 0:
         raise ValueError(f"context_chars must be >= 0, got {context_chars!r}")
+    if int(max_round_robin) < 0:
+        raise ValueError(f"max_round_robin must be >= 0, got {max_round_robin!r}")
+    if int(max_shared_chars) < 1:
+        raise ValueError(f"max_shared_chars must be >= 1, got {max_shared_chars!r}")
+    avg_item_chars = int(avg_item_chars)
+    context_chars = int(context_chars)
+    max_round_robin = int(max_round_robin)
+    max_shared_chars = int(max_shared_chars)
     total = k * (k - 1) // 2
     strat = pair_strategy.replace("-", "_")
     valid_strats = {"auto", "round_robin", "random", "swiss", "active", "referee"}
@@ -792,6 +823,8 @@ def _reconstruct_profile_for_insert(result: SortResult, explicit_profile):
     if isinstance(raw_bw, dict):
         for k, v in raw_bw.items():
             if v is not None:
+                if isinstance(v, bool):
+                    raise ValueError(f"saved profile_blend_weights[{k!r}] must be finite, got {v!r}")
                 w = float(v)
                 if not math.isfinite(w):
                     raise ValueError(f"saved profile_blend_weights[{k!r}] must be finite, got {v!r}")
@@ -799,6 +832,8 @@ def _reconstruct_profile_for_insert(result: SortResult, explicit_profile):
     has_bw = bool(clean_bw)
 
     raw_bias = result.config.get("profile_blend_bias", 0.0)
+    if isinstance(raw_bias, bool):
+        raise ValueError(f"saved profile_blend_bias must be finite, got {raw_bias!r}")
     bias = float(raw_bias) if raw_bias is not None else 0.0
     if not math.isfinite(bias):
         raise ValueError(f"saved profile_blend_bias must be finite, got {raw_bias!r}")
@@ -995,7 +1030,12 @@ def sort_dataframe(
             text = it.text
         items.append(Item(iid, text))
 
-    res = sort(items, by, **sort_kwargs)
+    try:
+        res = sort(items, by, **sort_kwargs)
+    except BudgetExceededError as exc:
+        if exc.partial_result is not None:
+            exc.partial_result.originals = records
+        raise
     res.originals = records
     order = res.order
     scores_ordered = [float(res.fused.posterior[i]) for i in order]
@@ -1095,6 +1135,10 @@ class Sorter:
 
     def coupling(self, name: str) -> "Sorter":
         """Pairwise coupling method: 'auto', 'pkpd', 'bt', 'wlw', or 'winrate'."""
+        from .result import VALID_COUPLINGS
+
+        if name not in VALID_COUPLINGS:
+            raise ValueError(f"unknown coupling method {name!r}; valid: {sorted(VALID_COUPLINGS)}")
         return self.option(coupling=name)
 
     def focus_top_k(self, k: int) -> "Sorter":
@@ -1111,17 +1155,29 @@ class Sorter:
 
     def norm(self, name: str) -> "Sorter":
         """Per-dimension normalization before blending: 'z', 'rankgauss', or 'none'."""
+        from .blend import NORMALIZERS
+
+        if name not in NORMALIZERS:
+            raise ValueError(f"unknown norm {name!r}; valid: {sorted(NORMALIZERS)}")
         return self.option(norm=name)
 
     def strategy(self, name: str) -> "Sorter":
-        return self.option(pair_strategy=name)
+        from .schedule import STRATEGIES
+
+        if not isinstance(name, str) or name.replace("-", "_") not in ("auto",) + STRATEGIES:
+            raise ValueError(f"unknown pair strategy {name!r}")
+        return self.option(pair_strategy=name.replace("-", "_"))
 
     def adaptive(self, on: bool = True, tau_threshold: float | None = None, patience: int | None = None) -> "Sorter":
-        kw: dict[str, Any] = {"adaptive": on}
+        kw: dict[str, Any] = {"adaptive": bool(on)}
         if tau_threshold is not None:
-            kw["tau_threshold"] = tau_threshold
+            if isinstance(tau_threshold, bool) or not math.isfinite(float(tau_threshold)) or not (-1.0 <= float(tau_threshold) <= 1.0):
+                raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
+            kw["tau_threshold"] = float(tau_threshold)
         if patience is not None:
-            kw["patience"] = patience
+            if isinstance(patience, (bool, float)) or int(patience) < 1:
+                raise ValueError(f"patience must be an integer >= 1, got {patience!r}")
+            kw["patience"] = int(patience)
         return self.option(**kw)
 
     def meta(self, pairwise: bool = False) -> "Sorter":

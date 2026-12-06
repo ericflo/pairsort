@@ -688,18 +688,21 @@ def cmd_estimate(args) -> int:
             avg_chars = int(sum(len(it.text) for it in its) / len(its))
     if n_items is None:
         raise SystemExit("error: pass N_ITEMS or --items FILE")
-    info = estimate(
-        n_items,
-        args.dims,
-        pair_strategy=args.pair_strategy,
-        max_pairs=args.max_pairs,
-        both_orders=not args.one_order,
-        model=args.model,
-        avg_item_chars=avg_chars,
-        context_chars=args.context_chars,
-        input_usd_per_1m=args.input_price,
-        output_usd_per_1m=args.output_price,
-    )
+    try:
+        info = estimate(
+            n_items,
+            args.dims,
+            pair_strategy=args.pair_strategy,
+            max_pairs=args.max_pairs,
+            both_orders=not args.one_order,
+            model=args.model,
+            avg_item_chars=avg_chars,
+            context_chars=args.context_chars,
+            input_usd_per_1m=args.input_price,
+            output_usd_per_1m=args.output_price,
+        )
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
     if args.json:
         from .result import _sanitize_json
 

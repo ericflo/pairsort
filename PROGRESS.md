@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 444 passing (`pytest`, offline, ~10.0 s).
+- **Tests**: 447 passing (`pytest`, offline, ~10.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -392,6 +392,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `schedule.py`: added O(C) representative bridge seeding + Union-Find `+2e4` cross-component variance lift in `_active_pairs_large()` so large-`K` (`compute_cov=False`) disconnected `prior=0.0` graphs bridge `C` components in `C - 1` picks; replaced `P * (1 - P)` with `exp(-|diff|) / (1 + exp(-|diff|))^2` in `active_pairs()` and `_active_pairs_large()`; rejected bools/floats on integer count args across `round_robin()`, `random_pairs()`, `swiss_pairs()`, and `active_pairs()` (`441` tests passing).
 - **Cycle 85 — Honest Disconnected CIs (`win_prob` / `rank_intervals`), `component_ids` Round-Trip & `SortResult` Input Hardening**:
   - `result.py` & `docs/usage.md`: distinguished `math.isnan(se)` (no stderr model → BT fallback) from `math.isinf(se)` (unidentifiable disconnected pair → exact `(p, 0.0, 1.0)`) in `SortResult.win_prob(..., ci=True)`; added O(n_samples·K) per-component Gaussian shift in `rank_intervals()` when `cov is None` and `component_ids` is set; preserved `component_ids` in `from_dict()`; hardened `diagnostics()` against malformed `audit` rows; rejected non-integer floats and invalid `width < 4` / `level` across `SortResult` methods; updated offline test count in `docs/usage.md` (`444` tests passing).
+- **Cycle 86 — Front-Door `api.py` Polish (`budget`/`max_pairs`, Explicit `FunctionJudge` Cache, Blank Env Keys & Builder Fail-Fast)**:
+  - `api.py` & `cli.py`: added `_resolve_budget_option()` so passing `max_pairs=None` alongside `budget=N` no longer erases `budget` (and conflicting values raise `ValueError`); ignored whitespace-only API key env vars in `resolve_default_judge()`, `_missing_openrouter_hint()`, and `as_judge()`; forwarded explicit `cache=path` directories to `FunctionJudge(cache_dir=...)` while keeping default `cache=True` collision-safe for anonymous lambdas; validated non-empty questions in tuple-form `as_dimensions()`, boolean weights/bias in `_reconstruct_profile_for_insert()`, non-callable `.id` in `as_items()`, `partial_result.originals` in `sort_dataframe()`, integer/range checks in `estimate()` (with clean `SystemExit` in `cmd_estimate()`), and fail-fast checks on `Sorter.coupling()`/`.norm()`/`.strategy()`/`.adaptive()` (`447` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -399,4 +401,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 85).
+Last commit: see `git log -1` (Audit cycle 86).
