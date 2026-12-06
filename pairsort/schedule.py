@@ -55,6 +55,8 @@ def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int,
     """Balanced random pairs: repeated random perfect matchings, no repeats."""
     if isinstance(k, (bool, float)) or isinstance(n_pairs, (bool, float)):
         raise ValueError(f"k and n_pairs must be integers, got k={k!r}, n_pairs={n_pairs!r}")
+    if seed is not None and isinstance(seed, (bool, float)):
+        raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
     k, n_pairs = int(k), int(n_pairs)
     if k < 2 or n_pairs <= 0:
         return []
@@ -92,6 +94,8 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
         if isinstance(n_pairs, (bool, float)):
             raise ValueError(f"n_pairs must be an integer or None, got {n_pairs!r}")
         n_pairs = int(n_pairs)
+    if seed is not None and isinstance(seed, (bool, float)):
+        raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
     rng = np.random.default_rng(seed)
     strength = np.asarray(strength, dtype=float)
     k = len(strength)
@@ -206,7 +210,7 @@ def _active_pairs_large(
     if not cands_set:
         return []
 
-    cands = list(cands_set)
+    cands = sorted(cands_set)
     ci = np.array([p[0] for p in cands], dtype=int)
     cj = np.array([p[1] for p in cands], dtype=int)
     e_edge = np.exp(-np.abs(ls[ci] - ls[cj]))
@@ -325,6 +329,10 @@ def active_pairs(
                 C[idx_u, idx_u] = 1e4
     else:
         C = np.diag(np.where(np.isfinite(se), se, 100.0) ** 2)
+        if comp_ids is not None and len(comp_ids) == k:
+            for cid in np.unique(comp_ids):
+                idx_c = np.flatnonzero(comp_ids == cid)
+                C[np.ix_(idx_c, idx_c)] += 1e4
 
     e_mat = np.exp(-np.abs(ls[:, None] - ls[None, :]))
     W = e_mat / ((1.0 + e_mat) ** 2)
@@ -365,6 +373,7 @@ def active_pairs(
         s_all = init_score[ci_all, cj_all]
         m_keep = min(len(s_all), max(3072, 24 * limit))
         top_idx = np.argpartition(s_all, -m_keep)[-m_keep:]
+        top_idx.sort()
         ci = ci_all[top_idx]
         cj = cj_all[top_idx]
         w_cand = W[ci, cj]
@@ -425,6 +434,9 @@ STRATEGIES = ("round_robin", "random", "swiss", "active", "referee")
 
 def default_budget(k: int, strategy: str) -> int:
     """Unique-pair budget used when the caller does not pass one."""
+    if isinstance(k, (bool, float)) or int(k) < 0:
+        raise ValueError(f"k must be a non-negative integer, got {k!r}")
+    k = int(k)
     if k < 2:
         return 0
     total = k * (k - 1) // 2

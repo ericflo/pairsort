@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 481 passing (`pytest`, offline, ~10.8 s).
+- **Tests**: 485 passing (`pytest`, offline, ~11.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -420,6 +420,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 95 — Balanced `pair_scores_labels()`, Bridge-Aware `SyntheticJudge` Referee & OpenAI Cost/Preset Hygiene**:
   - `metrics.py`: fixed `pair_scores_labels()` to alternate orientation on kept-pair count (`len(s) % 2`) instead of raw index `n % 2`, eliminating single-class collapse / `NaN` ROC-AUC across strided ties or NaNs; rejected float `k` in `top_k_recall()`/`ndcg()` and non-boolean `exponential` in `ndcg()`.
   - `backends/mock.py` & `backends/providers.py`: updated `SyntheticJudge._referee()` to prioritize `info=high (unobserved/bridge)` bridge pairs instead of assigning zero weight and validated `seed`; recognized `usage.cost_usd`/`total_cost` and fell back to caller-supplied `pricing=` on malformed `cost` in `OpenAICompatJudge._record_usage()`; stripped whitespace-only args in `make_preset_judge()` and `GeminiJudge.__init__()` (`481` tests passing).
+- **Cycle 96 — Cross-Process `PYTHONHASHSEED`-Invariant `active_pairs()`, `cov=None` Component Bridging & Concurrency Stress Verification**:
+  - `schedule.py`: replaced the codebase's sole unsorted `list(cands_set)` with `sorted(cands_set)` in `_active_pairs_large()` and sorted `top_idx` after `argpartition` in `active_pairs()` for 100% cross-process `PYTHONHASHSEED`-invariant tie-breaking; applied the per-component `+1e4` cross-component variance lift when `cov is None` at `K <= 128` so disconnected `wlw(..., prior=0.0)` and `bradley_terry(..., prior=0.0, compute_cov=False)` graphs bridge `C` components in `C - 1` picks; validated `k` in `default_budget()` and `seed` in `random_pairs()` / `swiss_pairs()`; stress-tested multi-threaded disk-cache atomicity and concurrent `FallbackJudge` failover (`485` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -427,4 +429,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 95).
+Last commit: see `git log -1` (Audit cycle 96).
