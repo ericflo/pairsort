@@ -305,6 +305,29 @@ class Profile:
     blend_bias: float = 0.0
     meta: dict = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.temperatures, dict):
+            raise ValueError("profile 'temperatures' must be a JSON object")
+        for dim, val in list(self.temperatures.items()):
+            self.temperatures[dim] = _check_temperature(val)
+        if not isinstance(self.blend_weights, dict):
+            raise ValueError("profile 'blend_weights' must be a JSON object")
+        for dim, val in list(self.blend_weights.items()):
+            if isinstance(val, bool):
+                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
+            w = float(val)
+            if not math.isfinite(w):
+                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
+            self.blend_weights[dim] = w
+        if isinstance(self.blend_bias, bool):
+            raise ValueError(f"profile 'blend_bias' must be finite, got {self.blend_bias!r}")
+        bias = float(self.blend_bias)
+        if not math.isfinite(bias):
+            raise ValueError(f"profile 'blend_bias' must be finite, got {self.blend_bias!r}")
+        self.blend_bias = bias
+        if not isinstance(self.meta, dict):
+            raise ValueError("profile 'meta' must be a JSON object")
+
     def temperature(self, dim: str) -> float:
         return float(self.temperatures.get(dim, 1.0))
 
@@ -329,29 +352,7 @@ class Profile:
             raise ValueError(f"profile JSON must be an object, got {type(data).__name__}")
         known = {f.name for f in fields(cls)}
         filtered = {k: v for k, v in data.items() if k in known}
-        prof = cls(**filtered)
-        if not isinstance(prof.temperatures, dict):
-            raise ValueError("profile 'temperatures' must be a JSON object")
-        for dim, val in list(prof.temperatures.items()):
-            prof.temperatures[dim] = _check_temperature(val)
-        if not isinstance(prof.blend_weights, dict):
-            raise ValueError("profile 'blend_weights' must be a JSON object")
-        for dim, val in list(prof.blend_weights.items()):
-            if isinstance(val, bool):
-                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
-            w = float(val)
-            if not math.isfinite(w):
-                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
-            prof.blend_weights[dim] = w
-        if isinstance(prof.blend_bias, bool):
-            raise ValueError(f"profile 'blend_bias' must be finite, got {prof.blend_bias!r}")
-        bias = float(prof.blend_bias)
-        if not math.isfinite(bias):
-            raise ValueError(f"profile 'blend_bias' must be finite, got {prof.blend_bias!r}")
-        prof.blend_bias = bias
-        if not isinstance(prof.meta, dict):
-            raise ValueError("profile 'meta' must be a JSON object")
-        return prof
+        return cls(**filtered)
 
 
 def calibrate_profile(
@@ -380,9 +381,11 @@ def calibrate_profile(
 
     if isinstance(cv_folds, (bool, float)) or int(cv_folds) < 1:
         raise ValueError(f"cv_folds must be an integer >= 1, got {cv_folds!r}")
+    if isinstance(seed, (bool, float)) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
     K = len(result.items)
     idx_map = {it.id: n for n, it in enumerate(result.items)}
-    rng = np.random.default_rng(seed)
+    rng = np.random.default_rng(int(seed))
     n_folds = 1 if (int(cv_folds) == 1 or K < 4) else min(int(cv_folds), K)
     fold_of = np.zeros(K, dtype=int)
     if n_folds > 1:
@@ -400,10 +403,22 @@ def calibrate_profile(
         if isinstance(raw, dict):
             arr = np.full(K, np.nan, dtype=float)
             for item_id, val in raw.items():
-                if item_id in idx_map and val is not None:
-                    arr[idx_map[item_id]] = float(val)
+                if item_id in idx_map and val is not None and not isinstance(val, bool):
+                    if isinstance(val, str) and not val.strip():
+                        continue
+                    try:
+                        fv = float(val)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(fv):
+                        arr[idx_map[item_id]] = fv
             return arr
-        arr = np.asarray(raw, dtype=float).ravel()
+        raw_arr = np.asarray(raw)
+        if raw_arr.ndim != 1:
+            raise ValueError(f"{name} must be 1D, got shape {raw_arr.shape}")
+        if raw_arr.dtype == bool or any(isinstance(v, bool) for v in raw_arr.tolist()):
+            raise ValueError(f"{name} must be numeric, not booleans")
+        arr = raw_arr.astype(float)
         if len(arr) != K:
             raise ValueError(f"{name} length {len(arr)} does not match number of items {K}")
         return arr

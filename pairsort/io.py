@@ -20,12 +20,12 @@ def _first_present(d: dict, keys: tuple[str, ...]):
 def _item_from(d: dict, n: int) -> Item:
     d = dict(d)
     raw_id = d.pop("id", None)
-    if raw_id is None or raw_id == "":
+    if raw_id is None or str(raw_id).strip() == "":
         raw_id = d.get("key")
-    iid = str(raw_id) if (raw_id is not None and raw_id != "") else f"item{n + 1}"
+    iid = str(raw_id).strip() if (raw_id is not None and str(raw_id).strip() != "") else f"item{n + 1}"
 
     raw_text = d.pop("text", None)
-    if raw_text is not None and raw_text != "":
+    if raw_text is not None and str(raw_text).strip() != "":
         text = str(raw_text)
     else:
         raw_title = d.pop("title", None)

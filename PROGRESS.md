@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 485 passing (`pytest`, offline, ~11.6 s).
+- **Tests**: 488 passing (`pytest`, offline, ~12.3 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -422,6 +422,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/mock.py` & `backends/providers.py`: updated `SyntheticJudge._referee()` to prioritize `info=high (unobserved/bridge)` bridge pairs instead of assigning zero weight and validated `seed`; recognized `usage.cost_usd`/`total_cost` and fell back to caller-supplied `pricing=` on malformed `cost` in `OpenAICompatJudge._record_usage()`; stripped whitespace-only args in `make_preset_judge()` and `GeminiJudge.__init__()` (`481` tests passing).
 - **Cycle 96 — Cross-Process `PYTHONHASHSEED`-Invariant `active_pairs()`, `cov=None` Component Bridging & Concurrency Stress Verification**:
   - `schedule.py`: replaced the codebase's sole unsorted `list(cands_set)` with `sorted(cands_set)` in `_active_pairs_large()` and sorted `top_idx` after `argpartition` in `active_pairs()` for 100% cross-process `PYTHONHASHSEED`-invariant tie-breaking; applied the per-component `+1e4` cross-component variance lift when `cov is None` at `K <= 128` so disconnected `wlw(..., prior=0.0)` and `bradley_terry(..., prior=0.0, compute_cov=False)` graphs bridge `C` components in `C - 1` picks; validated `k` in `default_budget()` and `seed` in `random_pairs()` / `swiss_pairs()`; stress-tested multi-threaded disk-cache atomicity and concurrent `FallbackJudge` failover (`485` tests passing).
+- **Cycle 97 — `Profile.__post_init__` Validation, `calibrate_profile` Label Hardening, `Sorter` Builder Guards & `io.py` Whitespace Parity**:
+  - `calibrate.py`: consolidated `Profile` temperature/weight/bias/meta validation into `Profile.__post_init__()` (shared by both direct construction and `Profile.load()`); hardened `calibrate_profile._to_label_array()` to tolerate blank/dirty dict values as `NaN` while rejecting 2D arrays, booleans, and invalid `seed`.
+  - `api.py` & `io.py`: added fail-fast callable/bool/`Profile`/column guards on `Sorter.key()`, `.on_event()`, `.adaptive()`, `.meta()`, `.verbose()`, `.calibrated()`, and `sort_dataframe()`; treated whitespace-only `"text"` and `"id"` cells as missing in `io._item_from()` (`488` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -429,4 +432,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 96).
+Last commit: see `git log -1` (Audit cycle 97).

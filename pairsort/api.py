@@ -961,6 +961,12 @@ def sort_dataframe(
     Attaches calibrated ``score_col`` (``P(best)``) and 1-based ``rank_col`` columns
     and returns the sorted frame (or ``(sorted_df, SortResult)`` when ``return_result=True``).
     """
+    if not isinstance(return_result, bool):
+        raise ValueError(f"return_result must be a bool, got {return_result!r}")
+    if not isinstance(score_col, str) or not score_col:
+        raise ValueError(f"score_col must be a non-empty string, got {score_col!r}")
+    if not isinstance(rank_col, str) or not rank_col:
+        raise ValueError(f"rank_col must be a non-empty string, got {rank_col!r}")
     is_polars = hasattr(df, "to_dicts") and hasattr(df, "with_columns")
     is_pandas = (not is_polars) and hasattr(df, "to_dict") and hasattr(df, "iloc")
     if is_polars:
@@ -1111,6 +1117,8 @@ class Sorter:
 
     def key(self, fn: Callable[[Any], Any]) -> "Sorter":
         """Extract the text shown to the judge from custom Python objects (like built-in ``sorted(key=...)``)."""
+        if not callable(fn):
+            raise TypeError(f"key must be callable, got {type(fn).__name__}")
         return self.option(key=fn)
 
     def objective(self, text: str) -> "Sorter":
@@ -1169,7 +1177,9 @@ class Sorter:
         return self.option(pair_strategy=name.replace("-", "_"))
 
     def adaptive(self, on: bool = True, tau_threshold: float | None = None, patience: int | None = None) -> "Sorter":
-        kw: dict[str, Any] = {"adaptive": bool(on)}
+        if not isinstance(on, bool):
+            raise ValueError(f"adaptive must be a bool, got {on!r}")
+        kw: dict[str, Any] = {"adaptive": on}
         if tau_threshold is not None:
             if isinstance(tau_threshold, bool) or not math.isfinite(float(tau_threshold)) or not (-1.0 <= float(tau_threshold) <= 1.0):
                 raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
@@ -1182,14 +1192,24 @@ class Sorter:
 
     def meta(self, pairwise: bool = False) -> "Sorter":
         """Use the judge again as a meta-judge over the top items (and on close pairs if ``pairwise``)."""
+        if not isinstance(pairwise, bool):
+            raise ValueError(f"pairwise must be a bool, got {pairwise!r}")
         return self.option(fusion="linear+meta" + ("+pairwise" if pairwise else ""))
 
     def calibrated(self, profile) -> "Sorter":
         from .calibrate import Profile
 
-        return self.option(profile=Profile.load(profile) if isinstance(profile, (str, os.PathLike)) else profile)
+        if isinstance(profile, (str, os.PathLike)):
+            prof = Profile.load(profile)
+        elif isinstance(profile, Profile):
+            prof = profile
+        else:
+            raise TypeError(f"profile must be a Profile or path, got {type(profile).__name__}")
+        return self.option(profile=prof)
 
     def verbose(self, on: bool = True) -> "Sorter":
+        if not isinstance(on, bool):
+            raise ValueError(f"verbose must be a bool, got {on!r}")
         return self.option(verbose=on)
 
     def no_cache(self) -> "Sorter":
@@ -1197,6 +1217,8 @@ class Sorter:
 
     def on_event(self, callback: Callable[[dict], None]) -> "Sorter":
         """Attach a structured lifecycle event callback (for tracing, OpenTelemetry, Langfuse, UI streaming)."""
+        if not callable(callback):
+            raise TypeError(f"on_event must be callable, got {type(callback).__name__}")
         return self.option(on_event=callback)
 
     def option(self, **kw) -> "Sorter":
