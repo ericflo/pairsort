@@ -70,7 +70,12 @@ def _progress(quiet: bool):
 def _backend(args):
     from .api import resolve_default_judge
 
-    cache = None if getattr(args, "no_cache", False) else args.cache_dir
+    if getattr(args, "no_cache", False):
+        cache = None
+    elif getattr(args, "cache_dir", None) is not None:
+        cache = args.cache_dir
+    else:
+        cache = default_cache_dir()
     spec = args.backend
     if spec is None or str(spec).strip().lower() == "auto":
         auto_spec, env_src = resolve_default_judge()
@@ -135,7 +140,7 @@ def _dims(args, extra=None) -> list[Dimension]:
         out = []
         for spec in specs:
             name, sep, q = spec.partition("=")
-            m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::(-?\d+(?:\.\d+)?))?", name.strip()) if sep else None
+            m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::([+-]?(?:\d+(?:\.\d+)?|\.\d+)))?", name.strip()) if sep else None
             if m and q.strip():  # name="Which ...?"  or  name:WEIGHT="Which ...?"
                 out.append(Dimension(m[1], q.strip().strip('"'), weight=float(m[2] or 1)))
             elif not sep and not re.search(r"\s|\?", spec.strip()):
@@ -179,7 +184,7 @@ def _common(p, backend=True):
                        help=f"model id (default: Jev = {DEFAULT_MODEL}; a non-Jev id selects the generic LLM fallback judge)")
         g.add_argument("--no-fallback", action="store_true",
                        help=f"fail instead of falling back to the generic LLM judge ({FALLBACK_LLM}) when Jev is unreachable")
-        g.add_argument("--cache-dir", default=DEFAULT_CACHE, help="content-addressed judgment cache (re-runs are free)")
+        g.add_argument("--cache-dir", default=None, help="content-addressed judgment cache (default: PAIRSORT_CACHE or .pairsort_cache; re-runs are free)")
         g.add_argument("--no-cache", action="store_true", help="disable the judgment cache")
         g.add_argument("--max-cost", type=float, default=None, metavar="USD",
                        help="hard spend circuit breaker in USD (aborts before exceeding)")
@@ -694,7 +699,18 @@ _CACHE_ENTRY_RE = re.compile(r"^[0-9a-f]{4,64}\.json(?:\.\d+\.\d+\.tmp)?$")
 
 
 def cmd_cache(args) -> int:
-    root = Path(args.cache_dir)
+    raw_dir = args.cache_dir if args.cache_dir is not None else default_cache_dir()
+    if raw_dir is None:
+        if args.action == "clear":
+            print("disk cache is disabled (PAIRSORT_CACHE is empty)")
+            return 0
+        info = {"cache_dir": None, "exists": False, "entries": 0, "bytes": 0}
+        if args.json:
+            print(json.dumps(info, indent=2, allow_nan=False))
+        else:
+            print("disk cache is disabled (PAIRSORT_CACHE is empty)")
+        return 0
+    root = Path(raw_dir)
     if args.action == "clear":
         if not root.exists():
             print(f"cache directory {root} does not exist")
@@ -1070,7 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cache_p = sub.add_parser("cache", help="inspect or clear the disk judgment cache", formatter_class=_Fmt)
     cache_p.add_argument("action", nargs="?", default="stats", choices=["stats", "clear"])
-    cache_p.add_argument("--cache-dir", default=DEFAULT_CACHE)
+    cache_p.add_argument("--cache-dir", default=None, help="cache directory (default: PAIRSORT_CACHE or .pairsort_cache)")
     cache_p.add_argument("--json", action="store_true")
     cache_p.set_defaults(fn=cmd_cache)
 
@@ -1141,7 +1157,7 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--pair-strategy", default="round_robin")
     d.add_argument("--max-pairs", type=int, default=None)
     d.add_argument("--fusion", default="linear+meta")
-    d.add_argument("--cache-dir", default=DEFAULT_CACHE)
+    d.add_argument("--cache-dir", default=None, help="judgment cache directory (default: PAIRSORT_CACHE or .pairsort_cache)")
     d.add_argument("-q", "--quiet", action="store_true")
     d.set_defaults(fn=cmd_demo)
     return p

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 312 passing (`pytest`, offline, ~6.7 s).
+- **Tests**: 315 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -271,6 +271,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `tools.py`: added `_validate_tool_judge_spec()` inside `_resolve_judge_arg()` to block arbitrary URLs (`://`) and local code-loading specs (`d3:`, `hf-systemone:`, `hf:`, `karpo:`, etc., including recursively inside `jury:`) from untrusted JSON tool/MCP arguments while keeping operator-configured `default_judge` unrestricted.
   - `schedule.py`: filtered `exclude`/`asked` to valid distinct in-range pairs in `random_pairs()`, `swiss_pairs()`, and `active_pairs()` so bogus entries cannot shrink available pair budgets.
   - `docs/evals.md`: updated the Weather card with resolved `2026-09-24` METAR scores (`312` tests passing).
+- **Cycle 47 — Dynamic CLI `PAIRSORT_CACHE`, Budget-Cap Validation, UTC `parse_retry_after` & Shorthand CLI Weights**:
+  - `backends/base.py` & `backends/__init__.py`: fail-fast validated finite `max_cost_usd >= 0.0` and `max_requests >= 0` (preserving `0` for cache-only mode while blocking `NaN`/negative caps) in `JudgeBackend.__init__` and `make_backend()`; treated naive RFC-2822 HTTP-dates as UTC in `parse_retry_after()`.
+  - `cli.py` & `docs/usage.md`: resolved `default_cache_dir()` dynamically in `_backend()` and `cmd_cache()` when `--cache-dir` is omitted (fixing `PAIRSORT_CACHE=""` being ignored in the CLI); accepted shorthand CLI weights (`+.5`, `-.25`, `+2`); updated `docs/usage.md` for `/v1/models`, backends layout, and 300+ tests (`315` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -278,4 +281,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 46).
+Last commit: see `git log -1` (Audit cycle 47).

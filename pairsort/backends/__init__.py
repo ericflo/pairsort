@@ -167,6 +167,18 @@ def make_backend(
     kind = kind.strip().lower()
     arg = arg.strip() or None
     m = model or arg
+    if max_cost_usd is not None:
+        import math
+
+        mc = float(max_cost_usd)
+        if not math.isfinite(mc) or mc < 0.0:
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
+        max_cost_usd = mc
+    if max_requests is not None:
+        mr = int(max_requests)
+        if mr < 0:
+            raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+        max_requests = mr
     budget_kw = {"max_cost_usd": max_cost_usd, "max_requests": max_requests}
 
     if kind == "openrouter":

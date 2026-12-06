@@ -36,7 +36,7 @@ Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, 
 | `pairsort cache stats\|clear` | inspect or clear the content-addressed disk judgment cache |
 | `pairsort eval --synthetic` / `--data FILE` | AUC-ROC, calibration, τ-vs-pairs ([Evaluation](evaluation.md)) |
 | `pairsort backends [--leaderboard]` | which judges are ready locally, or live Jev Decision Index rankings ([Judges](judges.md)) |
-| `pairsort serve [--cors]` | expose any judge over HTTP (`/v1/systemone`, `/v1/decisions`, `/v1/sort`, `/v1/insert`, `/v1/compare`, `/v1/estimate`) |
+| `pairsort serve [--cors]` | expose any judge over HTTP (`/v1/models`, `/v1/systemone`, `/v1/decisions`, `/v1/sort`, `/v1/insert`, `/v1/compare`, `/v1/estimate`) |
 | `pairsort agreement` | human-vs-judge agreement from ballots ([Humans vs judges](humans-vs-judges.md)) |
 | `pairsort demo` | the 16-paper example, offline if no key |
 
@@ -132,7 +132,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 150+ tests, ~5 s, offline
+pytest                                                   # 300+ tests, ~7 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png
@@ -172,8 +172,8 @@ pairsort/sorter.py      PairSorter (sync + async + incremental insert scheduling
 pairsort/tools.py       OpenAI / Anthropic / Gemini agent tool schemas & sync/async dispatcher
 pairsort/mcp.py         zero-dependency stdio MCP server (JSON-RPC 2.0)
 pairsort/eval.py        synthetic + real-judge harness (AUC-ROC, τ, NDCG, RBO, ECE, cost)
-pairsort/backends/      Jev (OpenRouter/TypeSafe/Fastino), direct providers, JuryJudge, open models, mock
-pairsort/serve.py       zero-dependency HTTP server (/v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)
+pairsort/backends/      Jev (OpenRouter/TypeSafe/Fastino/Cloudflare Clef), vLLM/OpenAI Decisions, direct providers, JuryJudge, open models, mock
+pairsort/serve.py       zero-dependency HTTP server (/v1/models, /v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)
 ```
 
 

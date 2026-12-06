@@ -32,6 +32,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
@@ -72,6 +73,8 @@ def parse_retry_after(value: str | None, cap: float = 60.0) -> float | None:
         pass
     try:
         dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
         secs = dt.timestamp() - time.time()
         return min(max(secs, 0.0), cap)
     except (TypeError, ValueError, OverflowError):
@@ -191,8 +194,20 @@ class JudgeBackend(ABC):
         self._unwritable_cache_dir: Path | None = None
         self._cache_lock = threading.Lock()
         self._mem_cache: OrderedDict[str, dict[str, float]] = OrderedDict()
-        self.max_cost_usd = float(max_cost_usd) if max_cost_usd is not None else None
-        self.max_requests = int(max_requests) if max_requests is not None else None
+        if max_cost_usd is not None:
+            mc = float(max_cost_usd)
+            if not math.isfinite(mc) or mc < 0.0:
+                raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
+            self.max_cost_usd: float | None = mc
+        else:
+            self.max_cost_usd = None
+        if max_requests is not None:
+            mr = int(max_requests)
+            if mr < 0:
+                raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+            self.max_requests: int | None = mr
+        else:
+            self.max_requests = None
 
     # ---- lifecycle ------------------------------------------------------
     def close(self) -> None:
