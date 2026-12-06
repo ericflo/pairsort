@@ -78,6 +78,7 @@ class JevWireJudge(_HTTPJudgeBase):
         cache_dir=None,
         path: str = "/v1/systemone",
         *,
+        pricing: tuple[float, float] | None = None,
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
@@ -86,6 +87,7 @@ class JevWireJudge(_HTTPJudgeBase):
             timeout=timeout,
             max_retries=max_retries,
             cache_dir=cache_dir,
+            pricing=pricing,
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
@@ -158,15 +160,27 @@ class JevWireJudge(_HTTPJudgeBase):
         raw_out = u.get("output_tokens") if u.get("output_tokens") is not None else u.get("completion_tokens")
         in_tok = _safe_int(raw_in, 0)
         out_tok = _safe_int(raw_out, 0)
+        raw_cost = u.get("cost")
+        if raw_cost is None:
+            raw_cost = u.get("cost_usd") if u.get("cost_usd") is not None else u.get("total_cost")
+        cost_val = _safe_float(raw_cost, default=-1.0)
+        if cost_val < 0.0:
+            if self.pricing is not None and (in_tok or out_tok):
+                cost_val = (in_tok * self.pricing[0] + out_tok * self.pricing[1]) / 1e6
+            else:
+                cost_val = 0.0
         self.usage.add(
             input_tokens=in_tok,
             output_tokens=out_tok,
-            cost_usd=max(0.0, _safe_float(u.get("cost"), default=0.0)),
+            cost_usd=max(0.0, cost_val),
         )
         diag = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else data.get("diagnostics")
+        top_lm_recorded = False
         if isinstance(diag, dict) and diag.get("label_mass") is not None:
             lm = _safe_float(diag.get("label_mass"), default=float("nan"))
-            self._record_label_mass(lm)
+            if math.isfinite(lm):
+                self._record_label_mass(lm)
+                top_lm_recorded = True
 
         raw_answers = None
         for envelope_key in ("answers", "results", "decisions"):
@@ -198,7 +212,15 @@ class JevWireJudge(_HTTPJudgeBase):
             if k not in answers:
                 detail = f" (server error: {errors[k]})" if k in errors else ""
                 raise RuntimeError(f"{self.name}: missing answer for question {k!r}{detail}")
-            out[k] = parse_answer(answers[k], q.options)
+            ans_entry = answers[k]
+            if not top_lm_recorded and isinstance(ans_entry, dict):
+                q_diag = ans_entry.get("diagnostics")
+                raw_q_lm = q_diag.get("label_mass") if isinstance(q_diag, dict) else ans_entry.get("label_mass")
+                if raw_q_lm is not None:
+                    q_lm = _safe_float(raw_q_lm, default=float("nan"))
+                    if math.isfinite(q_lm):
+                        self._record_label_mass(q_lm)
+            out[k] = parse_answer(ans_entry, q.options)
         return out
 
     def _answer(self, state, questions):
@@ -236,9 +258,13 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
         return {k: 1.0 / max(1, len(options)) for k in options}
     probs = ans.get("probabilities") or ans.get("probs") or ans.get("distribution") or ans.get("scores")
     if isinstance(probs, dict):
-        return _extract_dict_probs(probs, options)
+        extracted = _extract_dict_probs(probs, options)
+        if any(v > 0.0 for v in extracted.values()):
+            return extracted
     if isinstance(probs, list) and probs:  # list aligned with option order (preserve all option keys)
-        return {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
+        extracted_l = {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
+        if any(v > 0.0 for v in extracted_l.values()):
+            return extracted_l
     if "choice" in ans or "selected" in ans:
         choice = ans.get("choice") if "choice" in ans else ans.get("selected")
         if choice not in options and isinstance(choice, str):
@@ -247,6 +273,8 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
                 if isinstance(opt_k, str) and opt_k.strip().lower() == low:
                     choice = opt_k
                     break
+        if choice not in options:
+            return {k: 1.0 / max(1, len(options)) for k in options}
         raw_conf = ans.get("confidence") if "confidence" in ans else ans.get("probability", 1.0)
         conf = min(max(_safe_float(raw_conf, 1.0), 0.0), 1.0)
         rest = (1.0 - conf) / max(1, len(options) - 1)
@@ -268,10 +296,10 @@ class TypeSafeJevJudge(JevWireJudge):
     name = "typesafe-jev"
 
     def __init__(self, model: str | None = None, api_key: str | None = None, base_url: str | None = None, **kw):
-        key = api_key or os.environ.get("TYPESAFE_API_KEY")
+        key = (api_key or "").strip() or (os.environ.get("TYPESAFE_API_KEY") or "").strip() or None
         super().__init__(
-            base_url=base_url or os.environ.get("TYPESAFE_BASE_URL") or TYPESAFE_URL,
-            model=model or os.environ.get("JEV_MODEL") or "jev-latest",
+            base_url=(base_url or "").strip() or (os.environ.get("TYPESAFE_BASE_URL") or "").strip() or TYPESAFE_URL,
+            model=(model or "").strip() or (os.environ.get("JEV_MODEL") or "").strip() or "jev-latest",
             api_key=key,
             **kw,
         )
@@ -308,10 +336,10 @@ class FastinoJudge(JevWireJudge):
     name = "fastino"
 
     def __init__(self, model: str | None = None, api_key: str | None = None, base_url: str | None = None, **kw):
-        key = api_key or os.environ.get("FASTINO_API_KEY")
+        key = (api_key or "").strip() or (os.environ.get("FASTINO_API_KEY") or "").strip() or None
         super().__init__(
-            base_url=base_url or os.environ.get("FASTINO_BASE_URL") or FASTINO_URL,
-            model=model or os.environ.get("FASTINO_MODEL") or "fastino/GLiDE",
+            base_url=(base_url or "").strip() or (os.environ.get("FASTINO_BASE_URL") or "").strip() or FASTINO_URL,
+            model=(model or "").strip() or (os.environ.get("FASTINO_MODEL") or "").strip() or "fastino/GLiDE",
             api_key=key,
             **kw,
         )
@@ -494,10 +522,10 @@ class OpenAIDecisionsJudge(DecisionsJudge):
         question_format: str = "dict",
         **kw,
     ):
-        key = api_key or os.environ.get("OPENAI_API_KEY")
+        key = (api_key or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
         super().__init__(
-            base_url=base_url or os.environ.get("OPENAI_BASE_URL") or OPENAI_DECISIONS_URL,
-            model=model or os.environ.get("OPENAI_DECISIONS_MODEL") or self.DEFAULT_MODEL,
+            base_url=(base_url or "").strip() or (os.environ.get("OPENAI_BASE_URL") or "").strip() or OPENAI_DECISIONS_URL,
+            model=(model or "").strip() or (os.environ.get("OPENAI_DECISIONS_MODEL") or "").strip() or self.DEFAULT_MODEL,
             api_key=key,
             question_format=question_format,
             **kw,
@@ -561,12 +589,13 @@ class VLLMJudge(JudgeBackend):
         if protocol not in ("auto", "systemone", "decisions", "chat"):
             raise ValueError(f"vllm protocol must be 'auto', 'systemone', 'decisions', or 'chat', got {protocol!r}")
         super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        raw_url = (base_url or os.environ.get("VLLM_BASE_URL") or "http://127.0.0.1:8000/v1").rstrip("/")
+        raw_url = ((base_url or "").strip() or (os.environ.get("VLLM_BASE_URL") or "").strip() or "http://127.0.0.1:8000/v1").rstrip("/")
         self.base_url = raw_url
         self._root_url = _strip_v1_suffix(raw_url)
         self._chat_url = f"{self._root_url}/v1"
-        self._model_resolved = bool(model or os.environ.get("VLLM_MODEL"))
-        self.model = model or os.environ.get("VLLM_MODEL") or "default"
+        resolved_model = (model or "").strip() or (os.environ.get("VLLM_MODEL") or "").strip()
+        self._model_resolved = bool(resolved_model)
+        self.model = resolved_model or "default"
         raw_key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")
         self._key = (raw_key.strip() or None) if isinstance(raw_key, str) else raw_key
         self.protocol = protocol
@@ -583,6 +612,7 @@ class VLLMJudge(JudgeBackend):
             "timeout": timeout,
             "max_retries": max_retries,
             "cache_dir": cache_dir,
+            "pricing": pricing,
             "max_cost_usd": max_cost_usd,
             "max_requests": max_requests,
         }
@@ -609,7 +639,6 @@ class VLLMJudge(JudgeBackend):
             provider_name="vllm",
             require_api_key=False,
             is_local=self._root_url.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")),
-            pricing=pricing,
             **common_kw,
         )
         self._delegates: dict[str, JudgeBackend] = {
@@ -725,7 +754,7 @@ class VLLMJudge(JudgeBackend):
         self._sys1.model = model_id
         self._dec.model = model_id
         self._chat.model = model_id
-        if self._chat.mode == "auto" and self._chat._is_thinking_model():
+        if self._chat.mode == "auto" and (self._chat._is_openai_reasoning() or self._chat._is_thinking_model()):
             self._chat._logprobs_ok = False
 
     def _discover_model_sync(self) -> None:

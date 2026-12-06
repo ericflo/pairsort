@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 463 passing (`pytest`, offline, ~10.7 s).
+- **Tests**: 467 passing (`pytest`, offline, ~10.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -405,6 +405,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 90 — Float-Tie-Safe `intransitivity_rate()`, Fail-Fast `JuryJudge` Cancellation, `__main__` Import Safety & Strict Int Guards**:
   - `pairwise.py`: fixed `PairwiseMatrix.intransitivity_rate()` to orient edges from the exact antisymmetric margin `|W - W.T| > 1e-12 * N` so IEEE-754 tie drift can never break `U` symmetry or report `1.0` intransitivity on exact 50/50 ties; rejected non-integer float indices/sizes and 2D/boolean `probs` in `PairwiseMatrix`, `add()`, `add_choice()`, and `add_ranking()`.
   - `backends/jury.py`, `backends/_http.py` & `__main__.py`: upgraded `JuryJudge._aanswer()` to Python 3.10-compatible `create_task`/`FIRST_COMPLETED` with `finally` cancellation & draining (and sync `_answer()` to `as_completed` + future cancellation) so slow sibling judges are cancelled immediately on `BudgetExceededError` or unreachable `min_judges`; rejected float `min_judges`/`max_concurrency`/`max_retries` and bool probabilities/`mean_label_mass`; guarded `pairsort/__main__.py` with `if __name__ == "__main__":` for safe package walking (`463` tests passing).
+- **Cycle 91 — Per-Question `label_mass`, `VLLMJudge` Pricing Propagation, Structured Context Unpacking & Env Hygiene**:
+  - `backends/jev.py`: captured per-question `diagnostics.label_mass` / `label_mass` on Structured Decisions batch entries; added optional caller-supplied `pricing=` to `JevWireJudge` (forwarded across all `VLLMJudge` delegates, zero hardcoded price tables) and recognized `usage.cost_usd` / `usage.total_cost`; fixed `parse_answer()` to return uniform probabilities on unrecognized `"choice"` labels and fall through to `"choice"` when `"probabilities"` is all-zero; included `_is_openai_reasoning()` in `VLLMJudge._apply_discovered_model()`.
+  - `backends/{openrouter,providers,__init__}.py`: matched `_unpack_shared_for_pair_backend()` structured dict/list `context` shape (`{"objective": obj, "context": ctx}`) with `PairSorter`'s native pair-mode state for cache-key parity across failover; stripped whitespace-only URL/model/key env vars (`VLLM_BASE_URL`, `VLLM_MODEL`, `DECISIONS_API_KEY`, `OPENAI_COMPAT_API_KEY`, `ANTHROPIC_MODEL`, etc.) (`467` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -412,4 +415,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 90).
+Last commit: see `git log -1` (Audit cycle 91).

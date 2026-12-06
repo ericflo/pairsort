@@ -221,7 +221,7 @@ def make_backend(
         return JevWireJudge(base_url=url, model=model or mod or "jev-latest", cache_dir=cache_dir, **budget_kw)
     if kind == "decisions":
         url, mod = _require_http_url(kind, arg, "--backend decisions:http://127.0.0.1:8000[#model] (or openai-decisions:MODEL)")
-        key = os.environ.get("DECISIONS_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        key = (os.environ.get("DECISIONS_API_KEY") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
         return DecisionsJudge(base_url=url, model=model or mod or "default", api_key=key, cache_dir=cache_dir, **budget_kw)
     if kind in ("openai-decisions", "openai_decisions"):
         return OpenAIDecisionsJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
@@ -238,7 +238,7 @@ def make_backend(
         return DecisionsJudge(
             base_url=url,
             model=model or parsed_model or "gpt-6-luna",
-            api_key=os.environ.get("LITELLM_API_KEY"),
+            api_key=(os.environ.get("LITELLM_API_KEY") or "").strip() or None,
             question_format="list",
             cache_dir=cache_dir,
             **budget_kw,
@@ -258,7 +258,7 @@ def make_backend(
         return make_preset_judge(kind, model=model or parsed_model, base_url=url, cache_dir=cache_dir, **budget_kw)
     if kind in ("openai-compat", "compat", "openai_compat"):
         url, mod = _require_http_url(kind, arg, "--backend openai-compat:http://127.0.0.1:8000/v1#model")
-        key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        key = (os.environ.get("OPENAI_COMPAT_API_KEY") or "").strip() or (os.environ.get("OPENAI_API_KEY") or "").strip() or None
         return OpenAICompatJudge(
             model=model or mod or "default",
             base_url=url,

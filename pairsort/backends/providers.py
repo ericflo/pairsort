@@ -928,7 +928,7 @@ class AnthropicJudge(_HTTPJudgeBase):
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
-        self.model = model or os.environ.get("ANTHROPIC_MODEL") or self.DEFAULT_MODEL
+        self.model = (model or "").strip() or (os.environ.get("ANTHROPIC_MODEL") or "").strip() or self.DEFAULT_MODEL
         self._key = (api_key or "").strip() or (os.environ.get("ANTHROPIC_API_KEY") or "").strip() or None
         raw_base = (base_url or os.environ.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
         if raw_base:

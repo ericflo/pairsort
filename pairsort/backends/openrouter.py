@@ -72,9 +72,9 @@ class OpenRouterJudge(OpenAICompatJudge):
         else:
             chat_url = API_URL
         super().__init__(
-            model=model or os.environ.get("PAIRSORT_LLM_MODEL") or FALLBACK_LLM,
+            model=(model or "").strip() or (os.environ.get("PAIRSORT_LLM_MODEL") or "").strip() or FALLBACK_LLM,
             base_url=chat_url,
-            api_key=api_key or os.environ.get("OPENROUTER_API_KEY"),
+            api_key=(api_key or "").strip() or (os.environ.get("OPENROUTER_API_KEY") or "").strip() or None,
             provider_name="openrouter-llm",
             require_api_key=True,
             mode=mode,
@@ -126,8 +126,8 @@ class OpenRouterJevJudge(JevWireJudge):
         raw_base = _strip_v1_suffix((os.environ.get("OPENROUTER_BASE_URL") or "").strip() or "https://openrouter.ai/api")
         super().__init__(
             base_url=raw_base,
-            model=model or os.environ.get("PAIRSORT_MODEL") or JEV_MODEL,
-            api_key=api_key or os.environ.get("OPENROUTER_API_KEY"),
+            model=(model or "").strip() or (os.environ.get("PAIRSORT_MODEL") or "").strip() or JEV_MODEL,
+            api_key=(api_key or "").strip() or (os.environ.get("OPENROUTER_API_KEY") or "").strip() or None,
             path=self.SURFACES[surface],
             **kw,
         )
@@ -161,8 +161,12 @@ def _unpack_shared_for_pair_backend(state, questions: dict[str, Choice]) -> tupl
     ctx = state.get("context")
     if ctx is None:
         pair_state: object = obj or "Compare the two options."
+    elif not obj:
+        pair_state = ctx
+    elif isinstance(ctx, str):
+        pair_state = f"{obj}\n\n{ctx}"
     else:
-        pair_state = f"{obj}\n\n{ctx}" if obj else ctx
+        pair_state = {"objective": obj, "context": ctx}
     expanded: dict[str, Choice] = {}
     for k, q in questions.items():
         new_opts = {}
