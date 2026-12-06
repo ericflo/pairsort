@@ -203,7 +203,37 @@ def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
     return np.array(s, dtype=float), np.array(y, dtype=bool)
 
 
+def _expected_capped_hypergeom(pop: int, successes: int, draws: int, cap: int) -> float:
+    """Exact ``E[min(cap, X)]`` for ``X ~ Hypergeometric(pop, successes, draws)``."""
+    if cap <= 0 or successes <= 0 or draws <= 0 or pop <= 0:
+        return 0.0
+    if cap >= min(draws, successes):
+        return float(draws * successes / pop)
+    lo = max(0, draws - (pop - successes))
+    hi = min(draws, successes)
+    if pop <= 200:
+        denom = math.comb(pop, draws)
+        num = 0
+        for x in range(lo, hi + 1):
+            num += min(cap, x) * math.comb(successes, x) * math.comb(pop - successes, draws - x)
+        return float(num / denom)
+    lg = math.lgamma
+    log_denom = lg(pop + 1) - lg(draws + 1) - lg(pop - draws + 1)
+    log_s = lg(successes + 1)
+    log_f = lg(pop - successes + 1)
+    acc = 0.0
+    for x in range(lo, hi + 1):
+        lp = (
+            (log_s - lg(x + 1) - lg(successes - x + 1))
+            + (log_f - lg(draws - x + 1) - lg(pop - successes - draws + x + 1))
+            - log_denom
+        )
+        acc += min(cap, x) * math.exp(lp)
+    return float(acc)
+
+
 def top_k_recall(pred_scores, truth, k: int) -> float:
+    """Expected top-``k`` recall (tie-aware across both ``truth`` and ``pred_scores``)."""
     if isinstance(k, bool):
         raise ValueError(f"k must be an integer, got {k!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
@@ -215,18 +245,42 @@ def top_k_recall(pred_scores, truth, k: int) -> float:
     if k <= 0 or len(truth) == 0:
         return float("nan")
     k = min(int(k), len(truth))
-    pred = set(np.argsort(-pred_scores, kind="stable")[:k].tolist())
-    # Include ties at the k-th true cutoff so ties don't arbitrarily penalize recall.
+    # Include ties at the k-th true cutoff so truth ties don't arbitrarily penalize recall.
     sorted_truth = np.sort(truth)[::-1]
     cutoff = sorted_truth[k - 1]
     strictly_above = set(np.flatnonzero(truth > cutoff).tolist())
     at_cutoff = set(np.flatnonzero(truth == cutoff).tolist())
-    hits = len(pred & strictly_above) + min(k - len(strictly_above), len(pred & at_cutoff))
-    return float(hits / k)
+    rem_cap = k - len(strictly_above)
+
+    order = np.argsort(-pred_scores, kind="stable")
+    ps = pred_scores[order]
+    if k == len(truth) or ps[k - 1] > ps[k]:
+        pred = set(order[:k].tolist())
+        hits = len(pred & strictly_above) + min(rem_cap, len(pred & at_cutoff))
+        return float(hits / k)
+
+    # Prediction tie straddles position k: compute exact expected hits over uniform tie-breaking.
+    pred_cut = ps[k - 1]
+    pred_above = set(np.flatnonzero(pred_scores > pred_cut).tolist())
+    pred_tie = set(np.flatnonzero(pred_scores == pred_cut).tolist())
+    r = k - len(pred_above)
+    m_tie = len(pred_tie)
+    hits_strict = len(pred_above & strictly_above) + r * len(pred_tie & strictly_above) / m_tie
+    above_cut = len(pred_above & at_cutoff)
+    rem_after_above = max(0, rem_cap - above_cut)
+    hits_cut = min(rem_cap, above_cut) + _expected_capped_hypergeom(
+        m_tie, len(pred_tie & at_cutoff), r, rem_after_above
+    )
+    return float((hits_strict + hits_cut) / k)
 
 
 def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) -> float:
-    """Normalized Discounted Cumulative Gain (at top ``k``, or full list)."""
+    """Tie-aware Normalized Discounted Cumulative Gain (at top ``k``, or full list).
+
+    Ties in ``pred_scores`` are averaged over all uniform permutations of each tie
+    group (McSherry & Najork 2008), so constant or tied predictions are invariant
+    to input order.
+    """
     if isinstance(k, bool):
         raise ValueError(f"k must be an integer or None, got {k!r}")
     pred_scores = np.asarray(pred_scores, dtype=float).ravel()
@@ -248,10 +302,21 @@ def ndcg(pred_scores, truth, k: int | None = None, exponential: bool = False) ->
             gains = np.expm1(rel * math.log(2.0))
     else:
         gains = rel
+    order = np.argsort(-pred_scores, kind="stable")
+    ps = pred_scores[order]
+    gs = gains[order].astype(float, copy=True)
+    n_items = len(ps)
+    i = 0
+    while i < k:
+        j = i
+        while j + 1 < n_items and ps[j + 1] == ps[i]:
+            j += 1
+        if j > i:
+            gs[i : j + 1] = float(np.mean(gs[i : j + 1]))
+        i = j + 1
     discounts = 1.0 / np.log2(np.arange(2, k + 2, dtype=float))
-    order = np.argsort(-pred_scores, kind="stable")[:k]
     ideal_order = np.argsort(-gains, kind="stable")[:k]
-    dcg = float(np.sum(gains[order] * discounts))
+    dcg = float(np.sum(gs[:k] * discounts))
     idcg = float(np.sum(gains[ideal_order] * discounts))
     return float(dcg / idcg) if idcg > 0.0 else 1.0
 
@@ -263,7 +328,7 @@ def rbo(order_a, order_b, p: float = 0.9) -> float:
     indices). ``p`` in ``(0, 1)`` controls top-heaviness (smaller ``p`` puts
     more weight on the top positions; ``p=0.9`` gives ~86% weight to the top 10).
     """
-    if not (0.0 < p < 1.0):
+    if isinstance(p, bool) or not (0.0 < p < 1.0):
         raise ValueError(f"persistence p must be in (0, 1), got {p!r}")
     a, b = list(order_a), list(order_b)
     k = min(len(a), len(b))

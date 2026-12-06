@@ -173,7 +173,7 @@ def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple
             if not isinstance(t, dict):
                 continue
             raw_lp = t.get("logprob")
-            if raw_lp is None:
+            if raw_lp is None or isinstance(raw_lp, bool):
                 continue
             try:
                 lp = float(raw_lp)
@@ -862,11 +862,11 @@ def make_preset_judge(
     preset = PROVIDER_PRESETS[preset_key]
     url = base_url
     if url is None:
-        if preset_key == "ollama" and os.environ.get("OLLAMA_HOST"):
+        if preset_key == "ollama" and (os.environ.get("OLLAMA_HOST") or "").strip():
             url = _normalize_ollama_host(os.environ["OLLAMA_HOST"])
-        elif preset_key == "openai" and os.environ.get("OPENAI_BASE_URL"):
+        elif preset_key == "openai" and (os.environ.get("OPENAI_BASE_URL") or "").strip():
             url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
-        elif preset_key in _LOCAL_BASE_URL_ENV and os.environ.get(_LOCAL_BASE_URL_ENV[preset_key]):
+        elif preset_key in _LOCAL_BASE_URL_ENV and (os.environ.get(_LOCAL_BASE_URL_ENV[preset_key]) or "").strip():
             raw_host = os.environ[_LOCAL_BASE_URL_ENV[preset_key]].strip().rstrip("/")
             if "://" not in raw_host:
                 raw_host = f"http://{raw_host}"
@@ -1035,6 +1035,13 @@ class AnthropicJudge(_HTTPJudgeBase):
                 continue
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
                 raw_probs = block["input"].get("probabilities") or block["input"]
+                if isinstance(raw_probs, str):
+                    try:
+                        parsed_str = json.loads(raw_probs)
+                        if isinstance(parsed_str, dict):
+                            raw_probs = parsed_str
+                    except ValueError:
+                        pass
                 if isinstance(raw_probs, dict):
                     valid_set = set(letters)
                     norm_probs: dict[str, object] = {}
@@ -1094,16 +1101,20 @@ class AnthropicJudge(_HTTPJudgeBase):
 # Google Gemini REST API judge (native responseLogprobs + structured JSON fallback)
 
 
-def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[dict[str, float] | None, float | None]:
+def _extract_gemini_logprob_details(
+    cand: dict, letters: str
+) -> tuple[dict[str, float] | None, bool, float | None]:
+    """Extract Gemini option probabilities, leading-whitespace flag, and raw label mass."""
     if not isinstance(cand, dict):
-        return None, None
+        return None, False, None
     lp_res = cand.get("logprobsResult")
     if not isinstance(lp_res, dict):
-        return None, None
+        return None, False, None
     top_cands = lp_res.get("topCandidates")
-    if not isinstance(top_cands, list):
-        return None, None
-    for step in top_cands:
+    if not isinstance(top_cands, list) or not top_cands:
+        return None, False, None
+    chosen_cands = lp_res.get("chosenCandidates")
+    for idx, step in enumerate(top_cands):
         if not isinstance(step, dict):
             continue
         items = step.get("candidates")
@@ -1115,7 +1126,7 @@ def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[d
             if not isinstance(item, dict):
                 continue
             raw_lp = item.get("logProbability")
-            if raw_lp is None:
+            if raw_lp is None or isinstance(raw_lp, bool):
                 continue
             try:
                 lp = float(raw_lp)
@@ -1133,8 +1144,23 @@ def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[d
             floor = min(1e-4, math.exp(min(finite_lps)))
             mass = {L: max(v, floor) for L, v in mass.items()}
             norm = sum(mass.values())
-            return {L: v / norm for L, v in mass.items()}, min(total, 1.0)
-    return None, None
+            return {L: v / norm for L, v in mass.items()}, False, min(total, 1.0)
+        top_tok = None
+        if isinstance(chosen_cands, list) and idx < len(chosen_cands) and isinstance(chosen_cands[idx], dict):
+            top_tok = chosen_cands[idx].get("token")
+        elif isinstance(items[0], dict):
+            top_tok = items[0].get("token")
+        if isinstance(top_tok, str) and bool(_LP_WS_ONLY_RE.match(top_tok)):
+            if idx == len(top_cands) - 1:
+                return None, True, None
+            continue
+        return None, False, None
+    return None, False, None
+
+
+def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[dict[str, float] | None, float | None]:
+    dist, _, raw_mass = _extract_gemini_logprob_details(cand, letters)
+    return dist, raw_mass
 
 
 def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] | None:
@@ -1143,7 +1169,11 @@ def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] |
 
 
 class GeminiJudge(_HTTPJudgeBase):
-    """Direct Google Gemini REST API judge (``responseLogprobs`` with structured JSON fallback)."""
+    """Direct Google Gemini REST API judge (``responseLogprobs`` with structured JSON fallback).
+
+    Env: ``GEMINI_API_KEY`` (or ``GOOGLE_API_KEY``), ``GEMINI_MODEL`` (optional),
+    ``GEMINI_BASE_URL`` (or ``GOOGLE_GEMINI_BASE_URL``, optional).
+    """
 
     name = "gemini"
     DEFAULT_MODEL = "gemini-2.5-flash-lite"
@@ -1178,7 +1208,10 @@ class GeminiJudge(_HTTPJudgeBase):
             raw_model = raw_model[len("models/") :]
         self.model = raw_model or self.DEFAULT_MODEL
         self._key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        self._base_url = (base_url or self.BASE_URL).rstrip("/")
+        env_base = (os.environ.get("GEMINI_BASE_URL") or "").strip() or (
+            os.environ.get("GOOGLE_GEMINI_BASE_URL") or ""
+        ).strip()
+        self._base_url = ((base_url or "").strip() or env_base or self.BASE_URL).rstrip("/")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
@@ -1243,15 +1276,16 @@ class GeminiJudge(_HTTPJudgeBase):
     async def _apost(self, body: dict) -> dict:
         return await self._apost_with_retry(self._endpoint, body, "gemini", self._handle_gemini_response)
 
-    def _lp_body(self, prompt: str, letters: str) -> dict:
+    def _lp_body(self, prompt: str, letters: str, max_tokens: int = 1) -> dict:
         gen_cfg: dict = {
             "temperature": 0.0,
-            "maxOutputTokens": 1,
+            "maxOutputTokens": max_tokens,
             "responseLogprobs": True,
             "logprobs": min(20, max(5, len(letters) + 3)),
         }
         # Disable hidden thinking on Gemini 2.5 Flash/Flash-Lite so maxOutputTokens=1 reads the letter logit directly.
-        if self.model.lower().startswith("gemini-2.5-flash"):
+        m_low = self.model.lower()
+        if m_low.startswith("gemini-2.5-flash") and "thinking" not in m_low:
             gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM}]},
@@ -1297,30 +1331,40 @@ class GeminiJudge(_HTTPJudgeBase):
         return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
 
     def _try_lp_sync(self, prompt: str, letters: str) -> dict[str, float] | None:
-        try:
-            data = self._post(self._lp_body(prompt, letters))
+        for max_toks in (1, 4):
+            try:
+                data = self._post(self._lp_body(prompt, letters, max_tokens=max_toks))
+            except _LogprobsRejected:
+                return None
             cands = data.get("candidates")
             if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
                 return None
-            dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
-            if dist is not None and raw_mass is not None:
-                self._record_label_mass(raw_mass)
-            return dist
-        except _LogprobsRejected:
-            return None
+            dist, leading_ws, raw_mass = _extract_gemini_logprob_details(cands[0], letters)
+            if dist is not None:
+                if raw_mass is not None:
+                    self._record_label_mass(raw_mass)
+                return dist
+            if not leading_ws:
+                return None
+        return None
 
     async def _try_lp_async(self, prompt: str, letters: str) -> dict[str, float] | None:
-        try:
-            data = await self._apost(self._lp_body(prompt, letters))
+        for max_toks in (1, 4):
+            try:
+                data = await self._apost(self._lp_body(prompt, letters, max_tokens=max_toks))
+            except _LogprobsRejected:
+                return None
             cands = data.get("candidates")
             if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
                 return None
-            dist, raw_mass = _extract_gemini_logprob_mass_with_total(cands[0], letters)
-            if dist is not None and raw_mass is not None:
-                self._record_label_mass(raw_mass)
-            return dist
-        except _LogprobsRejected:
-            return None
+            dist, leading_ws, raw_mass = _extract_gemini_logprob_details(cands[0], letters)
+            if dist is not None:
+                if raw_mass is not None:
+                    self._record_label_mass(raw_mass)
+                return dist
+            if not leading_ws:
+                return None
+        return None
 
     def _answer_one(self, state, q: Choice) -> dict[str, float]:
         prompt, keys = render_prompt(state, q, verbal=False)
