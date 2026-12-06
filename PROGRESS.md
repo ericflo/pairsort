@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 633 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
+- **Tests**: 636 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -559,6 +559,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 141 — Jacobi-Scaled Bradley–Terry Covariance with Cancellation-Free Rayleigh Polish, Exact Precision-Space `pairwise_meta` Covariance & Enum/Label Hardening**:
   - `couple.py`: added `_jacobi_spd_inv()` and `_jacobi_laplacian_pinv()` with exact gauge-mode deflation and cancellation-free sum-of-squares Rayleigh polish, wiring them into `bradley_terry(..., compute_cov=True)` (per-component for `prior == 0.0`, full Jacobi-scaled for `prior > 0.0`) so Laplace `cov`/`stderr`/`pair_stderr` stay accurate on hard-win graphs (`K=30`) and `10^{18}+` weight ratios instead of collapsing to `1e-6`; fixed `Coupled.__post_init__()` `RuntimeWarning` on empty `posterior` and normalized `method` in `couple()`.
   - `blend.py` & `calibrate.py`: added exact precision-space covariance recovery (`_update_meta_cov_precision()`) in `_pairwise_meta_post()` for unobserved/disconnected `fused` states (eliminating Sherman–Morrison zero-variance anchor shrinkage on untouched pairs and cross-component bridges); preserved active-dimension covariance in `LinearBlend.fuse()`; normalized `norm`/`strategy` casing across `LinearBlend`, `dimension_features()`, and `reliability()`; aligned `_to_label_array()` sequence `None`/blank-string parsing and `Profile` `None`-value `ValueError` handling (`633` tests passing).
+- **Cycle 142 — Lossless `prior` & Meta-Bridge Persistence, Gauge-Unbiased `rank_intervals()`, Empty `SortResult` Support & Preview/Config Hardening**:
+  - `result.py`: honored `config["prior"]` and normalized `coupling`/`norm` casing across `SortResult.from_dict()`, `merge()`, and `_bt_fallback_fused()`, and replayed `meta`/`pairwise-meta` bridges onto `fused.component_ids` in `from_dict()` so `save()`/`load()` and `merge()` remain lossless on `prior=0.0` disconnected graphs; supported `K == 0` empty items cleanly in `from_dict()`/`merge()` and explicitly rejected empty `dimensions`.
+  - `result.py`: refactored `rank_intervals()` to handle `unobs` (`~isfinite(stderr)`) independently of `comp_ids`, keep within-component Cholesky unpolluted, and apply post-Cholesky component gauge shifts scaled to `max(5.0, 5.0 * mu_span, sqrt(10 * base_var))` (eliminating `p_best = 0.89 vs 0.10` bias across uncompared components); added `_preview_line()` (stripping `\r` and skipping leading blank lines across `table`/`explain`/`explain_text`/`compare_with`), hardened `Dimension.weight`, `diagnostics()`, and `merge()` against `None`/bool/corrupted JSON fields (`636` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -566,4 +569,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 141).
+Last commit: see `git log -1` (Audit cycle 142).

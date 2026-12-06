@@ -82,7 +82,10 @@ class Dimension:
     def __post_init__(self) -> None:
         if isinstance(self.weight, bool):
             raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}")
-        w = float(self.weight)
+        try:
+            w = float(self.weight)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}") from exc
         if not math.isfinite(w):
             raise ValueError(f"Dimension {self.name!r} weight must be finite, got {self.weight!r}")
         self.weight = w
@@ -130,6 +133,44 @@ def _effective_delta(delta: float | None, k: int) -> float:
 
 def _finite_or_none(v: float) -> float | None:
     return float(v) if math.isfinite(float(v)) else None
+
+
+def _config_prior(cfg: Any) -> float | None:
+    """Extract an explicit non-negative finite ``prior`` from a SortResult config dict, if present."""
+    if not isinstance(cfg, dict):
+        return None
+    raw = cfg.get("prior")
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val < 0.0:
+        return None
+    return val
+
+
+def _preview_line(text: str, limit: int | None = None) -> str:
+    """Return the first non-empty line stripped of CR/LF control characters."""
+    cleaned = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    line = ""
+    for part in cleaned.split("\n"):
+        if part.strip():
+            line = part
+            break
+    return line[:limit] if limit is not None else line
+
+
+def _safe_num(val: Any, default: float = 0.0) -> float:
+    """Coerce a JSON-loaded numeric value to a finite float, ignoring booleans and invalid types."""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return default
+    return fv if math.isfinite(fv) else default
 
 
 _SAFE_SCALAR_TYPES = (float, int, type(None))
@@ -268,6 +309,8 @@ class SortResult:
                     q_ab, q_ba = float(raw_ab), float(raw_ba)
                 except (TypeError, ValueError):
                     continue
+                if not (math.isfinite(q_ab) and math.isfinite(q_ba) and 0.0 <= q_ab <= 1.0 and 0.0 <= q_ba <= 1.0):
+                    continue
                 b = float(position_bias(q_ab, q_ba))
                 if math.isfinite(b):
                     # q_ab = P(first shown wins | A first), q_ba = P(first shown wins | B first).
@@ -332,8 +375,14 @@ class SortResult:
         }
         if self.config.get("jury_disagreement"):
             out["jury_disagreement"] = self.config["jury_disagreement"]
-        if self.config.get("mean_label_mass") is not None:
-            out["label_mass"] = self.config["mean_label_mass"]
+        raw_lm = self.config.get("mean_label_mass")
+        if raw_lm is not None and not isinstance(raw_lm, bool):
+            try:
+                lm_f = float(raw_lm)
+            except (TypeError, ValueError):
+                lm_f = float("nan")
+            if math.isfinite(lm_f):
+                out["label_mass"] = lm_f
         return out
 
     def table(self, width: int | None = None, top: int | None = None) -> str:
@@ -371,7 +420,7 @@ class SortResult:
             width = max(24, shutil.get_terminal_size((100, 20)).columns - len(head) + 4)
         lines = [head, "-" * min(len(head) + width - 4, 120)]
         for r in rows:
-            text = self.items[self.order[r["rank"] - 1]].text.split("\n")[0]
+            text = _preview_line(self.items[self.order[r["rank"] - 1]].text)
             text = text if len(text) <= width else text[: width - 1].rstrip() + "…"
             cells = [f"{r['rank']:>3}"] + ([f"{r['id'][:idw]:<{idw}}"] if show_id else []) + [f"{r['fused']:>7.1%}"]
             if multi:
@@ -431,8 +480,11 @@ class SortResult:
         """Lazily fit and cache a BT covariance model when ``self.fused`` lacks uncertainty (e.g. PKPD/WLW)."""
         if self._bt_cov_cache is None:
             K = len(self.items)
-            bt_dims = {d: bradley_terry(self.matrices[d], compute_cov=(K <= 256)) for d in self.dims}
-            norm = str(self.config.get("norm", "z"))
+            cfg_prior = _config_prior(self.config)
+            prior_kw = {"prior": cfg_prior} if cfg_prior is not None else {}
+            bt_dims = {d: bradley_terry(self.matrices[d], compute_cov=(K <= 256), **prior_kw) for d in self.dims}
+            raw_norm = self.config.get("norm", "z")
+            norm = raw_norm.strip().lower() if isinstance(raw_norm, str) else "z"
             if norm not in B.NORMALIZERS:
                 norm = "z"
             self._bt_cov_cache = B.LinearBlend(weights=self.weights or None, norm=norm).fuse(bt_dims, self.dims)[0]
@@ -494,25 +546,24 @@ class SortResult:
 
         rng = np.random.default_rng(seed)
         mu = np.asarray(fused.log_strength, dtype=float)
+        fin_mu = mu[np.isfinite(mu)]
+        mu_span = float(np.ptp(fin_mu)) if fin_mu.size >= 2 else 0.0
         if cov is not None and cov.shape == (K, K) and np.all(np.isfinite(cov)):
             cov_use = np.array(cov, dtype=float, copy=True)
-            if comp_ids is not None and len(comp_ids) == K:
-                base_var = float(np.max(np.diag(cov_use))) if K else 1.0
-                lift_var = max(25.0, 10.0 * max(base_var, 1.0))
-                for cid in np.unique(comp_ids):
-                    idx_c = np.flatnonzero(comp_ids == cid)
-                    cov_use[np.ix_(idx_c, idx_c)] += lift_var
-            elif stderr is not None:
-                se_arr = np.asarray(stderr, dtype=float)
-                unobs = ~np.isfinite(se_arr)
-                if np.any(unobs):
-                    fin_diag = np.diag(cov_use)[~unobs]
-                    base_var = float(np.max(fin_diag)) if fin_diag.size else 1.0
-                    lift_var = max(25.0, 10.0 * max(base_var, 1.0))
-                    idx_u = np.flatnonzero(unobs)
-                    cov_use[idx_u, :] = 0.0
-                    cov_use[:, idx_u] = 0.0
-                    cov_use[idx_u, idx_u] = lift_var
+            unobs = (
+                ~np.isfinite(np.asarray(stderr, dtype=float))
+                if stderr is not None and len(stderr) == K
+                else np.zeros(K, dtype=bool)
+            )
+            fin_diag = np.diag(cov_use)[~unobs] if np.any(~unobs) else np.empty(0, dtype=float)
+            fin_diag = fin_diag[np.isfinite(fin_diag)]
+            base_var = float(np.max(fin_diag)) if fin_diag.size else 1.0
+            lift_sd = max(5.0, 5.0 * mu_span, math.sqrt(10.0 * max(base_var, 1.0)))
+            if np.any(unobs):
+                idx_u = np.flatnonzero(unobs)
+                cov_use[idx_u, :] = 0.0
+                cov_use[:, idx_u] = 0.0
+                cov_use[idx_u, idx_u] = lift_sd * lift_sd
             cov_sym = 0.5 * (cov_use + cov_use.T)
             # Ranking is invariant to a shared scalar shift c*1, so adding (lam/K)*11^T lifts
             # the centered translation nullspace to make Cholesky exact on pairwise differences
@@ -524,13 +575,20 @@ class SortResult:
                 eigvals, eigvecs = np.linalg.eigh(cov_sym)
                 L = eigvecs * np.sqrt(np.maximum(eigvals, 0.0))[None, :]
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) @ L.T
+            if comp_ids is not None and len(comp_ids) == K:
+                uniq_c, inv_c = np.unique(comp_ids, return_inverse=True)
+                if len(uniq_c) > 1:
+                    # Apply independent per-component gauge shifts AFTER Cholesky so intra-component
+                    # covariance blocks never lose conditioning and wide intra-component spreads
+                    # cannot bias cross-component p_best.
+                    samples = samples + rng.standard_normal((n_samples, len(uniq_c)))[:, inv_c] * lift_sd
         else:
             sd = np.where(np.isfinite(stderr), stderr, 5.0) if stderr is not None else np.full(K, 0.5)
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) * sd[None, :]
             if comp_ids is not None and len(comp_ids) == K:
                 uniq_c, inv_c = np.unique(comp_ids, return_inverse=True)
                 if len(uniq_c) > 1:
-                    comp_sd = max(5.0, 3.0 * float(np.max(sd)))
+                    comp_sd = max(5.0, 5.0 * mu_span, 3.0 * float(np.max(sd)))
                     samples = samples + rng.standard_normal((n_samples, len(uniq_c)))[:, inv_c] * comp_sd
 
         # Compute 1-based rank of each item in every sample: argsort(-samples) gives order per row.
@@ -711,7 +769,7 @@ class SortResult:
             entry = {
                 "opponent_id": self.items[opp].id,
                 "opponent_rank": rank_of[opp],
-                "opponent_text": self.items[opp].text.split("\n")[0][:80],
+                "opponent_text": _preview_line(self.items[opp].text, 80),
                 "p_observed": round(p_avg, 4),
                 "p_implied": round(p_imp, 4),
                 "per_dim": per_dim_raw,
@@ -813,7 +871,7 @@ class SortResult:
         ri = info.get("rank_interval_95") or {}
         ci_txt = f" (95% rank CI: #{ri['lo']}–#{ri['hi']}, P_best={ri['p_best']:.1%})" if ri else ""
         lines.append(f"{info['id']} — rank #{info['rank']}/{info['n_items']}, P(best)={info['posterior']:.1%}{ci_txt}")
-        lines.append(f"  text: {info['text'].split(chr(10))[0][:100]}")
+        lines.append(f"  text: {_preview_line(info['text'], 100)}")
         if len(self.dims) > 1:
             dr = ", ".join(f"{d}=#{r}" for d, r in info["per_dim_ranks"].items())
             lines.append(f"  by question: {dr}")
@@ -933,7 +991,7 @@ class SortResult:
                 "rank_a": rank_a[iid],
                 "rank_b": rank_b[iid],
                 "delta": rank_a[iid] - rank_b[iid],  # positive = ranked higher in B
-                "text": self.items[idx_a[iid]].text.split("\n")[0][:80],
+                "text": _preview_line(self.items[idx_a[iid]].text, 80),
             }
             for iid in shared_ids
         ]
@@ -1023,46 +1081,64 @@ class SortResult:
         per_dim: dict[str, Coupled] = {}
         cfg_in = self.config if isinstance(self.config, dict) else {}
         other_cfg = other.config if isinstance(other.config, dict) else {}
-        coupling_method = str(cfg_in.get("coupling") or "auto")
+        raw_cm = cfg_in.get("coupling")
+        coupling_method = raw_cm.strip().lower() if isinstance(raw_cm, str) else "auto"
         if coupling_method not in VALID_COUPLINGS:
             coupling_method = "auto"
+        cfg_prior = _config_prior(cfg_in)
+        prior_kw = {"prior": cfg_prior} if cfg_prior is not None else {}
 
         for d in shared_dims:
             m = PairwiseMatrix(K)
             m_a = self.matrices[d]
             k_a = m_a.k
-            m.wins[:k_a, :k_a] += m_a.wins
-            m.n[:k_a, :k_a] += m_a.n
+            if k_a > 0:
+                m.wins[:k_a, :k_a] += m_a.wins
+                m.n[:k_a, :k_a] += m_a.n
 
             m_b = other.matrices[d]
-            idx_b = np.asarray(other_map, dtype=int)
-            m.wins[np.ix_(idx_b, idx_b)] += w * m_b.wins
-            m.n[np.ix_(idx_b, idx_b)] += w * m_b.n
+            if m_b.k > 0:
+                idx_b = np.asarray(other_map, dtype=int)
+                m.wins[np.ix_(idx_b, idx_b)] += w * m_b.wins
+                m.n[np.ix_(idx_b, idx_b)] += w * m_b.n
 
             matrices[d] = m
             eff_coupling = "bt" if (coupling_method == "pkpd" and not m.complete) else coupling_method
-            per_dim[d] = couple(m, eff_coupling)
+            if K == 0:
+                per_dim[d] = Coupled(np.empty(0, dtype=float), eff_coupling, log_strength=np.empty(0, dtype=float))
+            else:
+                per_dim[d] = couple(m, eff_coupling, **prior_kw)
 
-        norm = str(cfg_in.get("norm") or "z")
+        raw_norm = cfg_in.get("norm")
+        norm = raw_norm.strip().lower() if isinstance(raw_norm, str) else "z"
         if norm not in B.NORMALIZERS:
             norm = "z"
         use_weights = {d: self.weights[d] for d in shared_dims if d in self.weights}
-        blend = B.LinearBlend(weights=use_weights if len(use_weights) == len(shared_dims) else None, norm=norm)
-        fused, Z, w_arr = blend.fuse(per_dim, shared_dims)
+        if K == 0:
+            Z = np.empty((0, len(shared_dims)), dtype=float)
+            w_arr = np.array(
+                [float(use_weights.get(d, 1.0 / len(shared_dims))) for d in shared_dims], dtype=float
+            )
+            fused = Coupled(np.empty(0, dtype=float), "linear", log_strength=np.empty(0, dtype=float))
+        else:
+            blend = B.LinearBlend(weights=use_weights if len(use_weights) == len(shared_dims) else None, norm=norm)
+            fused, Z, w_arr = blend.fuse(per_dim, shared_dims)
         order = [int(i) for i in fused.order]
 
-        raw_tau = cfg_in.get("tau")
-        tau = 0.0 if raw_tau is None else float(raw_tau)
+        tau = _safe_num(cfg_in.get("tau"), 0.0)
         delta_explicit = cfg_in.get("delta_explicit")
         raw_delta = cfg_in.get("delta")
-        delta = (
-            _effective_delta(delta_explicit, K)
-            if "delta_explicit" in cfg_in
-            else (_effective_delta(None, K) if raw_delta is None else float(raw_delta))
-        )
+        if "delta_explicit" in cfg_in:
+            de_val = None if (delta_explicit is None or isinstance(delta_explicit, bool)) else _safe_num(delta_explicit, -1.0)
+            delta = _effective_delta(de_val if (de_val is not None and de_val >= 0.0) else None, K)
+        else:
+            rd_val = None if (raw_delta is None or isinstance(raw_delta, bool)) else _safe_num(raw_delta, -1.0)
+            delta = _effective_delta(None, K) if (rd_val is None or rd_val < 0.0) else rd_val
         top_p = float(fused.posterior.max()) if K else 0.0
         g = B.gap(fused.posterior) if K >= 2 else 1.0
-        if K == 1:
+        if K == 0:
+            abstained, reason = False, "empty"
+        elif K == 1:
             abstained, reason = False, "single item"
         elif top_p < tau:
             abstained, reason = True, f"top posterior {top_p:.3f} < tau {tau}"
@@ -1077,12 +1153,13 @@ class SortResult:
             obs_any |= m.observed
         n_pairs_obs = int(np.triu(obs_any, 1).sum())
 
-        usage_keys = ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "cost_usd", "judgments")
+        int_usage_keys = ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "judgments")
         u_self = self.usage if isinstance(self.usage, dict) else {}
         u_other = other.usage if isinstance(other.usage, dict) else {}
         merged_usage: dict[str, Any] = {
-            k: (u_self.get(k, 0) or 0) + (u_other.get(k, 0) or 0) for k in usage_keys
+            k: int(_safe_num(u_self.get(k), 0.0)) + int(_safe_num(u_other.get(k), 0.0)) for k in int_usage_keys
         }
+        merged_usage["cost_usd"] = _safe_num(u_self.get("cost_usd"), 0.0) + _safe_num(u_other.get("cost_usd"), 0.0)
         merged_usage["pairs"] = n_pairs_obs
         merged_usage["pairs_possible"] = total_pairs
 
@@ -1286,6 +1363,8 @@ class SortResult:
             if not isinstance(d, str) or not d.strip():
                 raise ValueError(f"dimensions[{idx_d}] must be a non-empty string, got {d!r}")
             dims.append(d)
+        if not dims:
+            raise ValueError("SortResult JSON 'dimensions' must be non-empty")
         if len(set(dims)) != len(dims):
             raise ValueError("duplicate dimension names in SortResult JSON")
         def _opt_dict(key: str) -> dict[str, Any]:
@@ -1314,6 +1393,9 @@ class SortResult:
         ranking_rows = _opt_list("ranking")
         audit_rows = _opt_list("audit")
         raw_meta = _opt_list("meta")
+
+        cfg_prior = _config_prior(cfg_map)
+        prior_kw = {"prior": cfg_prior} if cfg_prior is not None else {}
 
         matrices: dict[str, PairwiseMatrix] = {}
         per_dim: dict[str, Coupled] = {}
@@ -1392,10 +1474,14 @@ class SortResult:
                         m.n[ej, ei] += wv
             matrices[d] = m
             method = coupling_map.get(d, "bt")
-            eff_method = method if isinstance(method, str) and method in VALID_COUPLINGS else "bt"
+            norm_method = method.strip().lower() if isinstance(method, str) else "bt"
+            eff_method = norm_method if norm_method in VALID_COUPLINGS else "bt"
             if eff_method == "pkpd" and not m.complete:
                 eff_method = "bt"
-            per_dim[d] = couple(m, eff_method)
+            if K == 0:
+                per_dim[d] = Coupled(np.empty(0, dtype=float), eff_method, log_strength=np.empty(0, dtype=float))
+            else:
+                per_dim[d] = couple(m, eff_method, **prior_kw)
 
         weights: dict[str, float] = {}
         for d, v in raw_bw.items():
@@ -1408,11 +1494,73 @@ class SortResult:
             if not math.isfinite(fv):
                 raise ValueError(f"blend_weights[{d!r}] must be a finite number, got {v!r}")
             weights[str(d)] = fv
-        norm = cfg_map.get("norm", "z")
-        blend = B.LinearBlend(weights=weights or None, norm=norm if isinstance(norm, str) and norm in B.NORMALIZERS else "z")
-        fused, Z, w_arr = blend.fuse(per_dim, dims)
+        raw_norm = cfg_map.get("norm", "z")
+        norm = raw_norm.strip().lower() if isinstance(raw_norm, str) else "z"
+        if K == 0:
+            Z = np.empty((0, len(dims)), dtype=float)
+            w_arr = np.array([weights.get(d, 1.0 / len(dims)) for d in dims], dtype=float)
+            fused = Coupled(np.empty(0, dtype=float), str(data.get("fusion", "linear")), log_strength=np.empty(0, dtype=float))
+        else:
+            blend = B.LinearBlend(weights=weights or None, norm=norm if norm in B.NORMALIZERS else "z")
+            fused, Z, w_arr = blend.fuse(per_dim, dims)
         if not weights:
             weights = {d: float(x) for d, x in zip(dims, w_arr)}
+
+        meta_fields = {f.name for f in fields(B.MetaResult)}
+        metas: list[Any] = []
+        meta_pairs: list[tuple[int, int]] = []
+        for m in raw_meta:
+            if isinstance(m, dict) and isinstance(m.get("kind"), str):
+                kw_m = {k: v for k, v in m.items() if k in meta_fields}
+                for list_field in ("candidates", "probs", "raw"):
+                    if list_field in kw_m and not isinstance(kw_m[list_field], list):
+                        kw_m[list_field] = []
+                if "changed" in kw_m:
+                    kw_m["changed"] = bool(kw_m["changed"])
+                m_obj = B.MetaResult(**kw_m)
+                metas.append(m_obj)
+            elif isinstance(m, B.MetaResult):
+                m_obj = m
+                metas.append(m_obj)
+            else:
+                continue
+            if m_obj.kind == "pairwise-meta":
+                for pair in m_obj.candidates:
+                    if (
+                        isinstance(pair, (list, tuple))
+                        and len(pair) == 2
+                        and not isinstance(pair[0], (bool, float))
+                        and not isinstance(pair[1], (bool, float))
+                    ):
+                        try:
+                            pa, pb = int(pair[0]), int(pair[1])
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= pa < K and 0 <= pb < K and pa != pb:
+                            meta_pairs.append((pa, pb))
+            elif m_obj.kind == "meta" and len(m_obj.candidates) >= 2:
+                valid_c = []
+                for c_idx in m_obj.candidates:
+                    if not isinstance(c_idx, (bool, float)):
+                        try:
+                            ci = int(c_idx)
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= ci < K:
+                            valid_c.append(ci)
+                if len(valid_c) >= 2:
+                    meta_pairs.extend((valid_c[0], o) for o in valid_c[1:])
+
+        fused_cids = B._merge_component_ids(fused.component_ids, meta_pairs) if meta_pairs else fused.component_ids
+        if fused_cids is not fused.component_ids:
+            fused = Coupled(
+                fused.posterior,
+                fused.method,
+                log_strength=fused.log_strength,
+                stderr=fused.stderr,
+                cov=fused.cov,
+                component_ids=fused_cids,
+            )
 
         id_to_idx = {it.id: i for i, it in enumerate(items)}
         saved_ls = data.get("fused_log_strength")
@@ -1471,19 +1619,6 @@ class SortResult:
         else:
             order = [int(i) for i in fused.order]
 
-        meta_fields = {f.name for f in fields(B.MetaResult)}
-        metas: list[Any] = []
-        for m in raw_meta:
-            if isinstance(m, dict) and isinstance(m.get("kind"), str):
-                kw_m = {k: v for k, v in m.items() if k in meta_fields}
-                for list_field in ("candidates", "probs", "raw"):
-                    if list_field in kw_m and not isinstance(kw_m[list_field], list):
-                        kw_m[list_field] = []
-                if "changed" in kw_m:
-                    kw_m["changed"] = bool(kw_m["changed"])
-                metas.append(B.MetaResult(**kw_m))
-            elif isinstance(m, B.MetaResult):
-                metas.append(m)
         return cls(
             items=items,
             dims=dims,
