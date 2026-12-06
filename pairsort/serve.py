@@ -400,7 +400,7 @@ def handle_compare(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError("request body must be a JSON object")
     if "a" not in body or "b" not in body:
         raise ValueError("'a' and 'b' are required")
-    max_cost, _ = _per_request_caps(backend, body)
+    max_cost, max_req = _per_request_caps(backend, body)
     q = str(body.get("question") or "Which is better?")
     p = compare(
         body["a"],
@@ -409,6 +409,7 @@ def handle_compare(backend: JudgeBackend, body: dict) -> dict:
         judge=backend,
         objective=str(body.get("objective") or ""),
         max_cost_usd=max_cost,
+        max_requests=max_req,
     )
     verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
     return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}

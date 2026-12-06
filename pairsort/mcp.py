@@ -39,7 +39,7 @@ def handle_rpc_message(
     if "id" not in msg:
         return None
     req_id = msg.get("id")
-    params = msg.get("params") or {}
+    raw_params = msg.get("params")
     if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
         return None
 
@@ -48,6 +48,15 @@ def handle_rpc_message(
 
     def err(code: int, message: str) -> dict[str, Any]:
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+    if not isinstance(method, str) or not method:
+        return err(-32600, "Invalid Request: 'method' must be a non-empty string")
+    if raw_params is None:
+        params: dict[str, Any] = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        return err(-32602, f"Invalid params: expected object, got {type(raw_params).__name__}")
 
     if method == "initialize":
         client_ver = params.get("protocolVersion") or PROTOCOL_VERSION
@@ -97,8 +106,10 @@ def handle_rpc_message(
                 "isError": True,
             })
         except Exception as exc:  # noqa: BLE001 — surface cleanly as MCP tool error
+            err_obj = {"error": str(exc)}
             return ok({
-                "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                "content": [{"type": "text", "text": json.dumps(err_obj, ensure_ascii=False, allow_nan=False)}],
+                "structuredContent": err_obj,
                 "isError": True,
             })
     return err(-32601, f"Method not found: {method!r}")
@@ -125,7 +136,9 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
                 headers[k.strip().lower()] = v.strip()
             cur = stream.readline()
         length = int(headers.get("content-length", "0"))
-        if length <= 0:
+        if length < 0:
+            raise ValueError(f"negative Content-Length header: {length}")
+        if length == 0:
             continue
         if length > MAX_MESSAGE_BYTES:
             raise ValueError(f"Content-Length {length} exceeds maximum allowed {MAX_MESSAGE_BYTES} bytes")

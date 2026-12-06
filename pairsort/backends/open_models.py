@@ -87,8 +87,11 @@ def fetch_decision_index(
         try:
             r = httpx.get(url, timeout=timeout, follow_redirects=True)
             r.raise_for_status()
-            rows = [item["row"] for item in r.json().get("rows", [])]
-        except (httpx.HTTPError, OSError, ValueError) as exc:
+            payload = r.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("rows", []), list):
+                raise ValueError(f"unexpected leaderboard response type {type(payload).__name__}")
+            rows = [item["row"] for item in payload.get("rows", []) if isinstance(item, dict) and isinstance(item.get("row"), dict)]
+        except (httpx.HTTPError, OSError, ValueError, TypeError) as exc:
             raise BackendUnavailable(f"failed to fetch Jev Decision Index from Hugging Face: {exc}") from exc
         if not rows:
             break

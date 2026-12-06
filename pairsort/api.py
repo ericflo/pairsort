@@ -533,10 +533,11 @@ def compare(
     key: Callable[[Any], Any] | None = None,
     cache=True,
     max_cost_usd: float | None = None,
+    max_requests: int | None = None,
 ) -> float:
     """P(``a`` is better than ``b``), asked in both orders in one batched call and averaged (position bias cancels)."""
     owns_backend = not isinstance(judge, JudgeBackend)
-    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
+    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     from .pairwise import symmetrize
 
     ta, tb = _text_of(a, key=key), _text_of(b, key=key)
@@ -566,10 +567,11 @@ async def acompare(
     key: Callable[[Any], Any] | None = None,
     cache=True,
     max_cost_usd: float | None = None,
+    max_requests: int | None = None,
 ) -> float:
     """Async counterpart to :func:`compare`."""
     owns_backend = not isinstance(judge, JudgeBackend)
-    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd)
+    j = as_judge(judge, model=model, cache=cache, max_cost_usd=max_cost_usd, max_requests=max_requests)
     from .pairwise import symmetrize
 
     ta, tb = _text_of(a, key=key), _text_of(b, key=key)
@@ -694,10 +696,19 @@ def _reconstruct_profile_for_insert(result: SortResult, explicit_profile):
     if explicit_profile is not None:
         return explicit_profile
     temps = result.config.get("temperatures")
-    if isinstance(temps, dict) and any(abs(float(v) - 1.0) > 1e-9 for v in temps.values() if v is not None):
+    has_temps = isinstance(temps, dict) and any(abs(float(v) - 1.0) > 1e-9 for v in temps.values() if v is not None)
+    raw_bw = result.config.get("profile_blend_weights")
+    has_bw = isinstance(raw_bw, dict) and bool(raw_bw)
+    raw_bias = result.config.get("profile_blend_bias", 0.0)
+    has_bias = raw_bias is not None and float(raw_bias) != 0.0
+    if has_temps or has_bw or has_bias:
         from .calibrate import Profile
 
-        return Profile(temperatures={str(k): float(v) for k, v in temps.items() if v is not None})
+        return Profile(
+            temperatures={str(k): float(v) for k, v in (temps or {}).items() if v is not None},
+            blend_weights={str(k): float(v) for k, v in (raw_bw or {}).items() if v is not None},
+            blend_bias=float(raw_bias) if raw_bias is not None else 0.0,
+        )
     return None
 
 
@@ -1033,6 +1044,7 @@ class Sorter:
             key=self._opts.get("key"),
             cache=self._cache,
             max_cost_usd=self._opts.get("max_cost_usd"),
+            max_requests=self._opts.get("max_requests"),
         )
 
     async def acompare(self, a, b, question: str | None = None) -> float:
@@ -1046,6 +1058,7 @@ class Sorter:
             key=self._opts.get("key"),
             cache=self._cache,
             max_cost_usd=self._opts.get("max_cost_usd"),
+            max_requests=self._opts.get("max_requests"),
         )
 
 

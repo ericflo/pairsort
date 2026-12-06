@@ -256,6 +256,10 @@ def bradley_terry(
     """
     if prior < 0.0 or not math.isfinite(prior):
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
+    if int(max_iter) < 1:
+        raise ValueError(f"max_iter must be >= 1, got {max_iter!r}")
+    if not math.isfinite(float(tol)) or float(tol) <= 0.0:
+        raise ValueError(f"tol must be finite and positive, got {tol!r}")
     m = _as_matrix(m)
     K = m.k
     if K == 0:
@@ -399,12 +403,16 @@ def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
     ``sum_i p_i = 1``. Exact on consistent matrices (complete or sparse) and
     strictly positive even on strongly inconsistent cycles.
     """
+    if prior < 0.0 or not math.isfinite(prior):
+        raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
     m = _as_matrix(m)
     K = m.k
     if K == 0:
         raise ValueError("cannot couple an empty matrix")
     if K == 1:
         return Coupled(np.ones(1), "wlw", log_strength=np.zeros(1))
+    if float(m.n.sum()) <= 0.0:
+        return Coupled(np.full(K, 1.0 / K), "wlw", log_strength=np.zeros(K))
 
     P = m.P
     N = m.n.copy()
@@ -464,9 +472,12 @@ def couple(m, method: str = "auto", eps: float = EPS, max_pkpd_k: int = 12, **kw
     """
     m = _as_matrix(m)
     if method == "auto":
-        P = m.P[m.observed]
-        hard = P.size and float(np.mean((P < 0.02) | (P > 0.98))) > 0.5  # mostly near-certain votes: Eq. 7 saturates
-        method = "pkpd" if (m.complete and m.k <= max_pkpd_k and not hard) else "bt"
+        if m.k <= max_pkpd_k and m.complete:
+            P = m.P[m.observed]
+            hard = P.size and float(np.mean((P < 0.02) | (P > 0.98))) > 0.5  # mostly near-certain votes: Eq. 7 saturates
+            method = "bt" if hard else "pkpd"
+        else:
+            method = "bt"
     if method == "pkpd":
         return pkpd(m, eps=eps)
     if method == "bt":

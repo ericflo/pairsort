@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 286 passing (`pytest`, offline, ~6.7 s).
+- **Tests**: 291 passing (`pytest`, offline, ~6.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -242,6 +242,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `serve.py` & `docs/judges.md`: added OpenAI/vLLM-compatible `GET /v1/models` endpoint (interoperating zero-config with `VLLMJudge`), surfaced `diagnostics.label_mass` from underlying backends in `handle_systemone()` and `handle_decisions()`, hardened `handle_systemone` non-dict `noul` criteria & `handle_decisions` `type: null`, and made `handle_estimate()` safe against explicit JSON `null` optional fields.
   - `calibrate.py`: made `nll()`, `brier()`, and `brier_skill_score()` filter non-finite pairs consistently with `fit_temperature()`/`reliability()`; validated `blend_weights`, `blend_bias`, and `meta` in `Profile.load()`; validated `cv_folds >= 1` and honored explicit `cv_folds=1` in `calibrate_profile()`.
   - `io.py` & `sorter.py`: enabled `labels_of()` to read top-level numeric CSV/TSV columns (`id,text,overall`) with safe non-numeric/blank handling and stripped `csv.DictReader` ragged `None` keys; guarded `PairSorter._fuse()` against completely mismatched `Profile.blend_weights` (warns and falls back instead of silently collapsing rankings to uniform `1/K` ties) (`286` tests passing).
+- **Cycle 40 — Lossless Calibrated Profile Persistence on `insert`, `compare` Request Caps, MCP JSON-RPC Hardening & `couple("auto")` Short-Circuit**:
+  - `sorter.py` & `api.py`: persisted calibrated `profile_blend_weights` and `profile_blend_bias` in `SortResult.config` and restored them losslessly in `_reconstruct_profile_for_insert()`, so `sort(..., profile=prof) -> save() -> load() -> insert()` preserves learned Option-A fusion weights intact.
+  - `api.py` & `serve.py`: added `max_requests` circuit breaker to `compare()` / `acompare()`, forwarded from `Sorter.compare()`/`acompare()` and `serve.py:handle_compare()`.
+  - `mcp.py`: hardened JSON-RPC 2.0 compliance — non-string `method` returns `-32600`, non-dict `params` returns `-32602` (preventing server crash), negative `Content-Length` returns `-32700`, and `tools/call` errors emit `structuredContent` with `allow_nan=False`.
+  - `couple.py` & `backends/open_models.py`: short-circuited `m.k <= max_pkpd_k and m.complete` before allocating `m.P` in `couple(..., "auto")` (eliminating $O(K^2)$ transient allocations on sparse/large-$K$ rounds); added `max_iter`/`tol`/`prior` validation and empty-graph fast path in `bradley_terry`/`wlw`; guarded `fetch_decision_index()` against malformed non-dict JSON payloads (`291` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -250,4 +255,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 39).
+Last commit: see `git log -1` (Audit cycle 40).

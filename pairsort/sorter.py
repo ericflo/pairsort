@@ -520,6 +520,10 @@ class PairSorter:
             "delta": _effective_delta(self.delta, K),
             "delta_explicit": self.delta,
         }
+        if self.profile.blend_weights and any(d in self.profile.blend_weights for d in self.dims):
+            cfg["profile_blend_weights"] = {d: float(self.profile.blend_weights[d]) for d in self.dims if d in self.profile.blend_weights}
+            if self.profile.blend_bias:
+                cfg["profile_blend_bias"] = float(self.profile.blend_bias)
         root_backend = getattr(self.backend, "_inner", self.backend)
         if hasattr(root_backend, "disagreement_summary"):
             cfg["jury_disagreement"] = root_backend.disagreement_summary()
