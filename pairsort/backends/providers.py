@@ -8,14 +8,10 @@ dependency) — no provider SDKs required — with both synchronous and native
 
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import os
-import random
 import re
-import threading
-import time
 from dataclasses import dataclass
 
 import httpx
@@ -343,7 +339,10 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self._extra_headers = dict(extra_headers or {})
         self._extra_body = dict(extra_body or {})
         self._is_local = is_local
-        self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
+        if mode == "auto" and self._is_openai_reasoning():
+            self._logprobs_ok: bool | None = False  # OpenAI reasoning models don't support logprobs; skip failing probe
+        else:
+            self._logprobs_ok = None if mode == "auto" else (mode == "logprobs")
 
     def _is_openai_reasoning(self) -> bool:
         bare = self.model.strip().lower().split("/")[-1]
@@ -436,8 +435,11 @@ class OpenAICompatJudge(_HTTPJudgeBase):
 
     def _verbal_body(self, prompt: str, n_options: int = 2) -> dict:
         body = self._base_body(SYSTEM_VERBAL, prompt)
-        tok_key = "max_completion_tokens" if self._is_openai_reasoning() else "max_tokens"
-        body[tok_key] = max(160, 24 * n_options + 64)
+        if self._is_openai_reasoning():
+            body.setdefault("reasoning_effort", "low")
+            body["max_completion_tokens"] = max(512, 24 * n_options + 256)
+        else:
+            body["max_tokens"] = max(160, 24 * n_options + 64)
         return body
 
     def _via_logprobs(self, prompt: str, letters: str) -> dict[str, float] | None:

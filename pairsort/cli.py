@@ -99,7 +99,7 @@ def _dims(args, extra=None) -> list[Dimension]:
         out = []
         for spec in specs:
             name, sep, q = spec.partition("=")
-            m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::(\d+(?:\.\d+)?))?", name.strip()) if sep else None
+            m = re.fullmatch(r"([A-Za-z_][\w-]*)(?::(-?\d+(?:\.\d+)?))?", name.strip()) if sep else None
             if m and q.strip():  # name="Which ...?"  or  name:WEIGHT="Which ...?"
                 out.append(Dimension(m[1], q.strip().strip('"'), weight=float(m[2] or 1)))
             elif not sep and not re.search(r"\s|\?", spec.strip()):
@@ -280,7 +280,8 @@ def _summary(res) -> None:
     dim, u = "\033[2m", res.usage
     if len(res.dims) > 1:
         shares = res.shares()
-        print("blend: " + " + ".join(f"{d} {round(100 * shares[d])}%" for d in res.dims)
+        parts = [f"{('-' if res.weights.get(d, 1.0) < 0 else '')}{d} {round(100 * shares[d])}%" for d in res.dims]
+        print("blend: " + " + ".join(parts)
               + f"{dim}   (weight a question with name:2=\"...\"){chr(27)}[0m")
     c = u.get("cost_usd") or 0
     cost = (f", ${c:.4f}" if c >= 0.01 else f", ${c:.6f}") if c >= 5e-7 else ""

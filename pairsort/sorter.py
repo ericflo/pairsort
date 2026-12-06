@@ -389,6 +389,45 @@ class SortResult:
             }
         return out
 
+    def tiers(self, *, level: float = 0.95) -> list[dict[str, Any]]:
+        """Group items into statistically-distinguishable equivalence tiers (Chatbot-Arena style).
+
+        Walks the ranking best-first: items stay in the current tier as long as the
+        ``level`` Laplace confidence interval on ``P(tier_leader beats item)`` overlaps
+        0.5 (``lo <= 0.5``). Once ``lo > 0.5`` (statistically significant separation), a
+        new tier begins.
+        """
+        if not (0.0 < level < 1.0):
+            raise ValueError(f"level must be in (0, 1), got {level!r}")
+        if not self.order:
+            return []
+        out: list[dict[str, Any]] = []
+        leader = self.order[0]
+        cur_indices = [leader]
+        cur_ranks = [1]
+        for rank_pos, idx in enumerate(self.order[1:], 2):
+            _, lo, _ = self.win_prob(leader, idx, ci=True, level=level)
+            if lo > 0.5:
+                out.append({
+                    "tier": len(out) + 1,
+                    "ids": [self.items[i].id for i in cur_indices],
+                    "ranks": list(cur_ranks),
+                    "leader_posterior": round(float(self.fused.posterior[leader]), 5),
+                })
+                leader = idx
+                cur_indices = [idx]
+                cur_ranks = [rank_pos]
+            else:
+                cur_indices.append(idx)
+                cur_ranks.append(rank_pos)
+        out.append({
+            "tier": len(out) + 1,
+            "ids": [self.items[i].id for i in cur_indices],
+            "ranks": list(cur_ranks),
+            "leader_posterior": round(float(self.fused.posterior[leader]), 5),
+        })
+        return out
+
     def explain(self, item: str | int | None = None, *, top_k: int = 5) -> dict[str, Any]:
         """Structured explanation of why an item (or the overall ranking) landed where it did.
 
@@ -446,6 +485,7 @@ class SortResult:
                 "abstained": self.abstained,
                 "reason": self.reason,
                 "top2": top2_info,
+                "tiers_95": self.tiers(level=0.95),
                 "diagnostics": self.diagnostics(),
                 "biggest_upsets": upsets[:top_k],
             }
@@ -557,6 +597,9 @@ class SortResult:
                 f"{d}={v:.1%}" if v is not None else f"{d}=n/a" for d, v in diag["intransitivity_rate"].items()
             )
             lines.append(f"  intransitivity: {intr}")
+            if info.get("tiers_95"):
+                tier_str = " | ".join(f"T{t['tier']}: {', '.join(t['ids'][:5])}" + ("…" if len(t["ids"]) > 5 else "") for t in info["tiers_95"][:5])
+                lines.append(f"  95% confidence tiers ({len(info['tiers_95'])}): {tier_str}")
             if info["biggest_upsets"]:
                 lines.append("  biggest upsets (observed vs coupled):")
                 for u in info["biggest_upsets"]:
@@ -1195,10 +1238,11 @@ class PairSorter:
 
     def _fuse(self, per_dim):
         rel = {d.name: float(d.weight) for d in self.dimensions}
+        has_custom_rel = len(set(rel.values())) > 1 or any(v != 1.0 for v in rel.values())
         blend = B.LinearBlend(
             weights=self.profile.blend_weights or None,
             bias=self.profile.blend_bias,
-            relative=rel if len(set(rel.values())) > 1 else None,
+            relative=rel if has_custom_rel else None,
             norm=self.norm,
         )
         return blend.fuse(per_dim, self.dims)

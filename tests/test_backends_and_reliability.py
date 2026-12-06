@@ -40,7 +40,7 @@ def test_jev_wire_retries_on_httpx_timeout_and_retry_after(monkeypatch):
             )
 
     monkeypatch.setattr(j, "_http", lambda: FakeClient())
-    monkeypatch.setattr("pairsort.backends.jev.time.sleep", lambda s: None)
+    monkeypatch.setattr("pairsort.backends._http.time.sleep", lambda s: None)
     ans = j.system_one("state", {"q": Choice("Which?", {"A": "x", "B": "y"})})
     assert len(attempts) == 3
     assert ans["q"]["A"] == pytest.approx(0.8, rel=1e-4)
@@ -69,7 +69,7 @@ def test_openrouter_retries_on_httpx_connect_error(monkeypatch):
             )
 
     monkeypatch.setattr(j, "_http", lambda: FakeClient())
-    monkeypatch.setattr("pairsort.backends.providers.time.sleep", lambda s: None)
+    monkeypatch.setattr("pairsort.backends._http.time.sleep", lambda s: None)
     ans = j.system_one("s", {"q": Choice("Which?", {"A": "x", "B": "y"})})["q"]
     assert len(calls) == 2 and ans["A"] == pytest.approx(0.9, rel=1e-3)
 

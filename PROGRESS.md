@@ -21,7 +21,7 @@ _Last updated: 2026-12-05_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 128 passing (`pytest`, offline, ~4.6 s).
+- **Tests**: 132 passing (`pytest`, offline, ~5.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -123,6 +123,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `couple.py`: fixed `bradley_terry(..., prior=0.0)` on disconnected comparison graphs by pinning component nullspaces cleanly without repeated `LinAlgError` fallback retries.
   - `io.py`: switched file reads to `utf-8-sig` (Excel/Windows BOM safe), skipped blank CSV/TSV rows, and added native `.tsv` support.
   - `backends/providers.py`, `backends/__init__.py`, `api.py`: added 4 zero-dependency OpenAI-compatible presets — `hf-router` (alias `huggingface`, Hugging Face Inference Providers via `HF_TOKEN`), `deepinfra`, `nebius`, and `perplexity` (`128` tests passing).
+- **Cycle 10 — Negative Dimension Weights, Statistical Equivalence Tiers, OpenAI Reasoning Hardening & Zero-Hygiene Sweep**:
+  - `sorter.py` & `cli.py`: fixed silent sign-drop bug in `PairSorter._fuse()` when dimensions carried equal negative weights (e.g. `weight=-1.0` to minimize cost/risk), added signed weight parsing (`cost:-1="Which costs more?"`) and signed blend-footer display in CLI.
+  - `sorter.py`: added Chatbot-Arena-style statistical equivalence clustering via `SortResult.tiers(level=0.95)` (sequential Laplace CI separation from each tier leader) and integrated `tiers_95` into `SortResult.explain()` and `explain_text()`.
+  - `backends/providers.py`: hardened OpenAI reasoning models (`o1`/`o3`/`o4`/`gpt-5`) by skipping wasted failing `logprobs` probes in `auto` mode, setting `reasoning_effort="low"`, and allocating `max_completion_tokens >= 512` so hidden reasoning tokens don't starve verbal JSON probabilities.
+  - Hygiene & packaging: removed all 5 leftover unused imports (`0` unused imports, `0` missing public return annotations, `0` deprecation warnings), verified clean 143 KB wheel / 163 KB sdist build with `uv build`, and added adversarial fuzz regressions (`132` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -131,4 +136,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 9).
+Last commit: see `git log -1` (Audit cycle 10).
