@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 421 passing (`pytest`, offline, ~10.5 s).
+- **Tests**: 426 passing (`pytest`, offline, ~10.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -375,6 +375,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 79 — Cancellation-Free Sparse Bradley–Terry Engine, Disconnected `wlw(..., prior=0.0)` Fix & Cache Stats Parity**:
   - `couple.py`: upgraded `bradley_terry()` to exact cancellation-free sparse-edge `_bt_loglik_edges()` and `_bt_grad_hess_edges()` (eliminating IEEE-754 cancellation and premature Hessian underflow on separable `|diff| >= 37` pairs while delivering a **4.1× end-to-end speedup** at `K = 500`, `46.8 ms -> 11.4 ms`, plus sparse Fisher `info` for `K > 2048`); fixed rank-deficient KKT blow-up in `wlw(..., prior=0.0)` on disconnected graphs by solving each connected component independently with mass `|c| / K` and setting `component_ids`.
   - `blend.py` & `cli.py`: upgraded `_laplace_pairwise_update()` objective, gradient, and curvature to cancellation-free identities and routed `_pairwise_meta_post()` through `_check_meta_weight()`; shared `_iter_cache_entries()` between `pairsort cache stats` and `clear` so `stats` strictly counts non-symlink bucket entries and rejects non-directory paths (`421` tests passing).
+- **Cycle 80 — Atomic Concurrent `max_requests` Reservations, Fail-Fast Async Gathering, Failover Cap Preservation & Cross-Loop Teardown**:
+  - `backends/base.py`: eliminated concurrent `max_requests` overshoot in `system_one()` / `asystem_one()` / `system_one_many()` / `asystem_one_many()` via atomic `Usage._unrecorded_inflight` + `_BUDGET_SLOT_CUR` ContextVar handoff inside `Usage.lock` (zero overshoot window, zero double-counting window, zero leaked slots on errors/cancellation); added Python 3.10+ structured-concurrency `_gather_fail_fast()` so sibling async tasks are cancelled and drained immediately on failure instead of running as orphaned background requests.
+  - `backends/openrouter.py`, `backends/jev.py` & `backends/_http.py`: preserved and propagated `max_cost_usd` / `max_requests` across `FallbackJudge` failover and emitted accurate non-OpenRouter unavailable reasons; normalized `OPENROUTER_BASE_URL` via `_strip_v1_suffix()` in `OpenRouterJevJudge`; validated `max_questions_per_request >= 1` (non-bool int) in `JevWireJudge`; made `_HTTPJudgeBase.aclose()` skip closing `AsyncClient`s bound to a different live event loop (`426` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -382,4 +385,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 79).
+Last commit: see `git log -1` (Audit cycle 80).

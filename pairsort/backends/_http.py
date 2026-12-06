@@ -115,7 +115,11 @@ class _HTTPJudgeBase(JudgeBackend):
         if self._aclient is not None:
             client, prev_loop = self._aclient, self._aclient_loop
             self._aclient, self._aclient_loop = None, None
-            if not client.is_closed and (prev_loop is None or not prev_loop.is_closed()):
+            try:
+                cur_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                cur_loop = None
+            if not client.is_closed and (prev_loop is None or (prev_loop is cur_loop and not prev_loop.is_closed())):
                 await client.aclose()
 
     def _post_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:

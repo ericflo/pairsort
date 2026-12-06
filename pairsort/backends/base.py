@@ -42,6 +42,22 @@ import numpy as np
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _MEM_CACHE_MAX = 8192
 _SKIP_CACHE_CUR: contextvars.ContextVar[bool] = contextvars.ContextVar("_pairsort_skip_cache", default=False)
+_BUDGET_SLOT_CUR: contextvars.ContextVar[tuple["Usage", list[bool]] | None] = contextvars.ContextVar(
+    "_pairsort_budget_slot", default=None
+)
+
+
+async def _gather_fail_fast(coros: list[Any]) -> list[Any]:
+    """Run coroutines concurrently, cancelling and draining siblings on the first failure (Python 3.10+)."""
+    tasks = [asyncio.create_task(c) for c in coros]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class BackendUnavailable(RuntimeError):
@@ -105,9 +121,11 @@ class Usage:
     output_tokens: int = 0
     cost_usd: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    _unrecorded_inflight: int = field(default=0, repr=False, compare=False)
 
     def add(self, **kw) -> None:
         with self.lock:
+            req_inc = 0
             for k, v in kw.items():
                 if k == "cost_usd":
                     try:
@@ -117,7 +135,16 @@ class Usage:
                     if not math.isfinite(fv) or fv < 0.0:
                         continue
                     v = fv
+                elif k == "requests":
+                    req_inc = int(v)
                 setattr(self, k, getattr(self, k) + v)
+            if req_inc > 0:
+                # Atomically hand off this invocation's in-flight request reservation to usage.requests
+                # under the same lock so concurrent workers see zero overshoot and zero double-counting.
+                cur = _BUDGET_SLOT_CUR.get()
+                if cur is not None and cur[0] is self and cur[1][0]:
+                    cur[1][0] = False
+                    self._unrecorded_inflight = max(0, self._unrecorded_inflight - 1)
 
     def as_dict(self) -> dict[str, Any]:
         with self.lock:
@@ -248,15 +275,50 @@ class JudgeBackend(ABC):
     def _check_budget(self) -> None:
         if self.max_cost_usd is None and self.max_requests is None:
             return
-        u = self.usage.as_dict()
-        if self.max_cost_usd is not None and u["cost_usd"] >= self.max_cost_usd:
+        with self.usage.lock:
+            cost = self.usage.cost_usd
+            effective_req = self.usage.requests + self.usage._unrecorded_inflight
+        if self.max_cost_usd is not None and cost >= self.max_cost_usd:
             raise BudgetExceededError(
-                f"{self.name}: cost ${u['cost_usd']:.6f} reached max_cost_usd=${self.max_cost_usd:.6f}"
+                f"{self.name}: cost ${cost:.6f} reached max_cost_usd=${self.max_cost_usd:.6f}"
             )
-        if self.max_requests is not None and u["requests"] >= self.max_requests:
+        if self.max_requests is not None and effective_req >= self.max_requests:
             raise BudgetExceededError(
-                f"{self.name}: requests {u['requests']} reached max_requests={self.max_requests}"
+                f"{self.name}: requests {effective_req} reached max_requests={self.max_requests}"
             )
+
+    def _reserve_budget_slot(self) -> tuple[contextvars.Token, Usage, list[bool]] | None:
+        """Atomically check spend/request caps and reserve an in-flight request slot when ``max_requests`` is set."""
+        if self.max_cost_usd is None and self.max_requests is None:
+            return None
+        usage = self.usage
+        with usage.lock:
+            if self.max_cost_usd is not None and usage.cost_usd >= self.max_cost_usd:
+                raise BudgetExceededError(
+                    f"{self.name}: cost ${usage.cost_usd:.6f} reached max_cost_usd=${self.max_cost_usd:.6f}"
+                )
+            if self.max_requests is not None:
+                effective_req = usage.requests + usage._unrecorded_inflight
+                if effective_req >= self.max_requests:
+                    raise BudgetExceededError(
+                        f"{self.name}: requests {effective_req} reached max_requests={self.max_requests}"
+                    )
+                usage._unrecorded_inflight += 1
+                slot = [True]
+                tok = _BUDGET_SLOT_CUR.set((usage, slot))
+                return tok, usage, slot
+        return None
+
+    @staticmethod
+    def _release_budget_slot(reservation: tuple[contextvars.Token, Usage, list[bool]] | None) -> None:
+        if reservation is None:
+            return
+        tok, usage, slot = reservation
+        _BUDGET_SLOT_CUR.reset(tok)
+        with usage.lock:
+            if slot[0]:
+                slot[0] = False
+                usage._unrecorded_inflight = max(0, usage._unrecorded_inflight - 1)
 
     # ---- the one method adapters implement ------------------------------
     @abstractmethod
@@ -316,13 +378,14 @@ class JudgeBackend(ABC):
                 return normalized
 
             def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
-                self._check_budget()
+                reservation = self._reserve_budget_slot()
                 tok = _SKIP_CACHE_CUR.set(False)
                 try:
                     raw = self._answer(state, chunk)
                     skip_cache = _SKIP_CACHE_CUR.get()
                 finally:
                     _SKIP_CACHE_CUR.reset(tok)
+                    self._release_budget_slot(reservation)
                 # Persist each chunk immediately so paid answers survive mid-batch errors/budget limits.
                 normalized = _cache_chunk(chunk, raw, persist=not skip_cache)
                 self.usage.add(questions=len(normalized))
@@ -399,13 +462,14 @@ class JudgeBackend(ABC):
 
             async def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 async with sem:
-                    self._check_budget()
+                    reservation = self._reserve_budget_slot()
                     tok = _SKIP_CACHE_CUR.set(False)
                     try:
                         res = await self._aanswer(state, chunk)
                         skip_cache = _SKIP_CACHE_CUR.get()
                     finally:
                         _SKIP_CACHE_CUR.reset(tok)
+                        self._release_budget_slot(reservation)
                     normalized: dict[str, dict[str, float]] = {}
                     for k, q in chunk.items():
                         if k not in res:
@@ -420,7 +484,7 @@ class JudgeBackend(ABC):
             if len(chunks) == 1:
                 results = [await _run_chunk(chunks[0])]
             else:
-                results = list(await asyncio.gather(*(_run_chunk(c) for c in chunks)))
+                results = await _gather_fail_fast([_run_chunk(c) for c in chunks])
 
             for res in results:
                 for k, norm in res.items():
@@ -438,7 +502,7 @@ class JudgeBackend(ABC):
         if len(requests) <= 1:
             return [await self.asystem_one(s, q) for s, q in requests]
         sem = asyncio.Semaphore(max(1, self.max_concurrency))
-        return list(await asyncio.gather(*(self.asystem_one(s, q, _sem=sem) for s, q in requests)))
+        return await _gather_fail_fast([self.asystem_one(s, q, _sem=sem) for s, q in requests])
 
     async def ajudge(self, state, question, candidates) -> np.ndarray:
         """Async counterpart to :meth:`judge`."""

@@ -94,6 +94,8 @@ class JevWireJudge(_HTTPJudgeBase):
             raw_base = raw_base[: -len(path)]
         elif path.startswith("/v1/") and raw_base.endswith("/v1"):
             raw_base = raw_base[:-3]
+        if isinstance(max_questions_per_request, bool) or not isinstance(max_questions_per_request, int) or max_questions_per_request < 1:
+            raise ValueError(f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}")
         self.base_url = raw_base
         self.path = path
         self.model = model

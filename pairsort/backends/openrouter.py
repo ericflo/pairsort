@@ -22,7 +22,7 @@ import re
 import threading
 
 from .base import BackendUnavailable, Choice, JudgeBackend
-from .jev import JevWireJudge
+from .jev import JevWireJudge, _strip_v1_suffix
 from .providers import (
     PROMPT_VERSION,
     SYSTEM,
@@ -123,9 +123,7 @@ class OpenRouterJevJudge(JevWireJudge):
         surface = surface or os.environ.get("PAIRSORT_JEV_SURFACE", "decisions")
         if surface not in self.SURFACES:
             raise ValueError(f"unknown Jev surface {surface!r}; use {sorted(self.SURFACES)}")
-        raw_base = (os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").rstrip("/")
-        if raw_base.endswith("/v1"):
-            raw_base = raw_base[:-3]
+        raw_base = _strip_v1_suffix((os.environ.get("OPENROUTER_BASE_URL") or "https://openrouter.ai/api").strip())
         super().__init__(
             base_url=raw_base,
             model=model or os.environ.get("PAIRSORT_MODEL") or JEV_MODEL,
@@ -196,7 +194,11 @@ class FallbackJudge(JudgeBackend):
             self.active: JudgeBackend = primary
         else:
             self.active = fallback
-            self.fallback_reason = "OPENROUTER_API_KEY is not set"
+            self.fallback_reason = (
+                "OPENROUTER_API_KEY is not set"
+                if isinstance(primary, OpenRouterJevJudge)
+                else f"{primary.name} is unavailable"
+            )
             if warn:
                 warn(self.fallback_reason)
         self._sync_attrs()
@@ -210,6 +212,20 @@ class FallbackJudge(JudgeBackend):
         self.max_cost_usd = self.active.max_cost_usd
         self.max_requests = self.active.max_requests
 
+    def _propagate_caps(self, target: JudgeBackend) -> None:
+        if self.max_cost_usd is not None:
+            target.max_cost_usd = (
+                self.max_cost_usd
+                if target.max_cost_usd is None
+                else min(target.max_cost_usd, self.max_cost_usd)
+            )
+        if self.max_requests is not None:
+            target.max_requests = (
+                self.max_requests
+                if target.max_requests is None
+                else min(target.max_requests, self.max_requests)
+            )
+
     def _trigger_fallback(self, reason: str) -> None:
         with self._lock:
             if self.active is self.fallback:
@@ -218,6 +234,11 @@ class FallbackJudge(JudgeBackend):
             pu = self.primary.usage.as_dict()
             if any(pu.values()):
                 self.fallback.usage.add(**pu)
+            # Preserve configured spend/request caps across failover (never silently loosen).
+            for cap_attr in ("max_cost_usd", "max_requests"):
+                vals = [v for v in (getattr(self, cap_attr), getattr(self.primary, cap_attr), getattr(self.fallback, cap_attr)) if v is not None]
+                if vals:
+                    setattr(self.fallback, cap_attr, min(vals))
             self.active = self.fallback
             self.fallback_reason = reason
             self._sync_attrs()
@@ -269,6 +290,7 @@ class FallbackJudge(JudgeBackend):
 
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
         cur = self.active
+        self._propagate_caps(cur)
         s, qs = self._maybe_unpack(cur, state, questions)
         try:
             return cur.system_one(s, qs, _allow_pool=_allow_pool)
@@ -276,6 +298,7 @@ class FallbackJudge(JudgeBackend):
             if cur is not self.primary:
                 raise
             self._trigger_fallback(str(e))
+            self._propagate_caps(self.fallback)
             p_state, p_qs = self._maybe_unpack(self.fallback, state, questions)
             return self.fallback.system_one(p_state, p_qs, _allow_pool=_allow_pool)
 
@@ -286,19 +309,24 @@ class FallbackJudge(JudgeBackend):
             first = self.system_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:
+                self._propagate_caps(self.fallback)
                 rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + self.fallback.system_one_many(rest_reqs)
             try:
+                self._propagate_caps(self.primary)
                 return [first] + self.primary.system_one_many(rest_reqs)
             except BackendUnavailable as e:
                 self._trigger_fallback(str(e))
+                self._propagate_caps(self.fallback)
                 rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + self.fallback.system_one_many(rest_reqs)
+        self._propagate_caps(self.active)
         unpacked_reqs = [self._maybe_unpack(self.active, s, q) for s, q in requests]
         return self.active.system_one_many(unpacked_reqs)
 
     async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
         cur = self.active
+        self._propagate_caps(cur)
         s, qs = self._maybe_unpack(cur, state, questions)
         try:
             return await cur.asystem_one(s, qs, _sem=_sem)
@@ -306,6 +334,7 @@ class FallbackJudge(JudgeBackend):
             if cur is not self.primary:
                 raise
             self._trigger_fallback(str(e))
+            self._propagate_caps(self.fallback)
             p_state, p_qs = self._maybe_unpack(self.fallback, state, questions)
             return await self.fallback.asystem_one(p_state, p_qs, _sem=_sem)
 
@@ -316,14 +345,18 @@ class FallbackJudge(JudgeBackend):
             first = await self.asystem_one(*requests[0])
             rest_reqs = requests[1:]
             if self.active is self.fallback:
+                self._propagate_caps(self.fallback)
                 rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + await self.fallback.asystem_one_many(rest_reqs)
             try:
+                self._propagate_caps(self.primary)
                 return [first] + await self.primary.asystem_one_many(rest_reqs)
             except BackendUnavailable as e:
                 self._trigger_fallback(str(e))
+                self._propagate_caps(self.fallback)
                 rest_reqs = [self._maybe_unpack(self.fallback, s, q) for s, q in rest_reqs]
                 return [first] + await self.fallback.asystem_one_many(rest_reqs)
+        self._propagate_caps(self.active)
         unpacked_reqs = [self._maybe_unpack(self.active, s, q) for s, q in requests]
         return await self.active.asystem_one_many(unpacked_reqs)
 
