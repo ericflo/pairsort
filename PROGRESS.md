@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 184 passing (`pytest`, offline, ~5.5 s).
+- **Tests**: 187 passing (`pytest`, offline, ~5.2 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -174,6 +174,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 22 — Fail-Fast CLI Validation, Strict RFC-8259 Audit JSONL, Structured Pair Context & Overflow Safety**:
   - `cli.py`: added fail-fast `_validate_run_args()` (`--top >= 1`, `--budget >= 1`, `--pairs-per-item >= 1`, `--max-cost >= 0`) running *before* backend construction so typos never burn paid API calls; enforced strict RFC-8259 JSON (`_sanitize_json` + `allow_nan=False`, eliminating bare `NaN` tokens) and automatic parent `mkdir` for `--audit`, `--format jsonl`, and `backends --leaderboard --json`.
   - `sorter.py`, `backends/mock.py`, `docs/guide.md`: preserved structured non-string `Dimension.context` dicts cleanly in pair mode (`{"objective": ..., "context": ...}` instead of `str(dict)`); replaced raw `np.exp(-z)` with overflow-safe `sigmoid(z)` in `SyntheticJudge`; refreshed `docs/guide.md` (`184` tests passing).
+- **Cycle 23 — MCP Agent Instructions, `NO_COLOR`/Pipe-Safe CLI, Exact-Tie Compare & Read-Only `/tmp` Cache Fallback**:
+  - `mcp.py` & `tools.py`: added MCP 2025-03-26 `initialize.instructions` guiding agents on pairwise ranking, `focus_top_k`, `stop_confidence`, and `top`; surfaced auto-selected `default_judge` / `default_judge_source` in `pairsort_backends` and listed `vllm` / `openai-decisions` in `pairsort_sort` schema docs.
+  - `cli.py`: added TTY/`NO_COLOR`-aware ANSI styling (`_c`, `_use_color`) eliminating raw escape codes when piped or under `NO_COLOR=1`; fixed `pairsort compare` printing `"50% sure the second is better"` on exact `0.5` ties; added fail-fast validation to `cmd_compare` and `cmd_calibrate`.
+  - `backends/base.py` & `docs/usage.md`: fixed read-only existing `$XDG_CACHE_HOME` bug in `default_cache_dir()` and added UID-scoped `tempfile.gettempdir()` fallback for serverless/Lambda containers; added copy-paste MCP server JSON snippet and env-var reference in `docs/usage.md` (`187` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -182,4 +186,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 22).
+Last commit: see `git log -1` (Audit cycle 23).

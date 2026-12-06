@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import tempfile
 import threading
 import time
 import warnings
@@ -135,12 +136,22 @@ def default_cache_dir() -> Path | None:
     base = Path(xdg) if xdg else (Path.home() / ".cache")
     try:
         target = base / "pairsort"
-        if target.exists() and os.access(target, os.W_OK):
+        if target.exists():
+            if os.access(target, os.W_OK):
+                return target
+        elif base.exists():
+            if os.access(base, os.W_OK):
+                return target
+        elif base.parent.exists() and os.access(base.parent, os.W_OK):
             return target
-        if base.exists() and os.access(base, os.W_OK):
-            return target
-        if base.parent.exists() and os.access(base.parent, os.W_OK):
-            return target
+    except OSError:
+        pass
+    try:
+        tmp_root = Path(tempfile.gettempdir())
+        uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
+        tmp_target = tmp_root / f"pairsort_cache{uid_suffix}"
+        if (tmp_target.exists() and os.access(tmp_target, os.W_OK)) or os.access(tmp_root, os.W_OK):
+            return tmp_target
     except OSError:
         pass
     return None

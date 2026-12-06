@@ -139,6 +139,26 @@ python examples/make_plots.py                            # -> figures/*.png
 python examples/sort_papers.py                           # the worked example with the full audit log
 ```
 
+## Agent / MCP setup & environment variables
+
+Drop `pairsort` straight into Claude Code, Cursor, Codex, Windsurf, or Antigravity as a zero-dependency stdio MCP server:
+
+```json
+{
+  "mcpServers": {
+    "pairsort": {
+      "command": "pairsort",
+      "args": ["mcp", "--max-cost", "0.50"]
+    }
+  }
+}
+```
+
+Key environment variables:
+- `PAIRSORT_JUDGE` — pin a global default judge across Python, CLI, and MCP (e.g. `vllm:http://127.0.0.1:8000#vllm-sr/d3` or `anthropic`). When unset, `pairsort` uses `OPENROUTER_API_KEY` (Jev) first and otherwise auto-detects any configured provider key (`TYPESAFE_API_KEY`, `FASTINO_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
+- `PAIRSORT_CACHE` — override the disk judgment cache path (empty string disables disk caching; automatically falls back to `$XDG_CACHE_HOME/pairsort` or `$TMPDIR` on read-only CWDs).
+- `NO_COLOR` — disable ANSI colors in CLI output (also automatically disabled when stdout/stderr is piped).
+
 ## Layout
 
 ```

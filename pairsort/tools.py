@@ -19,7 +19,7 @@ import math
 import os
 from typing import Any
 
-from .api import acompare, asort, compare, estimate, sort
+from .api import acompare, asort, compare, estimate, resolve_default_judge, sort
 from .backends import (
     PROVIDER_PRESETS,
     AnthropicJudge,
@@ -67,8 +67,9 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                 "judge": {
                     "type": "string",
                     "description": (
-                        "Optional judge backend spec: 'openrouter' (Jev, default), 'fastino' (GLiDE), "
-                        "'openai', 'anthropic', 'gemini', 'groq', 'ollama:MODEL', 'llm:MODEL', or 'jury:A+B'."
+                        "Optional judge backend spec: omit or 'auto' (PAIRSORT_JUDGE / OpenRouter Jev / any configured key), "
+                        "'openrouter' (Jev), 'fastino' (GLiDE), 'vllm' (native /v1/systemone & /v1/decisions), "
+                        "'openai-decisions', 'openai', 'anthropic', 'gemini', 'groq', 'ollama:MODEL', 'llm:MODEL', or 'jury:A+B'."
                     ),
                 },
                 "budget": {
@@ -290,7 +291,10 @@ def _backends_snapshot() -> dict[str, Any]:
     for key, p in PROVIDER_PRESETS.items():
         ready = p.is_local or bool(p.env_key and os.environ.get(p.env_key))
         providers[key] = {"ready": ready, "local": p.is_local, "default_model": p.default_model}
+    default_spec, default_src = resolve_default_judge()
     return {
+        "default_judge": default_spec,
+        "default_judge_source": default_src,
         "ready": [k for k, v in providers.items() if v["ready"]],
         "providers": providers,
     }

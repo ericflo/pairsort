@@ -46,14 +46,25 @@ class _Fmt(argparse.RawDescriptionHelpFormatter, argparse.ArgumentDefaultsHelpFo
         return super()._get_help_string(action)
 
 
+def _use_color(stream) -> bool:
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    return bool(hasattr(stream, "isatty") and stream.isatty())
+
+
+def _c(code: str, text: str, stream=None) -> str:
+    target = sys.stdout if stream is None else stream
+    return f"\033[{code}m{text}\033[0m" if _use_color(target) else text
+
+
 def _err(msg: str) -> None:
-    print(f"\033[31merror:\033[0m {msg}", file=sys.stderr)
+    print(f"{_c('31', 'error:', sys.stderr)} {msg}", file=sys.stderr)
 
 
 def _progress(quiet: bool):
     if quiet:
         return None
-    return lambda msg: print(f"\033[2m· {msg}\033[0m", file=sys.stderr)
+    return lambda msg: print(_c("2", f"· {msg}", sys.stderr), file=sys.stderr)
 
 
 def _backend(args):
@@ -67,14 +78,14 @@ def _backend(args):
             spec = auto_spec
             if env_src not in ("PAIRSORT_JUDGE", "PAIRSORT_BACKEND", "OPENROUTER_API_KEY") and not getattr(args, "quiet", False):
                 print(
-                    f"\033[2m· OPENROUTER_API_KEY not set; auto-selected --judge {spec} via {env_src}\033[0m",
+                    _c("2", f"· OPENROUTER_API_KEY not set; auto-selected --judge {spec} via {env_src}", sys.stderr),
                     file=sys.stderr,
                 )
         else:
             spec = "openrouter"
 
     def warn(err):
-        print(f"\033[33mwarning:\033[0m Jev via OpenRouter is unavailable ({err[:220]})\n"
+        print(f"{_c('33', 'warning:', sys.stderr)} Jev via OpenRouter is unavailable ({err[:220]})\n"
               f"         falling back to the GENERIC LLM judge {FALLBACK_LLM} (no typed calibrated decisions).\n"
               f"         Fix: allow the 'TypeSafe' provider at https://openrouter.ai/settings/privacy, "
               f"or pass --no-fallback.", file=sys.stderr)
@@ -239,7 +250,7 @@ def _render_result(res, args, objective: str = "") -> int:
         return 0
     print()
     if objective:
-        print(f"\033[1mObjective:\033[0m {objective}\n")
+        print(f"{_c('1', 'Objective:')} {objective}\n")
     print(res.table(top=top))
     print()
     _summary(res)
@@ -280,7 +291,7 @@ def cmd_sort(args) -> int:
         if exc.partial_result is not None and getattr(args, "json", None):
             exc.partial_result.save(args.json)
             print(
-                f"\033[33mwarning:\033[0m saved partial ranking ({exc.partial_result.usage.get('pairs', 0)} pairs) to {args.json}",
+                f"{_c('33', 'warning:', sys.stderr)} saved partial ranking ({exc.partial_result.usage.get('pairs', 0)} pairs) to {args.json}",
                 file=sys.stderr,
             )
         raise
@@ -332,7 +343,7 @@ def cmd_insert(args) -> int:
         if exc.partial_result is not None and getattr(args, "out", None):
             exc.partial_result.save(args.out)
             print(
-                f"\033[33mwarning:\033[0m saved partial insertion ({exc.partial_result.usage.get('new_pairs', 0)} new pairs) to {args.out}",
+                f"{_c('33', 'warning:', sys.stderr)} saved partial insertion ({exc.partial_result.usage.get('new_pairs', 0)} new pairs) to {args.out}",
                 file=sys.stderr,
             )
         raise
@@ -345,36 +356,47 @@ def cmd_insert(args) -> int:
 
 def _summary(res) -> None:
     """The plain-English footer under a ranking: blend, spend, and whether #1 is a clear winner."""
-    dim, u = "\033[2m", res.usage
+    u = res.usage
     if len(res.dims) > 1:
         shares = res.shares()
         parts = [f"{('-' if res.weights.get(d, 1.0) < 0 else '')}{d} {round(100 * shares[d])}%" for d in res.dims]
-        print("blend: " + " + ".join(parts)
-              + f"{dim}   (weight a question with name:2=\"...\"){chr(27)}[0m")
+        print("blend: " + " + ".join(parts) + _c("2", '   (weight a question with name:2="...")'))
     c = u.get("cost_usd") or 0
     cost = (f", ${c:.4f}" if c >= 0.01 else f", ${c:.6f}") if c >= 5e-7 else ""
     cached = f" (+{u['cache_hits']} cached)" if u.get("cache_hits") else ""
     orders_str = "2 orders" if res.config.get("both_orders", True) else "1 order"
-    print(f"{dim}{u['pairs']}/{u['pairs_possible']} pairs x {len(res.dims)} question{'s' if len(res.dims) > 1 else ''} "
-          f"x {orders_str}: {u['questions']} judgments{cached}{cost}; {res.config['stop_reason']}\033[0m")
+    print(
+        _c(
+            "2",
+            f"{u['pairs']}/{u['pairs_possible']} pairs x {len(res.dims)} question{'s' if len(res.dims) > 1 else ''} "
+            f"x {orders_str}: {u['questions']} judgments{cached}{cost}; {res.config['stop_reason']}",
+        )
+    )
     for m in res.meta:
         if m.kind == "meta" and m.candidates:
             probs = ", ".join(f"{res.items[i].id}={p:.2f}" for i, p in zip(m.candidates, m.probs))
-            print(f"{dim}meta-judge over the top {len(m.candidates)}: {probs}{'  -> changed #1' if m.changed else ''}\033[0m")
+            print(_c("2", f"meta-judge over the top {len(m.candidates)}: {probs}{'  -> changed #1' if m.changed else ''}"))
         if m.kind == "pairwise-meta" and m.candidates:
-            print(f"{dim}close call: re-judged {len(m.candidates)} pair(s) head to head overall"
-                  f"{', which changed the order' if m.changed else ''}\033[0m")
+            print(
+                _c(
+                    "2",
+                    f"close call: re-judged {len(m.candidates)} pair(s) head to head overall"
+                    f"{', which changed the order' if m.changed else ''}",
+                )
+            )
     p = sorted(res.fused.posterior, reverse=True)
     if res.abstained:
         gap_txt = f"#1 and #2 are {abs(p[0] - p[1]):.1%} apart in P(best) " if len(p) > 1 else ""
-        print(f"\033[33m≈ too close to call:\033[0m {gap_txt}({res.reason}); add a question or --budget more pairs")
+        print(f"{_c('33', '≈ too close to call:')} {gap_txt}({res.reason}); add a question or --budget more pairs")
     else:
-        print(f"\033[32m✓ #1 is {p[0]:.0%} likely to be the best\033[0m" + (f", {p[0] - p[1]:.0%} ahead of #2" if len(p) > 1 else ""))
+        lead = f", {p[0] - p[1]:.0%} ahead of #2" if len(p) > 1 else ""
+        print(f"{_c('32', f'✓ #1 is {p[0]:.0%} likely to be the best')}{lead}")
 
 
 def cmd_compare(args) -> int:
     from .pairwise import symmetrize
 
+    _validate_run_args(args)
     q = args.question_pos or args.question or "Which is better?"
     backend = _backend(args)
     try:
@@ -392,7 +414,9 @@ def cmd_compare(args) -> int:
     p = float(symmetrize(q_ab, q_ba))
     if args.json:
         print(json.dumps({"question": q, "p_first_better": p, "p_first_shown_first": q_ab,
-                          "p_first_shown_second": 1.0 - q_ba, "judge": backend.describe()}))
+                          "p_first_shown_second": 1.0 - q_ba, "judge": backend.describe()}, allow_nan=False))
+    elif abs(p - 0.5) <= 1e-9:
+        print(f"tie  (P(first better) = {p:.3f}; asked both ways)")
     else:
         who = "first" if p > 0.5 else "second"
         print(f"{max(p, 1 - p):.0%} sure the {who} is better  (P(first better) = {p:.3f}; asked both ways)")
@@ -427,6 +451,7 @@ def cmd_calibrate(args) -> int:
     from .calibrate import calibrate_profile
     from .io import labels_of, load_items
 
+    _validate_run_args(args)
     items, extra = load_items(args.data)
     if not args.dim and not args.preset and not (extra.get("questions") or extra.get("dimensions") or extra.get("preset")):
         args.preset = "papers"
@@ -748,7 +773,7 @@ def cmd_demo(args) -> int:
         print("no OPENROUTER_API_KEY (or --offline): using the synthetic judge on the ground-truth labels", file=sys.stderr)
     res = PairSorter(backend, "papers", extra["objective"], pair_strategy=args.pair_strategy, max_pairs=args.max_pairs,
                     fusion=args.fusion, progress=_progress(args.quiet)).sort(items)
-    print(f"\n\033[1mObjective:\033[0m {extra['objective']}\n")
+    print(f"\n{_c('1', 'Objective:')} {extra['objective']}\n")
     print(res.table())
     tau = kendall_tau(res.fused.log_strength, labels_of(items, "overall"))
     u = res.usage

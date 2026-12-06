@@ -56,6 +56,12 @@ def handle_rpc_message(
             "protocolVersion": str(client_ver),
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "pairsort", "version": __version__},
+            "instructions": (
+                "Use pairsort_sort instead of asking an LLM for raw 1-10 scores: it compares candidates pairwise in both "
+                "orders to cancel position bias and couples results into calibrated probabilities and 95% confidence tiers. "
+                "For large candidate lists, pass focus_top_k (and optionally stop_confidence=0.95) plus top=N to keep "
+                "responses compact and cheap; call pairsort_estimate first when ranking >50 items."
+            ),
         })
     if method == "ping":
         return ok({})
