@@ -499,6 +499,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 121 — Verbal/Anthropic Zero-Prob & Partial-Percent Parsing Fixes, Resilient CLI `_summary()` & `from_dict()` Meta Validation**:
   - `backends/providers.py`: added shared `_complete_partial_probs()` across `_parse_verbal_response()` and `AnthropicJudge._record_and_parse()`, fixing three verdict-distortion traps: zero-probability JSON (`{"A": 0.0}` → `0.0 / 1.0`, `{"A": 0, "B": 0}` → `0.5 / 0.5` instead of falling through to regex and flipping to `0.90`), present invalid keys (`{"A": -0.5, "B": 0.5}` no longer leaking complementary mass onto `"A"`), and partial integer percentages (`{"A": 75}` → `0.75 / 0.25`).
   - `cli.py` & `result.py`: hardened `cli._summary()` against missing `usage`/`config` keys and out-of-bounds `meta.candidates`, validated `MetaResult` list fields in `SortResult.from_dict()`, and propagated `bt_fused.component_ids` in `SortResult.rank_intervals()` (`569` tests passing).
+- **Cycle 122 — 24× Faster Large-K Disconnected Bridging, `jev.parse_answer()` Valid-Zero Complement & `calibrate_profile()` Audit Guards**:
+  - `schedule.py`: replaced the pure-Python Union-Find list comprehension in `_active_pairs_large()` with a vectorized NumPy `comp_cur` array, speeding up `K = 1000` / 500-component bridging from `1.839 s` to `0.076 s` (**24.2× faster**) while bridging all components in exact $C - 1$ picks.
+  - `backends/jev.py`: distinguished valid finite `0.0` from invalid negative/NaN/bool entries in `_extract_dict_probs()` so `{"probabilities": {"A": 0.0}}` cleanly recovers `{"A": 0.0, "B": 1.0}` without awarding complementary mass to invalid inputs.
+  - `calibrate.py`: guarded `calibrate_profile()` audit extraction against self-pairs and non-numeric/non-finite/out-of-range `p_sym` rows (`572` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -506,4 +510,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 121).
+Last commit: see `git log -1` (Audit cycle 122).

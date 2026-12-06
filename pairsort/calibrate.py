@@ -452,7 +452,15 @@ def calibrate_profile(
                 and a.get("p_sym") is not None
                 and not isinstance(a.get("p_sym"), bool)
             ):
-                recs.append((idx_map[a["a"]], idx_map[a["b"]], float(a["p_sym"])))
+                ia, ib = idx_map[a["a"]], idx_map[a["b"]]
+                if ia == ib:
+                    continue
+                try:
+                    ps = float(a["p_sym"])
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(ps) and 0.0 <= ps <= 1.0:
+                    recs.append((ia, ib, ps))
         if not recs:
             m_orig = result.matrices[d]
             iu, ju = np.where(np.triu(m_orig.n > 0, 1))

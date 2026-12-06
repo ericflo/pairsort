@@ -272,28 +272,54 @@ def _safe_float(v, default: float = 0.0) -> float:
         return default
 
 
+def _parse_nonneg_prob(v) -> float | None:
+    if isinstance(v, bool) or v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if (math.isfinite(f) and f >= 0.0) else None
+
+
 def _extract_dict_probs(mapping: dict, options) -> dict[str, float]:
     opt_list = list(options)
     specified: dict[str, float] = {}
+    valid_count = 0
     for k in opt_list:
         if k in mapping:
-            specified[k] = max(0.0, _safe_float(mapping[k], default=0.0))
-    if not any(v > 0.0 for v in specified.values()):
+            pv = _parse_nonneg_prob(mapping[k])
+            if pv is not None:
+                specified[k] = pv
+                valid_count += 1
+            else:
+                specified[k] = 0.0
+    if valid_count == 0 or (not any(v > 0.0 for v in specified.values()) and len(specified) == len(opt_list)):
         ci_map = {str(mk).strip().lower(): mv for mk, mv in mapping.items()}
-        specified = {}
+        ci_spec: dict[str, float] = {}
+        ci_valid = 0
         for k in opt_list:
             kl = str(k).strip().lower()
             if kl in ci_map:
-                specified[k] = max(0.0, _safe_float(ci_map[kl], default=0.0))
-    if specified and any(v > 0.0 for v in specified.values()):
+                pv = _parse_nonneg_prob(ci_map[kl])
+                if pv is not None:
+                    ci_spec[k] = pv
+                    ci_valid += 1
+                else:
+                    ci_spec[k] = 0.0
+        if ci_valid > valid_count or any(v > 0.0 for v in ci_spec.values()):
+            specified = ci_spec
+            valid_count = ci_valid
+    if valid_count > 0:
         if 0 < len(specified) < len(opt_list):
             spec_sum = sum(specified.values())
-            if 0.0 < spec_sum < 1.0:
+            if 0.0 <= spec_sum < 1.0:
                 missing = [k for k in opt_list if k not in specified]
                 rem = (1.0 - spec_sum) / len(missing)
                 for k in missing:
                     specified[k] = rem
-        return {k: specified.get(k, 0.0) for k in opt_list}
+        if any(v > 0.0 for v in specified.values()):
+            return {k: specified.get(k, 0.0) for k in opt_list}
     return {k: 0.0 for k in opt_list}
 
 

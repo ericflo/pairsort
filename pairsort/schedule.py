@@ -173,7 +173,7 @@ def _active_pairs_large(
                     cands_set.add(p)
 
     # Disconnected-component bridge seeding (O(C) pairs for large C, full reps for small C <= 32).
-    uf_parent: dict[int, int] | None = None
+    comp_cur: np.ndarray | None = None
     n_rem_comps = 1
     if comp_ids is not None and len(comp_ids) == len(ls):
         comp_members: dict[int, list[int]] = {}
@@ -196,7 +196,7 @@ def _active_pairs_large(
                             p = _norm(reps[c_pos], target)
                             if p not in asked_set:
                                 cands_set.add(p)
-            uf_parent = {c: c for c in comps}
+            comp_cur = np.asarray(comp_ids, dtype=int).copy()
             n_rem_comps = n_c
 
     # If the narrow neighbor window + anchors ran dry (e.g. dense budget), widen outward progressively.
@@ -223,20 +223,7 @@ def _active_pairs_large(
     r_item = _top_k_weights(ls, se_fin, focus_top_k) if focus_top_k is not None else None
     r_pair = (r_item[ci] * r_item[cj]) if r_item is not None else None
 
-    def _uf_find(c: int) -> int:
-        assert uf_parent is not None
-        while uf_parent[c] != c:
-            uf_parent[c] = uf_parent[uf_parent[c]]
-            c = uf_parent[c]
-        return c
-
-    cross_comp: np.ndarray | None = None
-    if uf_parent is not None and comp_ids is not None:
-        ci_c = [int(comp_ids[a]) for a in ci.tolist()]
-        cj_c = [int(comp_ids[b]) for b in cj.tolist()]
-        cross_comp = np.array([_uf_find(a) != _uf_find(b) for a, b in zip(ci_c, cj_c)], dtype=bool)
-    else:
-        ci_c, cj_c = [], []
+    cross_comp: np.ndarray | None = (comp_cur[ci] != comp_cur[cj]) if (comp_cur is not None and n_rem_comps > 1) else None
 
     out: list[tuple[int, int]] = []
     chosen = np.zeros(len(cands), dtype=bool)
@@ -254,15 +241,12 @@ def _active_pairs_large(
         chosen[best] = True
         a, b = int(ci[best]), int(cj[best])
         out.append((a, b))
-        if uf_parent is not None and comp_ids is not None and n_rem_comps > 1:
-            ra, rb = _uf_find(int(comp_ids[a])), _uf_find(int(comp_ids[b]))
+        if comp_cur is not None and n_rem_comps > 1:
+            ra, rb = int(comp_cur[a]), int(comp_cur[b])
             if ra != rb:
-                uf_parent[rb] = ra
+                comp_cur[comp_cur == rb] = ra
                 n_rem_comps -= 1
-                if n_rem_comps > 1:
-                    cross_comp = np.array([_uf_find(x) != _uf_find(y) for x, y in zip(ci_c, cj_c)], dtype=bool)
-                else:
-                    cross_comp = None
+                cross_comp = (comp_cur[ci] != comp_cur[cj]) if n_rem_comps > 1 else None
         wb = float(w_edge[best])
         if wb > 0.0:
             var_item[a] = var_item[a] / (1.0 + wb * var_item[a])
