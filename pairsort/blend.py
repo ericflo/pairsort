@@ -423,7 +423,9 @@ def _laplace_pairwise_update(theta0: np.ndarray, obs: list[tuple[int, int, float
         val = -0.5 * float(np.sum((tv - t0) ** 2))
         for ia, ib, p in local_obs:
             d = float(tv[ia] - tv[ib])
-            val += weight * (p * d - float(np.logaddexp(0.0, d)))
+            # Exact non-positive cancellation-free form of p*d - log(1 + exp(d)).
+            loss = math.log1p(math.exp(-abs(d))) + ((1.0 - p) * d if d >= 0.0 else -p * d)
+            val -= weight * loss
         return val
 
     cur_obj = objective(t)
@@ -431,11 +433,18 @@ def _laplace_pairwise_update(theta0: np.ndarray, obs: list[tuple[int, int, float
         g = -(t - t0)
         H = eye.copy()
         for ia, ib, p in local_obs:
-            pr = float(sigmoid(t[ia] - t[ib]))
-            diff = weight * (p - pr)
+            d = float(t[ia] - t[ib])
+            e = math.exp(-abs(d))
+            inv_1pe = 1.0 / (1.0 + e)
+            # Cancellation-free (p - sigmoid(d)) and sigmoid(d) * sigmoid(-d).
+            if d >= 0.0:
+                p_minus_pr = (p * e - (1.0 - p)) * inv_1pe
+            else:
+                p_minus_pr = (p - (1.0 - p) * e) * inv_1pe
+            diff = weight * p_minus_pr
             g[ia] += diff
             g[ib] -= diff
-            w_curv = weight * pr * (1.0 - pr)
+            w_curv = weight * (e * inv_1pe * inv_1pe)
             H[ia, ia] += w_curv
             H[ib, ib] += w_curv
             H[ia, ib] -= w_curv
@@ -474,9 +483,7 @@ def _pairwise_meta_prep(objective, items, coupled, dims, pairs):
 
 
 def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: float):
-    w_meta = float(meta_weight)
-    if not math.isfinite(w_meta) or w_meta < 0.0:
-        raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
+    w_meta = _check_meta_weight(meta_weight)
     obs: list[tuple[int, int, float]] = []
     probs: list[float] = []
     raw_rows = []

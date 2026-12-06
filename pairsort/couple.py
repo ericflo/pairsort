@@ -181,28 +181,88 @@ def _psd_pinv(H: np.ndarray, rcond: float = 1e-10) -> np.ndarray:
     return 0.5 * (cov + cov.T)
 
 
+def _bt_loglik_edges(
+    theta: np.ndarray,
+    w_r: np.ndarray,
+    w_c: np.ndarray,
+    w_v: np.ndarray,
+    prior: float,
+) -> float:
+    """Exact cancellation-free regularized Bradley–Terry log-likelihood on nonzero win edges.
+
+    Uses ``sum_{i,j} W_ij * (theta_i - logaddexp(theta_i, theta_j)) = -sum W_ij * softplus(theta_j - theta_i)``
+    and ``prior * sum_i (theta_i - 2 * logaddexp(theta_i, 0)) = -prior * sum_i (|theta_i| + 2 * log1p(exp(-|theta_i|)))``.
+    Every term is non-positive, eliminating IEEE-754 subtraction cancellation even on separable data.
+    """
+    if w_v.size:
+        diff = theta[w_c] - theta[w_r]
+        sp = np.maximum(diff, 0.0) + np.log1p(np.exp(-np.abs(diff)))
+        ll = -float(np.dot(w_v, sp))
+    else:
+        ll = 0.0
+    if prior > 0.0:
+        abs_t = np.abs(theta)
+        ll -= prior * float(np.sum(abs_t + 2.0 * np.log1p(np.exp(-abs_t))))
+    return ll
+
+
 def _bt_loglik(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: float) -> float:
     """Exact regularized Bradley–Terry log-likelihood in log-strength coordinates."""
-    # sum_i W_i theta_i - 0.5 * sum_{i,j} N_ij log(exp(theta_i) + exp(theta_j))
-    # + prior * sum_i (theta_i - 2 * log(exp(theta_i) + 1))
     ll = float(np.dot(W_sum, theta)) - 0.5 * float(np.sum(N * np.logaddexp(theta[:, None], theta[None, :])))
     if prior > 0.0:
-        ll += prior * float(np.sum(theta - 2.0 * np.logaddexp(theta, 0.0)))
+        abs_t = np.abs(theta)
+        ll -= prior * float(np.sum(abs_t + 2.0 * np.log1p(np.exp(-abs_t))))
     return ll
+
+
+def _bt_grad_hess_edges(
+    theta: np.ndarray,
+    w_r: np.ndarray,
+    w_c: np.ndarray,
+    w_v: np.ndarray,
+    n_r: np.ndarray,
+    n_c: np.ndarray,
+    n_v: np.ndarray,
+    prior: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cancellation-free sparse-edge gradient and negative Hessian of regularized BT log-likelihood."""
+    K = theta.shape[0]
+    if w_v.size:
+        r_v = w_v * sigmoid(theta[w_c] - theta[w_r])
+        g = np.bincount(w_r, weights=r_v, minlength=K) - np.bincount(w_c, weights=r_v, minlength=K)
+    else:
+        g = np.zeros(K, dtype=float)
+    H = np.zeros((K, K), dtype=float)
+    if n_v.size:
+        e_n = np.exp(-np.abs(theta[n_r] - theta[n_c]))
+        w_edge = n_v * (e_n / ((1.0 + e_n) ** 2))
+        H[n_r, n_c] = -w_edge
+        diag = np.bincount(n_r, weights=w_edge, minlength=K)
+    else:
+        diag = np.zeros(K, dtype=float)
+    if prior > 0.0:
+        g = g - prior * np.tanh(0.5 * theta)
+        e0 = np.exp(-np.abs(theta))
+        diag = diag + 2.0 * prior * (e0 / ((1.0 + e0) ** 2))
+    np.fill_diagonal(H, diag)
+    return g, H
 
 
 def _bt_grad_hess(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: float):
     """Gradient and negative Hessian of the regularized BT log-likelihood."""
-    P = sigmoid(theta[:, None] - theta[None, :])
+    diff = theta[:, None] - theta[None, :]
+    P = sigmoid(diff)
     np.fill_diagonal(P, 0.0)
     g = W_sum - (N * P).sum(axis=1)
-    W_edge = N * P * (1.0 - P)
+    e = np.exp(-np.abs(diff))
+    W_edge = N * (e / ((1.0 + e) ** 2))
+    np.fill_diagonal(W_edge, 0.0)
     H = -W_edge
     diag = W_edge.sum(axis=1)
     if prior > 0.0:
-        p0 = sigmoid(theta)
-        g = g + prior * (1.0 - 2.0 * p0)
-        diag = diag + 2.0 * prior * p0 * (1.0 - p0)
+        g = g - prior * np.tanh(0.5 * theta)
+        e0 = np.exp(-np.abs(theta))
+        diag = diag + 2.0 * prior * (e0 / ((1.0 + e0) ** 2))
     np.fill_diagonal(H, diag)
     return g, H
 
@@ -283,6 +343,10 @@ def bradley_terry(
 
     W, N = m.wins, m.n
     W_sum = W.sum(axis=1)
+    w_r, w_c = np.nonzero(W)
+    w_v = W[w_r, w_c]
+    n_r, n_c = np.nonzero(N)
+    n_v = N[n_r, n_c]
     if init is not None and len(init) == K and np.all(np.isfinite(init)):
         theta = np.asarray(init, dtype=float).copy()
         if prior == 0.0:
@@ -303,10 +367,10 @@ def bradley_terry(
         eye = np.eye(K, dtype=float) if K < 64 else None
         ones_mat = np.full((K, K), 1.0 / K, dtype=float) if prior == 0.0 else None
         disconnected_zero_prior = comp_ids_out is not None
-        ll_cur = _bt_loglik(theta, W_sum, N, prior)
+        ll_cur = _bt_loglik_edges(theta, w_r, w_c, w_v, prior)
         n_iters = min(max_iter, 200)
         for it in range(1, n_iters + 1):
-            g, H = _bt_grad_hess(theta, W_sum, N, prior)
+            g, H = _bt_grad_hess_edges(theta, w_r, w_c, w_v, n_r, n_c, n_v, prior)
             if prior == 0.0:
                 g = g - g.mean()
             if float(np.max(np.abs(g))) < tol:
@@ -353,7 +417,7 @@ def bradley_terry(
                 cand = theta + alpha * step
                 if prior == 0.0:
                     cand = np.clip(cand - cand.mean(), -35.0, 35.0)
-                ll_new = _bt_loglik(cand, W_sum, N, prior)
+                ll_new = _bt_loglik_edges(cand, w_r, w_c, w_v, prior)
                 if ll_new >= ll_cur + 1e-4 * alpha * g_dot_s - 1e-14:
                     theta = cand
                     ll_cur = ll_new
@@ -364,7 +428,7 @@ def bradley_terry(
                 break
 
         # Laplace uncertainty at the MAP optimum.
-        _, H = _bt_grad_hess(theta, W_sum, N, prior)
+        _, H = _bt_grad_hess_edges(theta, w_r, w_c, w_v, n_r, n_c, n_v, prior)
         h_diag = np.diag(H)
         if want_cov:
             if prior > 0.0:
@@ -393,12 +457,14 @@ def bradley_terry(
                 break
             s = s_new
         theta = np.log(np.maximum(s, 1e-300))
-        P = sigmoid(theta[:, None] - theta[None, :])
-        np.fill_diagonal(P, 0.0)
-        info = (N * P * (1.0 - P)).sum(axis=1)
+        if n_v.size:
+            e_n = np.exp(-np.abs(theta[n_r] - theta[n_c]))
+            info = np.bincount(n_r, weights=n_v * (e_n / ((1.0 + e_n) ** 2)), minlength=K)
+        else:
+            info = np.zeros(K, dtype=float)
         if prior > 0.0:
-            p0 = sigmoid(theta)
-            info = info + 2.0 * prior * p0 * (1.0 - p0)
+            e0 = np.exp(-np.abs(theta))
+            info = info + 2.0 * prior * (e0 / ((1.0 + e0) ** 2))
         stderr = np.where(info > 1e-15, 1.0 / np.sqrt(np.maximum(info, 1e-15)), np.inf)
         cov = None
 
@@ -408,15 +474,47 @@ def bradley_terry(
     return Coupled(post, "bt", log_strength=ls, stderr=stderr, iterations=it, cov=cov, component_ids=comp_ids_out)
 
 
+def _solve_wlw_kkt(R: np.ndarray, N: np.ndarray) -> np.ndarray:
+    """Solve the Wu–Lin–Weng (Eq. 14) KKT linear system on a single connected block."""
+    k = R.shape[0]
+    if k == 1:
+        return np.ones(1, dtype=float)
+    RT = R.T
+    Q = -N * R * RT
+    np.fill_diagonal(Q, (N * (RT ** 2)).sum(axis=1))
+
+    # KKT linear system: [[Q, 1], [1^T, 0]] [p, b]^T = [0, 1]^T
+    A = np.zeros((k + 1, k + 1), dtype=float)
+    A[:k, :k] = Q
+    A[:k, k] = 1.0
+    A[k, :k] = 1.0
+    rhs = np.zeros(k + 1, dtype=float)
+    rhs[k] = 1.0
+    try:
+        sol = np.linalg.solve(A, rhs)
+        post = sol[:k]
+    except np.linalg.LinAlgError:
+        A[:k, :k] += 1e-9 * np.eye(k)
+        post = np.linalg.lstsq(A, rhs, rcond=None)[0][:k]
+
+    post = np.where(np.isfinite(post) & (post > 0.0), post, 0.0)
+    total = float(post.sum())
+    return post / total if total > 0.0 else np.full(k, 1.0 / k)
+
+
 def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
     """Wu, Lin & Weng (JMLR 2004, Eq. 14) linear-system pairwise coupler.
 
     Solves ``min_p sum_{i,j} n_ij (r_ji p_i - r_ij p_j)^2`` subject to
     ``sum_i p_i = 1``. Exact on consistent matrices (complete or sparse) and
-    strictly positive even on strongly inconsistent cycles.
+    strictly positive even on strongly inconsistent cycles. When ``prior == 0``
+    on a disconnected graph, solves each connected component independently
+    (preserving exact intra-component ratios with mass ``|c| / K``) and sets
+    ``component_ids`` so cross-component uncertainty is marked infinite.
     """
     if isinstance(prior, bool) or not math.isfinite(float(prior)) or float(prior) < 0.0:
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
+    _ = clip(0.5, eps)
     prior = float(prior)
     m = _as_matrix(m)
     K = m.k
@@ -425,39 +523,33 @@ def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
     if K == 1:
         return Coupled(np.ones(1), "wlw", log_strength=np.zeros(1))
     if float(m.n.sum()) <= 0.0:
-        return Coupled(np.full(K, 1.0 / K), "wlw", log_strength=np.zeros(K))
+        cids_empty = np.arange(K, dtype=int) if prior == 0.0 else None
+        return Coupled(np.full(K, 1.0 / K), "wlw", log_strength=np.zeros(K), component_ids=cids_empty)
 
     P = m.P
     N = m.n.copy()
     obs = m.observed
     # Replace unobserved entries with 0.5; only add tiny prior edges if graph is disconnected.
     R = np.where(obs, clip(np.nan_to_num(P, nan=0.5), eps), 0.5)
-    if m.connected_components() > 1 and prior > 0.0:
+    cids = m.component_ids()
+    n_comp = int(cids.max()) + 1
+    comp_ids_out: np.ndarray | None = None
+    if n_comp > 1 and prior > 0.0:
         off = ~np.eye(K, dtype=bool)
         N = N + prior * off
-
-    RT = R.T
-    Q = -N * R * RT
-    np.fill_diagonal(Q, (N * (RT ** 2)).sum(axis=1))
-
-    # KKT linear system: [[Q, 1], [1^T, 0]] [p, b]^T = [0, 1]^T
-    A = np.zeros((K + 1, K + 1), dtype=float)
-    A[:K, :K] = Q
-    A[:K, K] = 1.0
-    A[K, :K] = 1.0
-    rhs = np.zeros(K + 1, dtype=float)
-    rhs[K] = 1.0
-    try:
-        sol = np.linalg.solve(A, rhs)
-        post = sol[:K]
-    except np.linalg.LinAlgError:
-        A[:K, :K] += 1e-9 * np.eye(K)
-        post = np.linalg.lstsq(A, rhs, rcond=None)[0][:K]
-
-    post = np.where(np.isfinite(post) & (post > 0.0), post, 0.0)
-    total = float(post.sum())
-    post = post / total if total > 0.0 else np.full(K, 1.0 / K)
-    return Coupled(post, "wlw")
+        post = _solve_wlw_kkt(R, N)
+    elif n_comp > 1:
+        comp_ids_out = cids
+        post = np.zeros(K, dtype=float)
+        for cid in range(n_comp):
+            idx = np.flatnonzero(cids == cid)
+            p_sub = _solve_wlw_kkt(R[np.ix_(idx, idx)], N[np.ix_(idx, idx)])
+            post[idx] = p_sub * (len(idx) / K)
+        total = float(post.sum())
+        post = post / total if total > 0.0 else np.full(K, 1.0 / K)
+    else:
+        post = _solve_wlw_kkt(R, N)
+    return Coupled(post, "wlw", component_ids=comp_ids_out)
 
 
 def win_rate(m) -> Coupled:

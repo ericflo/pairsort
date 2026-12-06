@@ -733,6 +733,24 @@ _CACHE_BUCKET_RE = re.compile(r"^[0-9a-f]{2}$")
 _CACHE_ENTRY_RE = re.compile(r"^[0-9a-f]{4,64}\.json(?:\.\d+\.\d+\.tmp)?$")
 
 
+def _iter_cache_entries(root: Path, *, include_tmp: bool = False):
+    """Yield genuine non-symlink pairsort cache files (<2-hex>/<4..64-hex>.json[.pid.tid.tmp])."""
+    for sub in list(root.iterdir()):
+        if sub.is_symlink() or not sub.is_dir() or not _CACHE_BUCKET_RE.match(sub.name):
+            continue
+        for entry in list(sub.iterdir()):
+            if (
+                entry.is_symlink()
+                or not entry.is_file()
+                or not entry.name.startswith(sub.name)
+                or not _CACHE_ENTRY_RE.match(entry.name)
+            ):
+                continue
+            if not include_tmp and not entry.name.endswith(".json"):
+                continue
+            yield sub, entry
+
+
 def cmd_cache(args) -> int:
     raw_dir = args.cache_dir if args.cache_dir is not None else default_cache_dir()
     if raw_dir is None:
@@ -752,23 +770,16 @@ def cmd_cache(args) -> int:
             return 0
         if not root.is_dir():
             raise SystemExit(f"error: cache path {root} is not a directory")
-        # Safely remove only genuine pairsort cache entries (<2-hex>/<64-hex>.json) without
+        # Safely remove only genuine pairsort cache entries (<2-hex>/<4..64-hex>.json) without
         # risking recursive deletion of arbitrary directories if --cache-dir was mis-specified.
         count = 0
-        for sub in list(root.iterdir()):
-            if sub.is_symlink() or not sub.is_dir() or not _CACHE_BUCKET_RE.match(sub.name):
-                continue
-            for entry in list(sub.iterdir()):
-                if (
-                    entry.is_symlink()
-                    or not entry.is_file()
-                    or not entry.name.startswith(sub.name)
-                    or not _CACHE_ENTRY_RE.match(entry.name)
-                ):
-                    continue
-                entry.unlink()
-                if entry.name.endswith(".json"):
-                    count += 1
+        touched_buckets: set[Path] = set()
+        for sub, entry in _iter_cache_entries(root, include_tmp=True):
+            touched_buckets.add(sub)
+            entry.unlink()
+            if entry.name.endswith(".json"):
+                count += 1
+        for sub in touched_buckets:
             try:
                 if not any(sub.iterdir()):
                     sub.rmdir()
@@ -799,7 +810,9 @@ def cmd_cache(args) -> int:
     if not root.exists():
         info = {"cache_dir": str(root), "exists": False, "entries": 0, "bytes": 0}
     else:
-        files = [p for p in root.rglob("*.json") if p.is_file()]
+        if not root.is_dir():
+            raise SystemExit(f"error: cache path {root} is not a directory")
+        files = [entry for _, entry in _iter_cache_entries(root, include_tmp=False)]
         total_bytes = sum(p.stat().st_size for p in files)
         info = {"cache_dir": str(root), "exists": True, "entries": len(files), "bytes": total_bytes}
     if args.json:

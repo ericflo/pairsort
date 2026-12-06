@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 368 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 421 passing (`pytest`, offline, ~10.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -372,6 +372,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 78 — Cancellation-Free Logistic Loss (`fit_temperature` & `_logreg`) & Disconnected Early-Stop Guard**:
   - `calibrate.py` & `blend.py`: replaced `logaddexp(0, z) - y * z` with the algebraically identical non-negative cancellation-free identity `log1p(exp(-|z|)) + where(z >= 0, (1 - y) * z, -y * z)` in `fit_temperature()` and `_logreg()`, eliminating IEEE-754 cancellation above `|z| > 37` and recovering exact boundary optima (`T = lo`) on separable calibration splits.
   - `sorter.py`: returned `NaN` from `_top_k_separation_confidence()` whenever `fused.component_ids is not None`, preventing premature statistical early stopping on disconnected graphs (`417` tests passing).
+- **Cycle 79 — Cancellation-Free Sparse Bradley–Terry Engine, Disconnected `wlw(..., prior=0.0)` Fix & Cache Stats Parity**:
+  - `couple.py`: upgraded `bradley_terry()` to exact cancellation-free sparse-edge `_bt_loglik_edges()` and `_bt_grad_hess_edges()` (eliminating IEEE-754 cancellation and premature Hessian underflow on separable `|diff| >= 37` pairs while delivering a **4.1× end-to-end speedup** at `K = 500`, `46.8 ms -> 11.4 ms`, plus sparse Fisher `info` for `K > 2048`); fixed rank-deficient KKT blow-up in `wlw(..., prior=0.0)` on disconnected graphs by solving each connected component independently with mass `|c| / K` and setting `component_ids`.
+  - `blend.py` & `cli.py`: upgraded `_laplace_pairwise_update()` objective, gradient, and curvature to cancellation-free identities and routed `_pairwise_meta_post()` through `_check_meta_weight()`; shared `_iter_cache_entries()` between `pairsort cache stats` and `clear` so `stats` strictly counts non-symlink bucket entries and rejects non-directory paths (`421` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -379,4 +382,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 78).
+Last commit: see `git log -1` (Audit cycle 79).
