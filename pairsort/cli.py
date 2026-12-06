@@ -165,6 +165,15 @@ def _dims(args, extra=None) -> list[Dimension]:
     raise SystemExit('error: say what to sort by, e.g.  pairsort sort ideas.txt "Which idea has more impact?"')
 
 
+def _check_input_file(path, label: str = "file") -> Path:
+    p = Path(path)
+    if not p.exists():
+        raise SystemExit(f"error: no such {label}: {p}")
+    if p.is_dir():
+        raise SystemExit(f"error: {p} is a directory, not a {label}")
+    return p
+
+
 def _read_items(path):
     """A file path, or '-' for one item per line on stdin."""
     from .io import load_items
@@ -320,7 +329,7 @@ def cmd_sort(args) -> int:
         raise SystemExit(f"error: no items found in {args.items}")
     objective = args.objective or extra.get("objective", "")
     dims = _dims(args, extra)
-    profile = Profile.load(args.profile) if args.profile else None
+    profile = Profile.load(_check_input_file(args.profile, "profile file")) if args.profile else None
     budget = args.max_pairs
     K = len(items)
     total = K * (K - 1) // 2
@@ -363,9 +372,7 @@ def cmd_insert(args) -> int:
     from .sorter import SortResult
 
     _validate_run_args(args)
-    base_path = Path(args.result)
-    if not base_path.exists():
-        raise SystemExit(f"error: no such result file: {base_path}")
+    base_path = _check_input_file(args.result, "result file")
     existing = SortResult.load(base_path)
     new_items, extra = _read_items(args.new_items)
     if not new_items:
@@ -386,7 +393,11 @@ def cmd_insert(args) -> int:
             dims = _reconstruct_dims_for_insert(existing, None, {})
         except ValueError:
             dims = _dims(args, extra)
-    profile = Profile.load(args.profile) if args.profile else _reconstruct_profile_for_insert(existing, None)
+    profile = (
+        Profile.load(_check_input_file(args.profile, "profile file"))
+        if args.profile
+        else _reconstruct_profile_for_insert(existing, None)
+    )
     backend = _backend(args)
     try:
         sorter = PairSorter(
@@ -513,7 +524,7 @@ def cmd_calibrate(args) -> int:
     from .io import labels_of, load_items
 
     _validate_run_args(args)
-    items, extra = load_items(args.data)
+    items, extra = load_items(_check_input_file(args.data, "data file"))
     if not items:
         raise SystemExit(f"error: no items found in {args.data}")
     if not getattr(args, "questions", None) and not args.dim and not args.preset and not (
@@ -571,7 +582,7 @@ def cmd_eval(args) -> int:
             raise SystemExit(f"error: --k must be >= 2, got {args.k}")
         res = synthetic_suite(k=args.k, quick=args.quick)
     else:
-        items, extra = load_items(args.data)
+        items, extra = load_items(_check_input_file(args.data, "data file"))
         if not items:
             raise SystemExit(f"error: no items found in {args.data}")
         backend = _backend(args)
@@ -807,9 +818,7 @@ def cmd_explain(args) -> int:
 
     if args.top_k < 1:
         raise SystemExit(f"error: --top-k must be >= 1 (got {args.top_k})")
-    p = Path(args.result)
-    if not p.exists():
-        raise SystemExit(f"error: no such result file: {p}")
+    p = _check_input_file(args.result, "result file")
     res = SortResult.load(p)
     try:
         if args.json:
@@ -827,10 +836,8 @@ def cmd_diff(args) -> int:
 
     if args.top_k < 1:
         raise SystemExit(f"error: --top-k must be >= 1 (got {args.top_k})")
-    pa, pb = Path(args.result_a), Path(args.result_b)
-    for p in (pa, pb):
-        if not p.exists():
-            raise SystemExit(f"error: no such result file: {p}")
+    pa = _check_input_file(args.result_a, "result file")
+    pb = _check_input_file(args.result_b, "result file")
     ra, rb = SortResult.load(pa), SortResult.load(pb)
     if args.json:
         print(json.dumps(ra.compare_with(rb, top_k=args.top_k), indent=2, allow_nan=False))
@@ -846,10 +853,7 @@ def cmd_merge(args) -> int:
         raise SystemExit(f"error: --top must be >= 1 (got {args.top})")
     if not math.isfinite(args.weight) or args.weight <= 0.0:
         raise SystemExit(f"error: --weight must be finite and > 0 (got {args.weight})")
-    paths = [Path(p) for p in args.results]
-    for p in paths:
-        if not p.exists():
-            raise SystemExit(f"error: no such result file: {p}")
+    paths = [_check_input_file(p, "result file") for p in args.results]
     merged = SortResult.load(paths[0])
     for p in paths[1:]:
         merged = merged.merge(SortResult.load(p), weight=args.weight)
@@ -870,7 +874,7 @@ def cmd_audit(args) -> int:
     truth = None
     objective = args.objective or ""
     if args.items:
-        loaded, extra = load_items(args.items)
+        loaded, extra = load_items(_check_input_file(args.items, "items file"))
         if not loaded:
             raise SystemExit(f"error: no items found in {args.items}")
         items = loaded

@@ -220,13 +220,21 @@ def _safe_float(v, default: float = 0.0) -> float:
         return default
 
 
+def _extract_dict_probs(mapping: dict, options) -> dict[str, float]:
+    exact = {k: max(0.0, _safe_float(mapping.get(k, 0.0))) for k in options}
+    if any(v > 0.0 for v in exact.values()):
+        return exact
+    ci_map = {str(mk).strip().lower(): mv for mk, mv in mapping.items()}
+    return {k: max(0.0, _safe_float(ci_map.get(str(k).strip().lower(), 0.0))) for k in options}
+
+
 def parse_answer(ans: dict, options) -> dict[str, float]:
     """Extract ``{option: prob}`` from a Choice answer (tolerates variants)."""
     if not isinstance(ans, dict):
         return {k: 1.0 / max(1, len(options)) for k in options}
     probs = ans.get("probabilities") or ans.get("probs") or ans.get("distribution") or ans.get("scores")
     if isinstance(probs, dict):
-        return {k: max(0.0, _safe_float(probs.get(k, 0.0))) for k in options}
+        return _extract_dict_probs(probs, options)
     if isinstance(probs, list) and probs:  # list aligned with option order (preserve all option keys)
         return {k: (max(0.0, _safe_float(probs[i])) if i < len(probs) else 0.0) for i, k in enumerate(options)}
     if "choice" in ans or "selected" in ans:
@@ -242,8 +250,9 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
         rest = (1.0 - conf) / max(1, len(options) - 1)
         return {k: (conf if k == choice else rest) for k in options}
     # Direct {option: probability} mapping returned by several open SystemOne engines.
-    if any(k in ans for k in options):
-        return {k: max(0.0, _safe_float(ans.get(k, 0.0))) for k in options}
+    direct = _extract_dict_probs(ans, options)
+    if any(v > 0.0 for v in direct.values()):
+        return direct
     return {k: 1.0 / max(1, len(options)) for k in options}
 
 

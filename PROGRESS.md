@@ -357,6 +357,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 72 — Percentage-String Verbal Parsing Fix, OpenRouter HTTP-200 Error Codes & `serve` Caps/Disconnect**:
   - `backends/providers.py`: fixed a critical verdict-inversion bug in `_parse_verbal_response()` where percentage-formatted JSON (`{"A": "75%", "B": "25%"}`) failed `float()` and fell through to the last standalone letter `"B"` (and scaled `1..100` confidence percentages like `"85%"` / `85` to `[0, 1]`); raised `BackendUnavailable` on HTTP-200 JSON error envelopes with codes `401/402/403/404` (OpenRouter compatibility); guarded boolean `usage.cost` and `estimate_token_cost()` arguments.
   - `serve.py`: reused monotonic `_effective_max_requests()` in `_per_request_caps()` (also rejecting float caps) and suppressed `(BrokenPipeError, ConnectionResetError)` tracebacks on cancelled HTTP clients (`401` tests passing).
+- **Cycle 73 — `"Option A"` JSON Key Normalization, Case-Insensitive `parse_answer()` & Clean CLI File Checks**:
+  - `backends/providers.py` & `backends/jev.py`: fixed a second verbal verdict-inversion trap where `{"Option A": 0.8, "Option B": 0.2}` or `{"choice": "Option A"}` fell through to the last `"Option B"` mention (also normalizing `"Option A"` and percentages inside `AnthropicJudge._record_and_parse()`); added case-insensitive dict-key fallback in `jev.parse_answer()`.
+  - `cli.py`: centralized `_check_input_file()` across `sort --profile`, `insert`, `explain`, `diff`, `merge`, `calibrate`, `eval --data`, and `audit --items` so missing files and directory paths fail cleanly with `error:` instead of raw Python tracebacks (`405` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -364,4 +367,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 72).
+Last commit: see `git log -1` (Audit cycle 73).

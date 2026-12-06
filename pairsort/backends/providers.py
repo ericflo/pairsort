@@ -244,6 +244,22 @@ def _parse_prob_scalar(v) -> float | None:
     return fv if (math.isfinite(fv) and fv >= 0.0) else None
 
 
+_OPT_KEY_RE = re.compile(r"^(?:option[\s_-]*)?([A-Za-z])$", re.IGNORECASE)
+
+
+def _normalize_letter_key(raw: str, valid_set: set[str]) -> str | None:
+    s = str(raw).strip()
+    up = s.upper()
+    if up in valid_set:
+        return up
+    m = _OPT_KEY_RE.fullmatch(s)
+    if m:
+        cand = m.group(1).upper()
+        if cand in valid_set:
+            return cand
+    return None
+
+
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
     """Robustly parse verbalized probability JSON or letter choice from free text.
 
@@ -281,16 +297,16 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                 cand = obj
             parsed: dict[str, float] = {}
             for k, v in cand.items():
-                key = str(k).strip().upper()
-                if key in valid_set:
+                key = _normalize_letter_key(k, valid_set)
+                if key is not None:
                     fv = _parse_prob_scalar(v)
                     if fv is not None:
                         parsed[key] = fv
             if not parsed:
                 raw_ch = next((obj.get(ck) for ck in ("choice", "selected", "answer", "winner") if isinstance(obj.get(ck), str)), None)
                 if raw_ch is not None:
-                    ch = raw_ch.strip().upper()
-                    if ch in valid_set:
+                    ch = _normalize_letter_key(raw_ch, valid_set)
+                    if ch is not None:
                         raw_cf = obj.get("confidence") if "confidence" in obj else obj.get("probability", 0.9)
                         cf_parsed = _parse_prob_scalar(raw_cf)
                         if cf_parsed is None:
@@ -974,14 +990,16 @@ class AnthropicJudge(_HTTPJudgeBase):
             if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
                 raw_probs = block["input"].get("probabilities") or block["input"]
                 if isinstance(raw_probs, dict):
-                    norm_probs = {str(k).strip().upper(): v for k, v in raw_probs.items()}
+                    valid_set = set(letters)
+                    norm_probs: dict[str, object] = {}
+                    for k, v in raw_probs.items():
+                        nk = _normalize_letter_key(k, valid_set)
+                        if nk is not None:
+                            norm_probs[nk] = v
                     parsed = {}
                     for L in letters:
-                        try:
-                            fv = float(norm_probs.get(L, 0.0))
-                            parsed[L] = fv if (math.isfinite(fv) and fv > 0.0) else 0.0
-                        except (TypeError, ValueError):
-                            parsed[L] = 0.0
+                        fv = _parse_prob_scalar(norm_probs.get(L))
+                        parsed[L] = fv if (fv is not None and fv > 0.0) else 0.0
                     if sum(parsed.values()) > 0.0:
                         vals = {L: max(parsed[L], 1e-4) for L in letters}
                         tot = sum(vals.values())
