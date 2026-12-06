@@ -909,12 +909,16 @@ def insert(
     try:
         obj = objective if objective is not None else result.config.get("objective", "")
         prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
+        focus_k = options.pop("focus_top_k", result.config.get("focus_top_k"))
+        stop_conf = options.pop("stop_confidence", result.config.get("stop_confidence"))
         sorter_ = PairSorter(
             backend,
             dims,
             obj,
             coupling=options.pop("coupling", result.config.get("coupling", "auto")),
             norm=options.pop("norm", result.config.get("norm", "z")),
+            focus_top_k=focus_k,
+            stop_confidence=stop_conf,
             both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
             profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
@@ -964,12 +968,16 @@ async def ainsert(
     try:
         obj = objective if objective is not None else result.config.get("objective", "")
         prof = _reconstruct_profile_for_insert(result, options.pop("profile", None))
+        focus_k = options.pop("focus_top_k", result.config.get("focus_top_k"))
+        stop_conf = options.pop("stop_confidence", result.config.get("stop_confidence"))
         sorter_ = PairSorter(
             backend,
             dims,
             obj,
             coupling=options.pop("coupling", result.config.get("coupling", "auto")),
             norm=options.pop("norm", result.config.get("norm", "z")),
+            focus_top_k=focus_k,
+            stop_confidence=stop_conf,
             both_orders=options.pop("both_orders", result.config.get("both_orders", True)),
             profile=prof,
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),

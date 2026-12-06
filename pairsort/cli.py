@@ -453,11 +453,17 @@ def cmd_insert(args) -> int:
     backend = _backend(args)
     try:
         focus_k = args.focus_top_k if getattr(args, "focus_top_k", None) is not None else existing.config.get("focus_top_k")
+        stop_conf = (
+            args.stop_confidence
+            if getattr(args, "stop_confidence", None) is not None
+            else existing.config.get("stop_confidence")
+        )
         sorter = PairSorter(
             backend, dims, objective,
             coupling=args.coupling or existing.config.get("coupling", "auto"),
             norm=args.norm or existing.config.get("norm", "z"),
             focus_top_k=focus_k,
+            stop_confidence=stop_conf,
             both_orders=(not args.one_order) if args.one_order else bool(existing.config.get("both_orders", True)),
             profile=profile,
             seed=args.seed,
@@ -1134,6 +1140,7 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--dim", action="append", metavar='[NAME=]QUESTION', help=argparse.SUPPRESS)
     ins.add_argument("--pairs-per-item", type=int, default=None, help="comparisons per new item (default ~ceil(2*log2 K), min 4)")
     ins.add_argument("--focus-top-k", type=int, default=None, metavar="K", help="focus active insertion on the top K boundary (default: from RESULT)")
+    ins.add_argument("--stop-confidence", type=float, default=None, metavar="P", help="stop early once top-K separation reaches confidence P in (0.5, 1) (default: from RESULT)")
     ins.add_argument("--coupling", default=None, choices=["auto", "pkpd", "bt", "wlw"])
     ins.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"])
     ins.add_argument("--profile", help="optional calibration profile JSON")

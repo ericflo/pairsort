@@ -1325,6 +1325,7 @@ class PairSorter:
                 asked.update(sub)
                 new_asked += len(sub)
 
+        stop_reason: str | None = None
         try:
             # Round 1: quantile anchor placement (chunked by commit size so mid-round budget caps preserve progress)
             init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
@@ -1337,6 +1338,14 @@ class PairSorter:
             while new_asked < new_budget:
                 prev_per_dim = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
                 fused_now = self._fuse(prev_per_dim)[0]
+                if self.stop_confidence is not None:
+                    conf_now = self._top_k_separation_confidence(fused_now)
+                    if math.isfinite(conf_now) and conf_now >= self.stop_confidence:
+                        stop_reason = (
+                            f"top-{self.focus_top_k or 1} separation confidence {conf_now:.3f} >= {self.stop_confidence} "
+                            f"({new_asked} new pairs)"
+                        )
+                        break
                 nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
                 if not nxt:
                     break
@@ -1360,7 +1369,8 @@ class PairSorter:
                 exc.partial_result = partial
             raise
 
-        stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
+        if stop_reason is None:
+            stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
         self.progress(stop_reason)
@@ -1419,6 +1429,7 @@ class PairSorter:
                 asked.update(sub)
                 new_asked += len(sub)
 
+        stop_reason: str | None = None
         try:
             init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
             for start in range(0, len(init_pairs), batch):
@@ -1429,6 +1440,14 @@ class PairSorter:
             while new_asked < new_budget:
                 prev_per_dim = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
                 fused_now = self._fuse(prev_per_dim)[0]
+                if self.stop_confidence is not None:
+                    conf_now = self._top_k_separation_confidence(fused_now)
+                    if math.isfinite(conf_now) and conf_now >= self.stop_confidence:
+                        stop_reason = (
+                            f"top-{self.focus_top_k or 1} separation confidence {conf_now:.3f} >= {self.stop_confidence} "
+                            f"({new_asked} new pairs)"
+                        )
+                        break
                 nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
                 if not nxt:
                     break
@@ -1452,7 +1471,8 @@ class PairSorter:
                 exc.partial_result = partial
             raise
 
-        stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
+        if stop_reason is None:
+            stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
         self.progress(stop_reason)

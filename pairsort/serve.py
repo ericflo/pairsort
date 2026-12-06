@@ -441,7 +441,7 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError(f"'objective' must be a string, got {type(body['objective']).__name__}")
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
-    for opt in ("objective", "pairs_per_item", "focus_top_k", "coupling", "norm", "both_orders", "seed"):
+    for opt in ("objective", "pairs_per_item", "focus_top_k", "stop_confidence", "coupling", "norm", "both_orders", "seed"):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
     norm_q = _normalize_questions_arg(questions) if questions is not None else None

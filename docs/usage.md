@@ -24,7 +24,7 @@ Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, 
 |---|---|
 | `pairsort sort ITEMS "QUESTION"` | rank items (a file, or `-` for stdin) by one question; `--top N`, `--budget N`, `--focus-top-k K`, `--stop-confidence 0.95`, `--max-cost USD`, `--max-requests N` (`0` = cache-only replay), `--judge SPEC`, `--format table\|text\|ids\|json\|jsonl\|csv\|markdown` |
 | `pairsort sort ITEMS name="QUESTION" name2:2="QUESTION" …` | several questions blended into one ranking; `:2` makes one count double |
-| `pairsort insert BOARD.json NEW.txt [QUESTION…]` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs (reuses saved questions & weights; supports `--focus-top-k`) |
+| `pairsort insert BOARD.json NEW.txt [QUESTION…]` | incrementally insert new items into a saved `SortResult` JSON in $O(M \log K)$ pairs (reuses saved questions, weights, `--focus-top-k`, and `--stop-confidence`) |
 | `pairsort explain BOARD.json [ITEM_ID]` | explain #1 vs #2, 95% tiers, diagnostics & biggest upsets — or a full dossier (rank CI, wins, losses, neighbors) for one item |
 | `pairsort diff BOARD_A.json BOARD_B.json` | compare two saved rankings (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, biggest rank shifts) |
 | `pairsort merge A.json B.json --out C.json` | pool pairwise observations from multiple saved shards or judges into one re-coupled ranking |
@@ -132,7 +132,7 @@ To make one question count more, give it a weight: `evidence:2="..."` on the CLI
 ```bash
 git clone https://github.com/ericflo/pairsort && cd pairsort
 uv venv && uv pip install -e '.[dev]'
-pytest                                                   # 520+ tests, ~14 s, offline
+pytest                                                   # 540+ tests, ~13 s, offline
 pairsort eval --synthetic --out examples/results/synthetic_eval.json
 pairsort eval --data examples/data/papers.json --out examples/results/real_eval_jev.json   # needs a key
 python examples/make_plots.py                            # -> figures/*.png

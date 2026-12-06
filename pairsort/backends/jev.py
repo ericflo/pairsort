@@ -614,10 +614,15 @@ class VLLMJudge(JudgeBackend):
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
+        if not isinstance(protocol, str):
+            raise ValueError(f"vllm protocol must be 'auto', 'systemone', 'decisions', or 'chat', got {protocol!r}")
+        protocol = protocol.strip().lower()
         if protocol not in ("auto", "systemone", "decisions", "chat"):
             raise ValueError(f"vllm protocol must be 'auto', 'systemone', 'decisions', or 'chat', got {protocol!r}")
         super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
         raw_url = ((base_url or "").strip() or (os.environ.get("VLLM_BASE_URL") or "").strip() or "http://127.0.0.1:8000/v1").rstrip("/")
+        if "://" not in raw_url:
+            raw_url = f"http://{raw_url}"
         self.base_url = raw_url
         self._root_url = _strip_v1_suffix(raw_url)
         self._chat_url = f"{self._root_url}/v1"
@@ -798,8 +803,10 @@ class VLLMJudge(JudgeBackend):
                 if isinstance(entries, list):
                     for entry in entries:
                         if isinstance(entry, dict) and entry.get("id"):
-                            self._apply_discovered_model(str(entry["id"]))
-                            return
+                            mid = str(entry["id"]).strip()
+                            if mid:
+                                self._apply_discovered_model(mid)
+                                return
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
 
@@ -816,8 +823,10 @@ class VLLMJudge(JudgeBackend):
                 if isinstance(entries, list):
                     for entry in entries:
                         if isinstance(entry, dict) and entry.get("id"):
-                            self._apply_discovered_model(str(entry["id"]))
-                            return
+                            mid = str(entry["id"]).strip()
+                            if mid:
+                                self._apply_discovered_model(mid)
+                                return
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
 
