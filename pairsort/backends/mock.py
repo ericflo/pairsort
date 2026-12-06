@@ -27,6 +27,7 @@ import re
 
 import numpy as np
 
+from ..calibrate import sigmoid
 from .base import JudgeBackend
 
 _TAG = re.compile(r"\[([A-Za-z0-9_.:-]+)\]|items\.([A-Za-z0-9_.:-]+)|candidates\.([A-Za-z0-9_.:-]+)")
@@ -125,7 +126,7 @@ class SyntheticJudge(JudgeBackend):
             if len(items) == 2:
                 z = scale * (vals[0] - vals[1]) + self.position_bias + self._opinion(items[0], items[1], dim)
                 z += self._rng.normal(0, self.call_noise)
-                p = 1 / (1 + np.exp(-z))
+                p = float(sigmoid(z))
                 probs = [p, 1 - p]
             else:
                 z = scale * vals + self._rng.normal(0, self.call_noise, len(vals))

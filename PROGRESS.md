@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 180 passing (`pytest`, offline, ~5.2 s).
+- **Tests**: 184 passing (`pytest`, offline, ~5.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -171,6 +171,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 21 — Provider Gateway Resilience, Cache Scoping & Clean `result.py` / `sorter.py` Separation**:
   - `backends/providers.py`: normalized scheme-less / `0.0.0.0` `OLLAMA_HOST` values (`0.0.0.0:11434` → `http://127.0.0.1:11434/v1`); fixed `AnthropicJudge` double-`/v1/v1/messages` bug and honored standard `ANTHROPIC_BASE_URL` and `OPENAI_BASE_URL` gateway overrides; scoped local & `openai-compat` `cache_id` by `base_url` to prevent multi-server cache collisions; broadened HTTP `400`/`422` logprob-rejection fallback in `mode="auto"`.
   - `result.py` & `sorter.py`: extracted `SortResult`, `Item`, `Dimension`, `PAPER_DIMENSIONS`, `PRESETS`, `_sanitize_json`, and `_effective_delta` into a clean, acyclic `pairsort/result.py` (1,080 lines) while keeping 100% re-export compatibility in `pairsort/sorter.py` (1,251 lines); updated `docs/usage.md` & `docs/judges.md` (`180` tests passing).
+- **Cycle 22 — Fail-Fast CLI Validation, Strict RFC-8259 Audit JSONL, Structured Pair Context & Overflow Safety**:
+  - `cli.py`: added fail-fast `_validate_run_args()` (`--top >= 1`, `--budget >= 1`, `--pairs-per-item >= 1`, `--max-cost >= 0`) running *before* backend construction so typos never burn paid API calls; enforced strict RFC-8259 JSON (`_sanitize_json` + `allow_nan=False`, eliminating bare `NaN` tokens) and automatic parent `mkdir` for `--audit`, `--format jsonl`, and `backends --leaderboard --json`.
+  - `sorter.py`, `backends/mock.py`, `docs/guide.md`: preserved structured non-string `Dimension.context` dicts cleanly in pair mode (`{"objective": ..., "context": ...}` instead of `str(dict)`); replaced raw `np.exp(-z)` with overflow-safe `sigmoid(z)` in `SyntheticJudge`; refreshed `docs/guide.md` (`184` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -179,4 +182,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 21).
+Last commit: see `git log -1` (Audit cycle 22).

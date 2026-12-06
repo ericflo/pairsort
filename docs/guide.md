@@ -7,7 +7,7 @@
 | [Summary Showdown results](showdown.md) | 100 popular models summarize the PKPD paper: leaderboard, findings, judges, method |
 | [Usage](usage.md) | install, CLI, input formats, Python API, calibration, the 16-paper worked example |
 | [How it works](how-it-works.md) | pairwise questions, PKPD Eq. 7, Bradley–Terry, the guards, blending, meta-judge, referee, budgets |
-| [Judges & backends](judges.md) | Jev via OpenRouter, the LLM fallback, TypeSafe, open Jev models, the `/v1/systemone` shim |
+| [Judges & backends](judges.md) | Jev via OpenRouter, vLLM & OpenAI Structured Decisions (`/v1/decisions`), Fastino GLiDE, direct providers, juries, open models, `pairsort serve` |
 | [Verifiable eval](verifiable.md) | judges vs exact, recountable counts in freshly generated fictional documents |
 | [Market eval](market.md) | judges rank 80 stocks from pre-open SEC filings; truth = realized next-day return |
 | [Degradation ladder](ladder.md) | summaries damaged one logged step at a time: does confidence track the damage? |

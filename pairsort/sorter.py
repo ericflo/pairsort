@@ -224,7 +224,11 @@ class PairSorter:
             def state_for(d):
                 if d.context is None:
                     return self.objective or "Compare the two options."
-                return f"{self.objective}\n\n{d.context}" if self.objective else d.context
+                if not self.objective:
+                    return d.context
+                if isinstance(d.context, str):
+                    return f"{self.objective}\n\n{d.context}"
+                return {"objective": self.objective, "context": d.context}
 
         # Precompute serialized state key once per dimension (avoids O(|pairs| * |state|) JSON dumps).
         dim_states = []

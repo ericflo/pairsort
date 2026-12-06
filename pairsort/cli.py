@@ -171,13 +171,33 @@ def _common(p, backend=True):
 
 
 # ----------------------------------------------------------------------------
+def _validate_run_args(args) -> None:
+    """Fail fast on invalid CLI numeric flags BEFORE constructing a backend or paying for API calls."""
+    top = getattr(args, "top", None)
+    if top is not None and top < 1:
+        raise SystemExit(f"error: --top must be >= 1, got {top}")
+    budget = getattr(args, "max_pairs", None)
+    if budget is not None and budget < 1:
+        raise SystemExit(f"error: --budget/--max-pairs must be >= 1, got {budget}")
+    ppi = getattr(args, "pairs_per_item", None)
+    if ppi is not None and ppi < 1:
+        raise SystemExit(f"error: --pairs-per-item must be >= 1, got {ppi}")
+    max_cost = getattr(args, "max_cost", None)
+    if max_cost is not None and max_cost < 0:
+        raise SystemExit(f"error: --max-cost must be >= 0, got {max_cost}")
+
+
 def _render_result(res, args, objective: str = "") -> int:
+    from .result import _sanitize_json
+
     if getattr(args, "json", None):
         res.save(args.json)
     if getattr(args, "audit", None):
-        with open(args.audit, "w", encoding="utf-8") as f:
+        ap = Path(args.audit)
+        ap.parent.mkdir(parents=True, exist_ok=True)
+        with ap.open("w", encoding="utf-8") as f:
             for row in res.audit:
-                f.write(json.dumps(row) + "\n")
+                f.write(json.dumps(_sanitize_json(row), ensure_ascii=False, allow_nan=False) + "\n")
     fmt = getattr(args, "format", "table")
     top = getattr(args, "top", None)
     if top is not None and top < 1:
@@ -190,7 +210,7 @@ def _render_result(res, args, objective: str = "") -> int:
     if fmt == "jsonl":
         by_id = {it.id: it.text for it in res.items}
         for r in rows:
-            print(json.dumps({**r, "text": by_id[r["id"]]}, ensure_ascii=False))
+            print(json.dumps(_sanitize_json({**r, "text": by_id[r["id"]]}), ensure_ascii=False, allow_nan=False))
         return 0
     if fmt == "csv":
         import csv as _csv
@@ -227,6 +247,7 @@ def _render_result(res, args, objective: str = "") -> int:
 
 
 def cmd_sort(args) -> int:
+    _validate_run_args(args)
     items, extra = _read_items(args.items)
     objective = args.objective or extra.get("objective", "")
     dims = _dims(args, extra)
@@ -272,6 +293,7 @@ def cmd_insert(args) -> int:
     from .api import _reconstruct_dims_for_insert, _reconstruct_profile_for_insert
     from .sorter import SortResult
 
+    _validate_run_args(args)
     base_path = Path(args.result)
     if not base_path.exists():
         raise SystemExit(f"error: no such result file: {base_path}")
@@ -488,9 +510,11 @@ def cmd_backends(args) -> int:
     )
 
     if getattr(args, "leaderboard", False):
+        from .result import _sanitize_json
+
         rows = fetch_decision_index(limit=args.limit, max_params_b=args.max_params)
         if getattr(args, "json", False):
-            print(json.dumps(rows, indent=2))
+            print(json.dumps(_sanitize_json(rows), indent=2, allow_nan=False))
             return 0
         print(f"{'#':>4}  {'model':<36}{'score':>7}{'params':>9}{'lat_ms':>9}  repo")
         for r in rows:
@@ -661,6 +685,7 @@ def cmd_audit(args) -> int:
     from .eval import audit_judge, format_audit
     from .io import load_items
 
+    _validate_run_args(args)
     items = None
     truth = None
     objective = args.objective or ""
