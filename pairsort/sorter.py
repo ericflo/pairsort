@@ -697,6 +697,113 @@ class SortResult:
                 lines.append(f"    {s['id']:<12} #{s['rank_a']:>3} -> #{s['rank_b']:<3} ({arrow:>4})  {s['text']}")
         return "\n".join(lines)
 
+    def merge(self, other: "SortResult", *, weight: float = 1.0) -> "SortResult":
+        """Pool pairwise observations from ``self`` and ``other`` into a re-coupled :class:`SortResult`.
+
+        Items are aligned by ``id`` (taking the union of both item sets), observations
+        across every shared dimension are summed with relative weight ``weight`` on
+        ``other``, and the pooled matrices are freshly coupled and fused. Useful for
+        combining sharded runs, multi-session rankings, or multiple judges.
+        """
+        if not isinstance(other, SortResult):
+            raise TypeError(f"expected SortResult, got {type(other).__name__}")
+        w = float(weight)
+        if not math.isfinite(w) or w <= 0.0:
+            raise ValueError(f"weight must be positive and finite, got {weight!r}")
+        shared_dims = [d for d in self.dims if d in other.matrices]
+        if not shared_dims:
+            raise ValueError(f"no shared dimensions to merge: {self.dims} vs {other.dims}")
+
+        merged_items: list[Item] = list(self.items)
+        merged_origs: list[Any] = list(self.originals) if self.originals is not None else [it.text for it in self.items]
+        id_to_idx = {it.id: i for i, it in enumerate(merged_items)}
+        other_origs = other.originals if other.originals is not None else [it.text for it in other.items]
+        for it, orig in zip(other.items, other_origs):
+            if it.id not in id_to_idx:
+                id_to_idx[it.id] = len(merged_items)
+                merged_items.append(it)
+                merged_origs.append(orig)
+
+        K = len(merged_items)
+        other_map = [id_to_idx[it.id] for it in other.items]
+        matrices: dict[str, PairwiseMatrix] = {}
+        per_dim: dict[str, Coupled] = {}
+        coupling_method = str(self.config.get("coupling", "auto"))
+        if coupling_method not in VALID_COUPLINGS:
+            coupling_method = "auto"
+
+        for d in shared_dims:
+            m = PairwiseMatrix(K)
+            m_a = self.matrices[d]
+            k_a = m_a.k
+            m.wins[:k_a, :k_a] += m_a.wins
+            m.n[:k_a, :k_a] += m_a.n
+
+            m_b = other.matrices[d]
+            idx_b = np.asarray(other_map, dtype=int)
+            m.wins[np.ix_(idx_b, idx_b)] += w * m_b.wins
+            m.n[np.ix_(idx_b, idx_b)] += w * m_b.n
+
+            matrices[d] = m
+            per_dim[d] = couple(m, coupling_method)
+
+        norm = str(self.config.get("norm", "z"))
+        if norm not in B.NORMALIZERS:
+            norm = "z"
+        use_weights = {d: self.weights[d] for d in shared_dims if d in self.weights}
+        blend = B.LinearBlend(weights=use_weights if len(use_weights) == len(shared_dims) else None, norm=norm)
+        fused, Z, w_arr = blend.fuse(per_dim, shared_dims)
+        order = [int(i) for i in fused.order]
+
+        tau = float(self.config.get("tau", 0.0))
+        delta = float(self.config.get("delta", 0.02))
+        top_p = float(fused.posterior.max()) if K else 0.0
+        g = B.gap(fused.posterior) if K >= 2 else 1.0
+        if K == 1:
+            abstained, reason = False, "single item"
+        elif top_p < tau:
+            abstained, reason = True, f"top posterior {top_p:.3f} < tau {tau}"
+        elif g < delta:
+            abstained, reason = True, f"top-2 gap {g:.3f} < delta {delta}"
+        else:
+            abstained, reason = False, f"accepted: top posterior {top_p:.3f}, gap {g:.3f}"
+
+        total_pairs = K * (K - 1) // 2
+        obs_any = np.zeros((K, K), dtype=bool)
+        for m in matrices.values():
+            obs_any |= m.observed
+        n_pairs_obs = int(np.triu(obs_any, 1).sum())
+
+        usage_keys = ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "cost_usd", "judgments")
+        merged_usage: dict[str, Any] = {
+            k: (self.usage.get(k, 0) or 0) + (other.usage.get(k, 0) or 0) for k in usage_keys
+        }
+        merged_usage["pairs"] = n_pairs_obs
+        merged_usage["pairs_possible"] = total_pairs
+
+        cfg = dict(self.config)
+        cfg["merged_from"] = [self.config.get("backend"), other.config.get("backend")]
+        cfg["merge_weight"] = w
+        cfg["stop_reason"] = f"merged ({n_pairs_obs}/{total_pairs} unique pairs observed)"
+
+        return SortResult(
+            items=merged_items,
+            dims=shared_dims,
+            order=order,
+            fused=fused,
+            per_dim=per_dim,
+            matrices=matrices,
+            features=Z,
+            weights={d: float(x) for d, x in zip(shared_dims, w_arr)},
+            abstained=abstained,
+            reason=reason,
+            audit=list(self.audit) + list(other.audit),
+            usage=merged_usage,
+            config=cfg,
+            meta=[],
+            originals=merged_origs,
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return _sanitize_json({
             "ranking": self.rows(),
@@ -878,6 +985,7 @@ class PairSorter:
         min_pairs: int | None = None,
         both_orders: bool = True,
         state_mode: str = "auto",
+        max_shared_chars: int = 80_000,
         profile: Profile | None = None,
         norm: str = "z",
         fusion: str = "linear",
@@ -923,6 +1031,9 @@ class PairSorter:
         if state_mode not in ("auto", "pair", "shared"):
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
         self.state_mode = state_mode
+        if max_shared_chars <= 0:
+            raise ValueError(f"max_shared_chars must be > 0, got {max_shared_chars!r}")
+        self.max_shared_chars = int(max_shared_chars)
         self.profile = profile or Profile()
         if norm not in B.NORMALIZERS:
             raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
@@ -955,9 +1066,15 @@ class PairSorter:
     def dims(self) -> list[str]:
         return [d.name for d in self.dimensions]
 
-    def _shared(self) -> bool:
+    def _shared(self, items: list[Item] | None = None) -> bool:
         if self.state_mode == "auto":
-            return bool(getattr(self.backend, "prefers_shared_state", False))
+            if not bool(getattr(self.backend, "prefers_shared_state", False)):
+                return False
+            if items is not None:
+                total_chars = len(self.objective) + sum(len(it.id) + len(it.text) for it in items)
+                if total_chars > self.max_shared_chars:
+                    return False
+            return True
         return self.state_mode == "shared"
 
     def _strategy(self, k: int) -> str:
@@ -976,7 +1093,7 @@ class PairSorter:
         Returns ``(groups, plan)`` where ``groups`` is a list of ``(state, {key: Choice})``
         — one group per distinct state, so a backend sees each state once.
         """
-        shared = self._shared()
+        shared = self._shared(items)
         if shared:
             base = {"objective": self.objective, "items": {it.id: it.text for it in items}}
 
@@ -1206,7 +1323,7 @@ class PairSorter:
             "norm": self.norm,
             "fusion": "+".join(sorted(self.fusion)),
             "both_orders": self.both_orders,
-            "state_mode": "shared" if self._shared() else "pair",
+            "state_mode": "shared" if self._shared(items) else "pair",
             "temperatures": {d: self.profile.temperature(d) for d in self.dims},
             "tau": self.tau,
             "delta": self.delta,

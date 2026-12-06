@@ -217,3 +217,17 @@ class PairwiseMatrix:
         m.wins = self.wins.copy()
         m.n = self.n.copy()
         return m
+
+    def merge(self, other: "PairwiseMatrix", *, weight: float = 1.0) -> "PairwiseMatrix":
+        """Return a new :class:`PairwiseMatrix` pooling observations from ``self`` and ``other``."""
+        if not isinstance(other, PairwiseMatrix):
+            raise TypeError(f"expected PairwiseMatrix, got {type(other).__name__}")
+        if other.k != self.k:
+            raise ValueError(f"dimension mismatch: {self.k} vs {other.k}")
+        w = float(weight)
+        if not np.isfinite(w) or w <= 0.0:
+            raise ValueError(f"weight must be positive and finite, got {weight!r}")
+        out = self.copy()
+        out.wins += w * other.wins
+        out.n += w * other.n
+        return out

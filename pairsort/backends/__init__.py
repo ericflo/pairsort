@@ -166,6 +166,8 @@ def make_backend(
         return GeminiJudge(model=m, cache_dir=cache_dir, **budget_kw)
     if kind == "grok":
         kind = "xai"
+    if kind in ("huggingface", "hf-inference"):
+        kind = "hf-router"
     if kind in PROVIDER_PRESETS:
         url, parsed_model = _split_url_model(arg)
         return make_preset_judge(kind, model=model or parsed_model, base_url=url, cache_dir=cache_dir, **budget_kw)

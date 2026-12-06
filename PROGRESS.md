@@ -20,8 +20,8 @@ _Last updated: 2026-12-05_
 - **Eval + figures** (Addendum 1): `pairsort/eval.py` (synthetic offline + real-judge, AUC-ROC per dimension
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
-- **CLI**: `pairsort sort | insert | explain | diff | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 123 passing (`pytest`, offline, ~4.9 s).
+- **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
+- **Tests**: 128 passing (`pytest`, offline, ~4.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -117,6 +117,12 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py`: added Pythonic `key: Callable[[Any], Any] | None = None` to `as_items()`, `sort()`, `asort()`, `insert()`, `ainsert()`, and `Sorter.key(fn)` (just like built-in `sorted(objs, key=...)`) so custom dataclasses/Pydantic/ORM objects can be judged cleanly while returning the caller's exact objects.
   - `sorter.py` & `cli.py`: added `order_flip_rate` (overall & per-dim) to `SortResult.diagnostics()["position_bias"]` and `explain_text()`; added `SortResult.compare_with(other)` / `compare_text()` (Kendall τ, Spearman, RBO, top-$k$ overlap, pairwise agreement, mean $|\Delta P|$, biggest rank shifts) and `pairsort diff RESULT_A.json RESULT_B.json`.
   - `backends/_http.py`, `backends/jev.py`, `backends/providers.py`, `eval.py`: extracted shared `_HTTPJudgeBase` into `backends/_http.py` so all four REST backends (`JevWireJudge`, `OpenAICompatJudge`, `AnthropicJudge`, `GeminiJudge`) share one transport/retry implementation (~100 duplicated lines removed); closed backend cleanly in `cli.py:cmd_eval`; added `wlw_full`/`wlw_sparse` to `eval.py:synthetic_suite` (`123` tests passing).
+- **Cycle 9 — Context-Window Guard, Sharded/Multi-Judge Merging, Disconnected BT Safety, BOM/TSV I/O & Expanded Providers**:
+  - `sorter.py`: added `max_shared_chars=80_000` context-window guard so `state_mode="auto"` automatically switches to per-pair states on large long-document corpora while preserving shared-state batching and cache reuse for normal runs.
+  - `pairwise.py`, `sorter.py`, `cli.py`: added pure `PairwiseMatrix.merge(other, weight=1.0)`, `SortResult.merge(other, weight=1.0)` (aligning items by ID across union item sets and re-coupling pooled observations across shared dimensions), and `pairsort merge RESULT_A.json RESULT_B.json ... --out MERGED.json`.
+  - `couple.py`: fixed `bradley_terry(..., prior=0.0)` on disconnected comparison graphs by pinning component nullspaces cleanly without repeated `LinAlgError` fallback retries.
+  - `io.py`: switched file reads to `utf-8-sig` (Excel/Windows BOM safe), skipped blank CSV/TSV rows, and added native `.tsv` support.
+  - `backends/providers.py`, `backends/__init__.py`, `api.py`: added 4 zero-dependency OpenAI-compatible presets — `hf-router` (alias `huggingface`, Hugging Face Inference Providers via `HF_TOKEN`), `deepinfra`, `nebius`, and `perplexity` (`128` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -125,4 +131,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 8).
+Last commit: see `git log -1` (Audit cycle 9).

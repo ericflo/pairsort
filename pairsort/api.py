@@ -261,6 +261,9 @@ def _missing_openrouter_hint() -> str:
         ("FIREWORKS_API_KEY", "fireworks"),
         ("XAI_API_KEY", "xai"),
         ("MISTRAL_API_KEY", "mistral"),
+        ("HF_TOKEN", "hf-router"),
+        ("DEEPINFRA_API_KEY", "deepinfra"),
+        ("NEBIUS_API_KEY", "nebius"),
     ]
     found = [f"judge={spec!r} ({env})" for env, spec in alt if os.environ.get(env)]
     if found:

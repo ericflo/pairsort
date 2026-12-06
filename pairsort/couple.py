@@ -269,6 +269,7 @@ def bradley_terry(
         # Use Jacobi-PCG for K >= 64 (avoids O(K^3) LU & BLAS thread contention on sparse graphs).
         eye = np.eye(K, dtype=float) if K < 64 else None
         ones_mat = np.full((K, K), 1.0 / K, dtype=float) if prior == 0.0 else None
+        disconnected_zero_prior = (prior == 0.0) and (m.connected_components() > 1)
         ll_cur = _bt_loglik(theta, W_sum, N, prior)
         n_iters = min(max_iter, 200)
         for it in range(1, n_iters + 1):
@@ -277,7 +278,14 @@ def bradley_terry(
                 g = g - g.mean()
             if float(np.max(np.abs(g))) < tol:
                 break
-            H_sys = H if prior > 0.0 else (H + max(float(np.mean(np.diag(H))), 1e-6) * ones_mat)
+            if prior > 0.0:
+                H_sys = H
+            else:
+                pin = max(float(np.mean(np.diag(H))), 1e-6)
+                H_sys = H + pin * ones_mat
+                if disconnected_zero_prior:
+                    # Pin disconnected component nullspaces without biasing intra-component steps.
+                    H_sys = H_sys + (1e-8 * pin) * np.eye(K, dtype=float)
             step = None
             if K >= 64:
                 cand_step, ok = _pcg_solve(H_sys, g, tol=1e-10, max_iter=min(160, K))

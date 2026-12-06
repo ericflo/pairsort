@@ -4,6 +4,7 @@
     pairsort insert RESULT.json NEW_ITEMS QUESTION...
     pairsort explain RESULT.json [ITEM_ID]
     pairsort diff RESULT_A.json RESULT_B.json
+    pairsort merge RESULT_A.json RESULT_B.json [MORE...]
     pairsort compare A B [QUESTION]
     pairsort calibrate LABELED.json --out profile.json
     pairsort eval --synthetic | --data LABELED.json
@@ -588,6 +589,21 @@ def cmd_diff(args) -> int:
     return 0
 
 
+def cmd_merge(args) -> int:
+    from .sorter import SortResult
+
+    paths = [Path(p) for p in args.results]
+    for p in paths:
+        if not p.exists():
+            raise SystemExit(f"error: no such result file: {p}")
+    merged = SortResult.load(paths[0])
+    for p in paths[1:]:
+        merged = merged.merge(SortResult.load(p), weight=args.weight)
+    if args.out:
+        merged.save(args.out)
+    return _render_result(merged, args, objective=merged.config.get("objective", ""))
+
+
 def cmd_serve(args) -> int:
     from .serve import serve
 
@@ -820,6 +836,20 @@ def build_parser() -> argparse.ArgumentParser:
     diff_p.add_argument("--top-k", type=int, default=5, help="top-k overlap & number of biggest rank shifts to show")
     diff_p.add_argument("--json", action="store_true", help="machine-readable JSON output")
     diff_p.set_defaults(fn=cmd_diff)
+
+    mrg_p = sub.add_parser(
+        "merge",
+        help="pool observations from two or more saved SortResult JSON files into one ranking",
+        formatter_class=_Fmt,
+        description="  pairsort merge shard1.json shard2.json --out combined.json",
+    )
+    mrg_p.add_argument("results", nargs="+", metavar="RESULT", help="two or more SortResult JSON files to merge")
+    mrg_p.add_argument("--weight", type=float, default=1.0, help="relative observation weight applied to each additional result")
+    mrg_p.add_argument("--out", "--json", dest="out", metavar="FILE", help="write the merged SortResult JSON here")
+    mrg_p.add_argument("--top", type=int, default=None, help="only show the best N")
+    mrg_p.add_argument("--format", default="table", choices=["table", "text", "ids", "json", "jsonl", "csv", "markdown"])
+    mrg_p.add_argument("-q", "--quiet", action="store_true")
+    mrg_p.set_defaults(fn=cmd_merge)
 
     v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/sort, /v1/compare)", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")

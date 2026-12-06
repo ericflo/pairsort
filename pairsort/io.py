@@ -45,24 +45,29 @@ def _item_from(d: dict, n: int) -> Item:
 
 
 def load_items(path) -> tuple[list[Item], dict]:
-    """Load items. Returns (items, extra) where extra may contain ``objective``."""
+    """Load items from .json, .jsonl, .csv, .tsv, or plain text (UTF-8 / UTF-8 BOM safe)."""
     p = Path(path)
     extra: dict = {}
     suffix = p.suffix.lower()
     if suffix == ".jsonl":
-        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
-    elif suffix == ".csv":
-        with p.open(newline="", encoding="utf-8") as f:
-            rows = list(csv.DictReader(f))
+        rows = [json.loads(line) for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    elif suffix in (".csv", ".tsv"):
+        delim = "\t" if suffix == ".tsv" else ","
+        with p.open(newline="", encoding="utf-8-sig") as f:
+            rows = [
+                r
+                for r in csv.DictReader(f, delimiter=delim)
+                if any(v is not None and str(v).strip() != "" for v in r.values())
+            ]
     elif suffix == ".json":
-        data = json.loads(p.read_text(encoding="utf-8"))
+        data = json.loads(p.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
             rows = data.get("items", [])
             extra = {k: v for k, v in data.items() if k != "items"}
         else:
             rows = data
     else:  # plain text: one item per non-empty line
-        rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     items = [_item_from(r, n) if isinstance(r, dict) else Item(f"item{n + 1}", str(r)) for n, r in enumerate(rows)]
     ids = [it.id for it in items]
     if len(set(ids)) != len(ids):

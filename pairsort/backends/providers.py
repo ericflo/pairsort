@@ -268,6 +268,22 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
         "litellm", "http://127.0.0.1:4000/v1", "LITELLM_API_KEY", "gpt-4o-mini",
         True, True, "LiteLLM proxy server",
     ),
+    "hf-router": ProviderPreset(
+        "hf-router", "https://router.huggingface.co/v1", "HF_TOKEN", "Qwen/Qwen3-32B",
+        True, False, "Hugging Face Inference Providers (serverless open models)",
+    ),
+    "deepinfra": ProviderPreset(
+        "deepinfra", "https://api.deepinfra.com/v1/openai", "DEEPINFRA_API_KEY", "meta-llama/Llama-3.3-70B-Instruct",
+        True, False, "DeepInfra serverless open models (logprobs)",
+    ),
+    "nebius": ProviderPreset(
+        "nebius", "https://api.studio.nebius.ai/v1", "NEBIUS_API_KEY", "Qwen/Qwen2.5-72B-Instruct",
+        True, False, "Nebius AI Studio open-weights inference (logprobs)",
+    ),
+    "perplexity": ProviderPreset(
+        "perplexity", "https://api.perplexity.ai", "PERPLEXITY_API_KEY", "sonar",
+        False, False, "Perplexity API (search-grounded judging)",
+    ),
 }
 
 
