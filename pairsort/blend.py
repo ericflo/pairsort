@@ -35,7 +35,6 @@ from statistics import NormalDist
 import numpy as np
 
 from .backends.base import Choice
-from .calibrate import sigmoid
 from .couple import Coupled
 from .metrics import _rankdata
 from .pairwise import clip, symmetrize

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 467 passing (`pytest`, offline, ~10.4 s).
+- **Tests**: 471 passing (`pytest`, offline, ~10.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -408,6 +408,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 91 — Per-Question `label_mass`, `VLLMJudge` Pricing Propagation, Structured Context Unpacking & Env Hygiene**:
   - `backends/jev.py`: captured per-question `diagnostics.label_mass` / `label_mass` on Structured Decisions batch entries; added optional caller-supplied `pricing=` to `JevWireJudge` (forwarded across all `VLLMJudge` delegates, zero hardcoded price tables) and recognized `usage.cost_usd` / `usage.total_cost`; fixed `parse_answer()` to return uniform probabilities on unrecognized `"choice"` labels and fall through to `"choice"` when `"probabilities"` is all-zero; included `_is_openai_reasoning()` in `VLLMJudge._apply_discovered_model()`.
   - `backends/{openrouter,providers,__init__}.py`: matched `_unpack_shared_for_pair_backend()` structured dict/list `context` shape (`{"objective": obj, "context": ctx}`) with `PairSorter`'s native pair-mode state for cache-key parity across failover; stripped whitespace-only URL/model/key env vars (`VLLM_BASE_URL`, `VLLM_MODEL`, `DECISIONS_API_KEY`, `OPENAI_COMPAT_API_KEY`, `ANTHROPIC_MODEL`, etc.) (`467` tests passing).
+- **Cycle 92 — Matrix-Free Sparse-Edge BT Newton–PCG (8.7× Faster at K=1000, 114× Faster at K=2500), Static Hygiene & Docs Sync**:
+  - `couple.py` & `docs/how-it-works.md`: replaced per-iteration dense `K × K` Hessian allocations and dense `H @ p` PCG matvecs (plus the slow `K > 2048` dense MM fallback) with a unified `O(K + |E|)` matrix-free undirected-edge Laplacian PCG Newton solver (`_bt_grad_diag_edges` + `_pcg_solve_edges`) with matrix-free Levenberg–Marquardt damping — yielding **8.7× speedup at `K=1000`** (`282.5ms → 32.5ms`, `max_diff=8.88e-16`) and **114× speedup at `K=2500`** (`11.27s / 929 MM iters → 98.6ms / 6 Newton iters`) with zero `K × K` scratch allocations when `compute_cov=False`; tightened float/bool validation on `bradley_terry(max_iter=...)` and `couple(max_pkpd_k=...)` and updated `docs/how-it-works.md`.
+  - `blend.py`: removed unused `sigmoid` import (`471` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -415,4 +418,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 91).
+Last commit: see `git log -1` (Audit cycle 92).

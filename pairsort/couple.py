@@ -267,6 +267,99 @@ def _bt_grad_hess(theta: np.ndarray, W_sum: np.ndarray, N: np.ndarray, prior: fl
     return g, H
 
 
+def _bt_grad_diag_edges(
+    theta: np.ndarray,
+    w_r: np.ndarray,
+    w_c: np.ndarray,
+    w_v: np.ndarray,
+    u_r: np.ndarray,
+    u_c: np.ndarray,
+    u_v: np.ndarray,
+    prior: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """O(K + |E|) gradient, undirected Hessian edge weights, prior diagonal, and total diagonal."""
+    K = theta.shape[0]
+    if w_v.size:
+        r_v = w_v * sigmoid(theta[w_c] - theta[w_r])
+        g = np.bincount(w_r, weights=r_v, minlength=K) - np.bincount(w_c, weights=r_v, minlength=K)
+    else:
+        g = np.zeros(K, dtype=float)
+    if u_v.size:
+        e_u = np.exp(-np.abs(theta[u_r] - theta[u_c]))
+        w_u = u_v * (e_u / ((1.0 + e_u) ** 2))
+        diag = np.bincount(u_r, weights=w_u, minlength=K) + np.bincount(u_c, weights=w_u, minlength=K)
+    else:
+        w_u = np.empty(0, dtype=float)
+        diag = np.zeros(K, dtype=float)
+    if prior > 0.0:
+        g = g - prior * np.tanh(0.5 * theta)
+        e0 = np.exp(-np.abs(theta))
+        prior_diag = 2.0 * prior * (e0 / ((1.0 + e0) ** 2))
+        diag = diag + prior_diag
+    else:
+        prior_diag = np.zeros(K, dtype=float)
+    return g, w_u, prior_diag, diag
+
+
+def _pcg_solve_edges(
+    u_r: np.ndarray,
+    u_c: np.ndarray,
+    w_u: np.ndarray,
+    extra_diag: np.ndarray | float,
+    diag_sys: np.ndarray,
+    b: np.ndarray,
+    *,
+    pin: float = 0.0,
+    tol: float = 1e-10,
+    max_iter: int = 200,
+) -> tuple[np.ndarray, bool]:
+    """Matrix-free O(K + |E|) Jacobi-PCG for sparse Bradley–Terry Laplacian Hessians."""
+    K = b.shape[0]
+    inv_d = 1.0 / np.maximum(diag_sys, 1e-12)
+    x = np.zeros(K, dtype=float)
+    r = b.astype(float, copy=True)
+    bnorm = float(np.linalg.norm(r))
+    if bnorm <= 1e-15:
+        return x, True
+    z = inv_d * r
+    p = z.copy()
+    rz = float(np.dot(r, z))
+    target = tol * bnorm
+    has_edges = w_u.size > 0
+    for _ in range(max_iter):
+        Hp = extra_diag * p if isinstance(extra_diag, np.ndarray) else (extra_diag * p if extra_diag else np.zeros(K, dtype=float))
+        if has_edges:
+            dp = w_u * (p[u_r] - p[u_c])
+            Hp = Hp + np.bincount(u_r, weights=dp, minlength=K) - np.bincount(u_c, weights=dp, minlength=K)
+        if pin > 0.0:
+            Hp = Hp + pin * float(np.mean(p))
+        denom = float(np.dot(p, Hp))
+        if denom <= 1e-30:
+            break
+        alpha = rz / denom
+        x += alpha * p
+        r -= alpha * Hp
+        if float(np.linalg.norm(r)) <= target:
+            return x, True
+        z = inv_d * r
+        rz_new = float(np.dot(r, z))
+        if rz_new <= 1e-30:
+            break
+        p = z + (rz_new / rz) * p
+        rz = rz_new
+    return x, float(np.linalg.norm(r)) <= 1e-5 * bnorm
+
+
+def _assemble_bt_hess(K: int, u_r: np.ndarray, u_c: np.ndarray, w_u: np.ndarray, diag: np.ndarray) -> np.ndarray:
+    """Assemble dense K x K BT Hessian once (for small K < 64 or post-convergence covariance)."""
+    H = np.zeros((K, K), dtype=float)
+    if w_u.size:
+        H[u_r, u_c] = -w_u
+        H[u_c, u_r] = -w_u
+    np.fill_diagonal(H, diag)
+    return H
+
+
 def _pcg_solve(H: np.ndarray, b: np.ndarray, tol: float = 1e-10, max_iter: int = 120) -> tuple[np.ndarray, bool]:
     """Jacobi-preconditioned Conjugate Gradient for symmetric positive-definite BT Hessians."""
     inv_d = 1.0 / np.maximum(np.diag(H), 1e-12)
@@ -322,8 +415,8 @@ def bradley_terry(
     """
     if isinstance(prior, bool) or not math.isfinite(float(prior)) or float(prior) < 0.0:
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
-    if isinstance(max_iter, bool) or int(max_iter) < 1:
-        raise ValueError(f"max_iter must be >= 1, got {max_iter!r}")
+    if isinstance(max_iter, (bool, float)) or int(max_iter) < 1:
+        raise ValueError(f"max_iter must be an integer >= 1, got {max_iter!r}")
     if isinstance(tol, bool) or not math.isfinite(float(tol)) or float(tol) <= 0.0:
         raise ValueError(f"tol must be finite and positive, got {tol!r}")
     prior, max_iter, tol = float(prior), int(max_iter), float(tol)
@@ -342,11 +435,12 @@ def bradley_terry(
         )
 
     W, N = m.wins, m.n
-    W_sum = W.sum(axis=1)
     w_r, w_c = np.nonzero(W)
     w_v = W[w_r, w_c]
     n_r, n_c = np.nonzero(N)
-    n_v = N[n_r, n_c]
+    mask_u = n_r < n_c
+    u_r, u_c = n_r[mask_u], n_c[mask_u]
+    u_v = N[u_r, u_c]
     if init is not None and len(init) == K and np.all(np.isfinite(init)):
         theta = np.asarray(init, dtype=float).copy()
         if prior == 0.0:
@@ -361,40 +455,53 @@ def bradley_terry(
         if int(cids.max()) > 0:
             comp_ids_out = cids
 
-    if K <= 2048:
-        # Safeguarded damped Newton–Raphson: quadratic convergence (~2-10 iters).
-        # Use Jacobi-PCG for K >= 64 (avoids O(K^3) LU & BLAS thread contention on sparse graphs).
-        eye = np.eye(K, dtype=float) if K < 64 else None
-        ones_mat = np.full((K, K), 1.0 / K, dtype=float) if prior == 0.0 else None
-        disconnected_zero_prior = comp_ids_out is not None
-        ll_cur = _bt_loglik_edges(theta, w_r, w_c, w_v, prior)
-        n_iters = min(max_iter, 200)
-        for it in range(1, n_iters + 1):
-            g, H = _bt_grad_hess_edges(theta, w_r, w_c, w_v, n_r, n_c, n_v, prior)
-            if prior == 0.0:
-                g = g - g.mean()
-            if float(np.max(np.abs(g))) < tol:
-                break
-            if prior > 0.0:
-                H_sys = H
+    # Safeguarded damped Newton–Raphson across all K: quadratic convergence (~2-10 iters).
+    # For K >= 64, solve Newton steps matrix-free in O(K + |E|) via undirected-edge Laplacian PCG
+    # (zero dense K x K Hessian allocations during optimization; only assemble H once if compute_cov=True).
+    eye = np.eye(K, dtype=float) if K < 64 else None
+    ones_mat = np.full((K, K), 1.0 / K, dtype=float) if (K < 64 and prior == 0.0) else None
+    disconnected_zero_prior = comp_ids_out is not None
+    ll_cur = _bt_loglik_edges(theta, w_r, w_c, w_v, prior)
+    n_iters = min(max_iter, 200)
+    for it in range(1, n_iters + 1):
+        g, w_u, prior_diag, diag = _bt_grad_diag_edges(theta, w_r, w_c, w_v, u_r, u_c, u_v, prior)
+        if prior == 0.0:
+            g = g - g.mean()
+        if float(np.max(np.abs(g))) < tol:
+            break
+        step = None
+        if K >= 64:
+            pin = 0.0 if prior > 0.0 else max(float(np.mean(diag)), 1e-6)
+            base_extra = prior_diag + (1e-8 * pin if disconnected_zero_prior else 0.0)
+            base_diag_sys = diag + (1e-8 * pin if disconnected_zero_prior else 0.0) + (pin / K)
+            pcg_max = min(200, K)
+            cand_step, ok = _pcg_solve_edges(
+                u_r, u_c, w_u, base_extra, base_diag_sys, g, pin=pin, tol=1e-10, max_iter=pcg_max
+            )
+            if ok and np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                step = cand_step
             else:
-                pin = max(float(np.mean(np.diag(H))), 1e-6)
-                H_sys = H + pin * ones_mat
-                if disconnected_zero_prior:
-                    # Pin disconnected component nullspaces without biasing intra-component steps.
-                    H_sys = H_sys + (1e-8 * pin) * np.eye(K, dtype=float)
-            step = None
-            if K >= 64:
-                cand_step, ok = _pcg_solve(H_sys, g, tol=1e-10, max_iter=min(160, K))
-                if ok and np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
-                    step = cand_step
-            if step is None:
-                if eye is None:
-                    eye = np.eye(K, dtype=float)
+                # Matrix-free Levenberg–Marquardt damping for ill-conditioned / nearly separable systems
+                scale_d = max(float(np.mean(diag)), 1e-6)
+                for mult in (1e-6, 1e-4, 1e-2, 1.0):
+                    r_val = mult * scale_d
+                    cand_step, ok = _pcg_solve_edges(
+                        u_r, u_c, w_u, base_extra + r_val, base_diag_sys + r_val, g, pin=pin, tol=1e-8, max_iter=pcg_max
+                    )
+                    if ok and np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                        step = cand_step
+                        break
+            if step is None and K <= 512:
+                H_sys = _assemble_bt_hess(K, u_r, u_c, w_u, diag)
+                if prior == 0.0:
+                    H_sys = H_sys + (pin / K)
+                    if disconnected_zero_prior:
+                        H_sys[np.arange(K), np.arange(K)] += 1e-8 * pin
+                eye_fb = np.eye(K, dtype=float)
                 ridge = 0.0
                 for _ in range(8):
                     try:
-                        cand_step = np.linalg.solve(H_sys + ridge * eye, g)
+                        cand_step = np.linalg.solve(H_sys + ridge * eye_fb, g)
                         if np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
                             step = cand_step
                             break
@@ -402,71 +509,70 @@ def bradley_terry(
                         pass
                     ridge = 1e-8 if ridge == 0.0 else ridge * 100.0
             if step is None:
-                break
-            if prior == 0.0:
-                step = step - step.mean()
-            # Cap extreme step sizes (e.g. separable data with prior == 0)
-            max_step = float(np.max(np.abs(step)))
-            if max_step > 10.0:
-                step = step * (10.0 / max_step)
-            # Armijo backtracking line search on the exact concave log-likelihood.
-            g_dot_s = float(np.dot(g, step))
-            alpha = 1.0
-            accepted = False
-            while alpha > 1e-10:
-                cand = theta + alpha * step
-                if prior == 0.0:
-                    cand = np.clip(cand - cand.mean(), -35.0, 35.0)
-                ll_new = _bt_loglik_edges(cand, w_r, w_c, w_v, prior)
-                if ll_new >= ll_cur + 1e-4 * alpha * g_dot_s - 1e-14:
-                    theta = cand
-                    ll_cur = ll_new
-                    accepted = True
-                    break
-                alpha *= 0.5
-            if not accepted or float(np.max(np.abs(alpha * step))) < tol:
-                break
-
-        # Laplace uncertainty at the MAP optimum.
-        _, H = _bt_grad_hess_edges(theta, w_r, w_c, w_v, n_r, n_c, n_v, prior)
-        h_diag = np.diag(H)
-        if want_cov:
+                # Guaranteed O(K) positive-ascent diagonal Jacobi fallback
+                cand_step = g / np.maximum(base_diag_sys, 1e-12)
+                if np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                    step = cand_step
+        else:
+            H = _assemble_bt_hess(K, u_r, u_c, w_u, diag)
             if prior > 0.0:
-                cov_raw = _psd_pinv(H, rcond=1e-12)
-                cov = _center_cov(cov_raw)
-                stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+                H_sys = H
             else:
-                cov = _psd_pinv(H, rcond=1e-10)
-                stderr = np.where(h_diag > 1e-15, np.sqrt(np.maximum(np.diag(cov), 1e-12)), np.inf)
-        else:
-            cov = None
-            stderr = np.where(h_diag > 1e-15, 1.0 / np.sqrt(np.maximum(h_diag, 1e-15)), np.inf)
-    else:
-        # Large-K fallback: exact MM iterations (O(K^2) per iteration, O(K) memory).
-        s = np.exp(np.clip(theta - theta.mean(), -30.0, 30.0)) if init is not None else np.ones(K, dtype=float)
-        wins = W_sum + prior
-        for it in range(1, max_iter + 1):
-            denom = (N / (s[:, None] + s[None, :])).sum(axis=1)
-            if prior > 0.0:
-                denom = denom + 2.0 * prior / (s + 1.0)
-            s_new = wins / np.maximum(denom, 1e-300)
+                pin = max(float(np.mean(diag)), 1e-6)
+                H_sys = H + pin * ones_mat
+                if disconnected_zero_prior:
+                    # Pin disconnected component nullspaces without biasing intra-component steps.
+                    H_sys = H_sys + (1e-8 * pin) * eye
+            ridge = 0.0
+            for _ in range(8):
+                try:
+                    cand_step = np.linalg.solve(H_sys + ridge * eye, g)
+                    if np.all(np.isfinite(cand_step)) and float(np.dot(g, cand_step)) > 0.0:
+                        step = cand_step
+                        break
+                except np.linalg.LinAlgError:
+                    pass
+                ridge = 1e-8 if ridge == 0.0 else ridge * 100.0
+        if step is None:
+            break
+        if prior == 0.0:
+            step = step - step.mean()
+        # Cap extreme step sizes (e.g. separable data with prior == 0)
+        max_step = float(np.max(np.abs(step)))
+        if max_step > 10.0:
+            step = step * (10.0 / max_step)
+        # Armijo backtracking line search on the exact concave log-likelihood.
+        g_dot_s = float(np.dot(g, step))
+        alpha = 1.0
+        accepted = False
+        while alpha > 1e-10:
+            cand = theta + alpha * step
             if prior == 0.0:
-                s_new /= np.exp(np.mean(np.log(np.maximum(s_new, 1e-300))))
-            if float(np.max(np.abs(np.log(np.maximum(s_new, 1e-300)) - np.log(np.maximum(s, 1e-300))))) < tol:
-                s = s_new
+                cand = np.clip(cand - cand.mean(), -35.0, 35.0)
+            ll_new = _bt_loglik_edges(cand, w_r, w_c, w_v, prior)
+            if ll_new >= ll_cur + 1e-4 * alpha * g_dot_s - 1e-14:
+                theta = cand
+                ll_cur = ll_new
+                accepted = True
                 break
-            s = s_new
-        theta = np.log(np.maximum(s, 1e-300))
-        if n_v.size:
-            e_n = np.exp(-np.abs(theta[n_r] - theta[n_c]))
-            info = np.bincount(n_r, weights=n_v * (e_n / ((1.0 + e_n) ** 2)), minlength=K)
-        else:
-            info = np.zeros(K, dtype=float)
+            alpha *= 0.5
+        if not accepted or float(np.max(np.abs(alpha * step))) < tol:
+            break
+
+    # Laplace uncertainty at the MAP optimum (O(K + |E|) when compute_cov=False; single dense assembly when True).
+    _, w_u, _, h_diag = _bt_grad_diag_edges(theta, w_r, w_c, w_v, u_r, u_c, u_v, prior)
+    if want_cov:
+        H_final = _assemble_bt_hess(K, u_r, u_c, w_u, h_diag)
         if prior > 0.0:
-            e0 = np.exp(-np.abs(theta))
-            info = info + 2.0 * prior * (e0 / ((1.0 + e0) ** 2))
-        stderr = np.where(info > 1e-15, 1.0 / np.sqrt(np.maximum(info, 1e-15)), np.inf)
+            cov_raw = _psd_pinv(H_final, rcond=1e-12)
+            cov = _center_cov(cov_raw)
+            stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+        else:
+            cov = _psd_pinv(H_final, rcond=1e-10)
+            stderr = np.where(h_diag > 1e-15, np.sqrt(np.maximum(np.diag(cov), 1e-12)), np.inf)
+    else:
         cov = None
+        stderr = np.where(h_diag > 1e-15, 1.0 / np.sqrt(np.maximum(h_diag, 1e-15)), np.inf)
 
     ls = theta - theta.mean()
     post = np.exp(ls - ls.max())
@@ -575,6 +681,9 @@ def couple(m, method: str = "auto", eps: float = EPS, max_pkpd_k: int = 12, **kw
     Bradley–Terry otherwise (sparse schedules, large K, or hard votes, where
     Eq.7 saturates).
     """
+    if isinstance(max_pkpd_k, (bool, float)) or int(max_pkpd_k) < 0:
+        raise ValueError(f"max_pkpd_k must be a non-negative integer, got {max_pkpd_k!r}")
+    max_pkpd_k = int(max_pkpd_k)
     m = _as_matrix(m)
     if method == "auto":
         if m.k <= max_pkpd_k and m.complete:

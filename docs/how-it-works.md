@@ -16,9 +16,9 @@ Paper Eq. 7:        P_i  =  1 / ( Σ_{j≠i} 1/P_ij  −  (K − 2) )
 
 It's exact when the pairwise posteriors are consistent (`P_ij = P_i / (P_i + P_j)` — tested to 1e-16), and it
 degrades gracefully when they're not. For large K, sparse schedules, or near-certain votes, pairsort uses the modern
-analogue, **Bradley–Terry** (`P(i beats j) = s_i/(s_i+s_j)`), fit by safeguarded damped Newton–Raphson with Jacobi-PCG
-and exact Laplace covariance (falling back to MM iterations only above K = 2048). **Wu–Lin–Weng** (`coupling="wlw"`,
-JMLR 2004 Eq. 14) is also built in.
+analogue, **Bradley–Terry** (`P(i beats j) = s_i/(s_i+s_j)`), fit by safeguarded damped Newton–Raphson with a
+matrix-free sparse-edge Jacobi-PCG solver (`O(K + |E|)` per step across all K) and exact Laplace covariance.
+**Wu–Lin–Weng** (`coupling="wlw"`, JMLR 2004 Eq. 14) is also built in.
 
 Jev is the ideal judge for this: it takes a state and typed questions and returns **probabilities, not text** —
 nothing to parse, and calibrated by construction (RLCD). Each pairwise comparison is one Choice question.
