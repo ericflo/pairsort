@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 639 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.9 s).
+- **Tests**: 642 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -565,6 +565,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 143 — `FunctionJudge` Bracket Preservation & Shared-State Dereferencing, `as_items` Bytes Guard, `float32` NaN Handling & `serve.py` Null/Duplicate Criteria Validation**:
   - `api.py`: updated `FunctionJudge._prep_pair()` to dereference `state_mode="shared"` item pointers (`the item at \`items.<id>\``) and strip synthetic `[id] ` prefixes only for `PairSorter`/`pairwise_meta` calls (preserving `[WIP]`/`[RFC]` item prefixes in `compare()`/`acompare()`); rejected `bytes`/`bytearray` in `as_items()`; recognized `np.floating` NaNs (`np.float32`/`np.float16`) in `sort_dataframe()`; coalesced `null` `guidance`/`weight` in `_reconstruct_dims_for_insert()`; normalized string enums, accepted `np.integer`, and guarded `None` with `ValueError` across `estimate()` and `Sorter`.
   - `serve.py`: coalesced JSON `null` `state`/`input`/`instructions`/`min`/`max`, normalized `type` casing/whitespace, and reported non-string `instructions` and duplicate/blank list criteria cleanly in `errors` across `handle_systemone()` and `handle_decisions()` (`639` tests passing).
+- **Cycle 144 — `OPENROUTER_BASE_URL` Normalization, Partial-Jury Cleanup, Member-Cache Zero-Spend Replay & `ValueError` Parity**:
+  - `backends/{openrouter,jury,base,__init__}.py` & `api.py`: normalized `OPENROUTER_BASE_URL` across both `OpenRouterJudge` and `OpenRouterJevJudge` (stripping `/v1/chat/completions`, `/chat/completions`, and `/v1`, and rejecting suffix-only/scheme-less URLs); closed already-constructed jury members on partial construction failure in `make_backend("jury:...")` and `as_judge([...])`; added member-level cache pooling fallback to `JuryJudge._lookup_cache_item()` so `BudgetedJudge(JuryJudge(..., cache_dir=None), max_requests=0)` replays cached member answers with zero network calls.
+  - `backends/{jury,base,__init__}.py`, `serve.py`, `pairwise.py` & `metrics.py`: rejected `str`/`bytes` and `None` cleanly with `ValueError` (instead of `TypeError`) in `JuryJudge` `weights`/`temperatures`, `JudgeBackend`/`make_backend` budget caps, `pairwise.clip`/`PairwiseMatrix` weights & probabilities, and `metrics.rbo(..., p=...)`; guarded non-numeric `mean_label_mass` across `JuryJudge` and `serve.py` (`642` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -572,4 +575,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 143).
+Last commit: see `git log -1` (Audit cycle 144).

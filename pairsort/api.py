@@ -474,8 +474,22 @@ def as_judge(
             return BudgetedJudge(judge, max_cost_usd=max_cost_usd, max_requests=max_requests)
         return judge
     if isinstance(judge, (list, tuple)):
-        members = [as_judge(j, cache=cache) for j in judge]
-        return JuryJudge(members, cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        members: list[JudgeBackend] = []
+        owned: list[JudgeBackend] = []
+        try:
+            for j in judge:
+                m = as_judge(j, cache=cache)
+                members.append(m)
+                if not isinstance(j, JudgeBackend):
+                    owned.append(m)
+            return JuryJudge(members, cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        except BaseException:
+            for m in owned:
+                try:
+                    m.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
     if judge is None or (isinstance(judge, str) and judge.strip().lower() == "auto"):
         spec, env_src = resolve_default_judge()
         if spec is None:

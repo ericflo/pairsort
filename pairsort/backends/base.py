@@ -272,7 +272,10 @@ class JudgeBackend(ABC):
         if max_cost_usd is not None:
             if isinstance(max_cost_usd, bool):
                 raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
-            mc = float(max_cost_usd)
+            try:
+                mc = float(max_cost_usd)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}") from exc
             if not math.isfinite(mc) or mc < 0.0:
                 raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
             self.max_cost_usd: float | None = mc
@@ -281,7 +284,10 @@ class JudgeBackend(ABC):
         if max_requests is not None:
             if isinstance(max_requests, (bool, float)):
                 raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
-            mr = int(max_requests)
+            try:
+                mr = int(max_requests)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}") from exc
             if mr < 0:
                 raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
             self.max_requests: int | None = mr

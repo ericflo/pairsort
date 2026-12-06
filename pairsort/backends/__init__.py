@@ -191,14 +191,20 @@ def make_backend(
 
         if isinstance(max_cost_usd, bool):
             raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
-        mc = float(max_cost_usd)
+        try:
+            mc = float(max_cost_usd)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}") from exc
         if not math.isfinite(mc) or mc < 0.0:
             raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
         max_cost_usd = mc
     if max_requests is not None:
         if isinstance(max_requests, (bool, float)):
             raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
-        mr = int(max_requests)
+        try:
+            mr = int(max_requests)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}") from exc
         if mr < 0:
             raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
         max_requests = mr
@@ -283,8 +289,18 @@ def make_backend(
         parts = [p.strip() for p in arg.split("+") if p.strip()]
         if not parts:
             raise ValueError("jury needs at least one member spec")
-        members = [make_backend(p, cache_dir=cache_dir, fallback=fallback, warn=warn) for p in parts]
-        return JuryJudge(members, cache_dir=cache_dir, **budget_kw)
+        members: list[JudgeBackend] = []
+        try:
+            for p in parts:
+                members.append(make_backend(p, cache_dir=cache_dir, fallback=fallback, warn=warn))
+            return JuryJudge(members, cache_dir=cache_dir, **budget_kw)
+        except BaseException:
+            for m_b in members:
+                try:
+                    m_b.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
 
     from . import open_models as om
 

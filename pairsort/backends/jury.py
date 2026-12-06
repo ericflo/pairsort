@@ -85,10 +85,15 @@ class JuryJudge(JudgeBackend):
         if weights is None:
             w = np.ones(len(self.judges), dtype=float)
         else:
+            if isinstance(weights, (str, bytes)):
+                raise ValueError("weights must be a sequence of positive finite numbers, not str/bytes")
             raw_w = list(weights)
             if any(isinstance(x, bool) for x in raw_w):
                 raise ValueError("weights must be positive finite numbers, not booleans")
-            w = np.asarray(raw_w, dtype=float)
+            try:
+                w = np.asarray(raw_w, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("weights must be positive finite numbers matching the number of judges") from exc
             if w.ndim != 1 or len(w) != len(self.judges) or np.any(~np.isfinite(w)) or np.any(w <= 0.0):
                 raise ValueError("weights must be positive finite numbers matching the number of judges")
         self.weights = (w / w.sum()).tolist()
@@ -96,10 +101,15 @@ class JuryJudge(JudgeBackend):
         if temperatures is None:
             self.temperatures = [1.0] * len(self.judges)
         else:
+            if isinstance(temperatures, (str, bytes)):
+                raise ValueError("temperatures must be a sequence of positive finite numbers, not str/bytes")
             raw_t = list(temperatures)
             if any(isinstance(x, bool) for x in raw_t):
                 raise ValueError("temperatures must be positive finite numbers, not booleans")
-            temps = [float(t) for t in raw_t]
+            try:
+                temps = [float(t) for t in raw_t]
+            except (TypeError, ValueError) as exc:
+                raise ValueError("temperatures must be positive finite numbers matching the number of judges") from exc
             if len(temps) != len(self.judges) or any(not math.isfinite(t) or t <= 0.0 for t in temps):
                 raise ValueError("temperatures must be positive finite numbers matching the number of judges")
             self.temperatures = temps
@@ -145,8 +155,13 @@ class JuryJudge(JudgeBackend):
         vals = []
         for j in self.judges:
             lm = getattr(j, "mean_label_mass", None)
-            if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
-                vals.append(float(lm))
+            if lm is not None and not isinstance(lm, bool):
+                try:
+                    fv = float(lm)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv):
+                    vals.append(fv)
         return float(sum(vals) / len(vals)) if vals else None
 
     @property
@@ -208,6 +223,8 @@ class JuryJudge(JudgeBackend):
         self,
         questions: dict[str, Choice],
         member_results: list[tuple[int, dict[str, dict[str, float]]]],
+        *,
+        record_disagreement: bool = True,
     ) -> dict[str, dict[str, float]]:
         idxs = [i for i, _ in member_results]
         w_sub = np.array([self.weights[i] for i in idxs], dtype=float)
@@ -255,14 +272,15 @@ class JuryJudge(JudgeBackend):
                 combined /= combined.sum()
             out[key] = {o: float(p) for o, p in zip(opts, combined)}
 
-        with self._disagree_lock:
-            self._disagreements.extend(new_jsds)
-            if new_jsds:
-                self._disagree_sum += float(sum(new_jsds))
-                self._disagree_count += len(new_jsds)
-                cur_max = float(max(new_jsds))
-                if cur_max > self._disagree_max:
-                    self._disagree_max = cur_max
+        if record_disagreement:
+            with self._disagree_lock:
+                self._disagreements.extend(new_jsds)
+                if new_jsds:
+                    self._disagree_sum += float(sum(new_jsds))
+                    self._disagree_count += len(new_jsds)
+                    cur_max = float(max(new_jsds))
+                    if cur_max > self._disagree_max:
+                        self._disagree_max = cur_max
         return out
 
     def _sync_member_usage(self, idx: int) -> None:
@@ -287,6 +305,20 @@ class JuryJudge(JudgeBackend):
             if unpacked is not None:
                 return unpacked
         return state, questions
+
+    def _lookup_cache_item(self, state, q: Choice) -> dict[str, float] | None:
+        hit = super()._lookup_cache_item(state, q)
+        if hit is not None:
+            return hit
+        # Fall back to pooling member-level cache hits when every member is already cached.
+        member_hits: list[tuple[int, dict[str, dict[str, float]]]] = []
+        for idx, j in enumerate(self.judges):
+            s_m, qs_m = self._prepare_member_inputs(j, state, {"_": q})
+            mh = j._lookup_cache_item(s_m, qs_m["_"])
+            if mh is None:
+                return None
+            member_hits.append((idx, {"_": mh}))
+        return self._pool_answers({"_": q}, member_hits, record_disagreement=False)["_"]
 
     def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         def _call(idx_and_judge):

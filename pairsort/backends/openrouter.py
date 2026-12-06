@@ -38,7 +38,20 @@ DEFAULT_MODEL = JEV_MODEL
 FALLBACK_LLM = "deepseek/deepseek-v4.1-flash"  # has token logprobs; cheap
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
-_SHARED_OPT_RE = re.compile(r"^the item at `items\.(.+)`$")
+_SHARED_OPT_RE = re.compile(r"^the item at `items\.(.+)`$", re.DOTALL)
+
+
+def _normalize_openrouter_api_root(raw: str) -> str:
+    """Strip optional /chat/completions and /v1 suffixes from OPENROUTER_BASE_URL, rejecting suffix-only values."""
+    s = raw.strip().rstrip("/")
+    for suffix in ("/v1/chat/completions", "/chat/completions"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)].rstrip("/")
+            break
+    root = _strip_v1_suffix(s)
+    if not root or "://" not in root:
+        raise ValueError(f"OPENROUTER_BASE_URL must be an http(s) URL, got {raw!r}")
+    return root
 
 
 class OpenRouterJudge(OpenAICompatJudge):
@@ -66,10 +79,8 @@ class OpenRouterJudge(OpenAICompatJudge):
         self.provider = provider
         raw_or_base = (os.environ.get("OPENROUTER_BASE_URL") or "").strip().rstrip("/")
         if raw_or_base:
-            if raw_or_base.endswith("/chat/completions"):
-                chat_url = raw_or_base
-            else:
-                chat_url = f"{_strip_v1_suffix(raw_or_base)}/v1/chat/completions"
+            root_or = _normalize_openrouter_api_root(raw_or_base)
+            chat_url = raw_or_base if raw_or_base.endswith("/chat/completions") else f"{root_or}/v1/chat/completions"
         else:
             chat_url = API_URL
         super().__init__(
@@ -125,7 +136,8 @@ class OpenRouterJevJudge(JevWireJudge):
         surface = ((surface or "").strip() or (os.environ.get("PAIRSORT_JEV_SURFACE") or "").strip()).lower() or "decisions"
         if surface not in self.SURFACES:
             raise ValueError(f"unknown Jev surface {surface!r}; use {sorted(self.SURFACES)}")
-        raw_base = _strip_v1_suffix((os.environ.get("OPENROUTER_BASE_URL") or "").strip() or "https://openrouter.ai/api")
+        raw_or_env = (os.environ.get("OPENROUTER_BASE_URL") or "").strip()
+        raw_base = _normalize_openrouter_api_root(raw_or_env) if raw_or_env else "https://openrouter.ai/api"
         super().__init__(
             base_url=raw_base,
             model=(model or "").strip() or (os.environ.get("PAIRSORT_MODEL") or "").strip() or JEV_MODEL,

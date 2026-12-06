@@ -127,6 +127,17 @@ def _confidence(probs: dict) -> float:
     return max(0.0, 1.0 - h / math.log(n))
 
 
+def _safe_label_mass(backend: JudgeBackend) -> float | None:
+    lm = getattr(backend, "mean_label_mass", None)
+    if lm is None or isinstance(lm, bool):
+        return None
+    try:
+        fv = float(lm)
+    except (TypeError, ValueError):
+        return None
+    return round(fv, 6) if math.isfinite(fv) else None
+
+
 def _parse_choice_criteria(raw_crit, *, empty_msg: str) -> tuple[dict | None, str | None]:
     if isinstance(raw_crit, list):
         if not raw_crit:
@@ -229,9 +240,9 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
             "cost": max(0.0, float(u1["cost_usd"] - u0["cost_usd"])),
         },
     }
-    lm = getattr(backend, "mean_label_mass", None)
-    if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
-        out["diagnostics"] = {"label_mass": round(float(lm), 6)}
+    lm_val = _safe_label_mass(backend)
+    if lm_val is not None:
+        out["diagnostics"] = {"label_mass": lm_val}
     if errors:
         out["errors"] = errors
     return out
@@ -399,9 +410,9 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
             "cost": max(0.0, float(u1["cost_usd"] - u0["cost_usd"])),
         },
     }
-    lm = getattr(backend, "mean_label_mass", None)
-    if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
-        out["diagnostics"] = {"label_mass": round(float(lm), 6)}
+    lm_val = _safe_label_mass(backend)
+    if lm_val is not None:
+        out["diagnostics"] = {"label_mass": lm_val}
     if errors:
         out["errors"] = errors
     return out

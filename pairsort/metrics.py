@@ -350,8 +350,15 @@ def rbo(order_a, order_b, p: float = 0.9) -> float:
     indices). ``p`` in ``(0, 1)`` controls top-heaviness (smaller ``p`` puts
     more weight on the top positions; ``p=0.9`` gives ~86% weight to the top 10).
     """
-    if isinstance(p, bool) or not (0.0 < p < 1.0):
+    if isinstance(p, bool):
         raise ValueError(f"persistence p must be in (0, 1), got {p!r}")
+    try:
+        pf = float(p)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"persistence p must be in (0, 1), got {p!r}") from exc
+    if not math.isfinite(pf) or not (0.0 < pf < 1.0):
+        raise ValueError(f"persistence p must be in (0, 1), got {p!r}")
+    p = pf
     a, b = list(order_a), list(order_b)
     k = min(len(a), len(b))
     if k == 0:
