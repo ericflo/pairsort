@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 344 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 347 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -302,6 +302,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `tools.py`: rejected `bool` numeric arguments in `_effective_max_cost`, `_normalize_questions_arg`, `pairsort_estimate`, and `pairsort_sort` (`top`), and failed fast on empty `items: []` arrays before backend creation (sync & async).
   - `sorter.py`: rejected non-string `pair_strategy`/`fusion` and `bool`/float integer options (`max_pairs`, `focus_top_k`, `pairs_per_item`, etc.) in `PairSorter.__init__`/`_prepare_insert()`, and explicitly guarded `k0 <= 0` in `_insert_initial_pairs()`.
   - `api.py` & `docs/quickstart.md`: validated restored `temperatures` and finite `profile_blend_weights`/`profile_blend_bias` in `_reconstruct_profile_for_insert()`, and documented `async def` callable judge support in Quickstart (`344` tests passing).
+- **Cycle 55 — HTTP Fail-Fast Retry, Closed-Pool/Cross-Loop Lifecycle, Decision Index & Calibration Guards**:
+  - `backends/_http.py`: stopped retrying permanent `(httpx.UnsupportedProtocol, httpx.InvalidURL)` config errors (eliminating ~31 s futile retry stalls); checked `.is_closed` in `_http()`/`_ahttp()` and guarded closed-loop `aclose()`; rejected `bool` numeric init arguments.
+  - `backends/open_models.py`: verified curated `REGISTRY` against the live Jev Decision Index leaderboard and added upfront validation for `limit`, `max_params_b`, and `timeout` in `fetch_decision_index()`.
+  - `calibrate.py`: blocked `NaN`/`Inf` brackets and `iters < 1` in `fit_temperature()`, rejected `bool` in `_check_temperature()`/`reliability()`, and handled empty arrays cleanly in `apply_temperature_multi()` (`347` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -309,4 +313,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 54).
+Last commit: see `git log -1` (Audit cycle 55).

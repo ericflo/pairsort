@@ -40,6 +40,8 @@ def sigmoid(x) -> np.ndarray | float:
 
 
 def _check_temperature(T: float) -> float:
+    if isinstance(T, bool):
+        raise ValueError(f"temperature T must be finite and positive, got {T!r}")
     T = float(T)
     if not math.isfinite(T) or T <= 0.0:
         raise ValueError(f"temperature T must be finite and positive, got {T!r}")
@@ -55,7 +57,10 @@ def apply_temperature(p, T: float) -> np.ndarray | float:
 def apply_temperature_multi(p, T: float) -> np.ndarray:
     """Temperature-scale a categorical distribution (last axis)."""
     T = _check_temperature(T)
-    lp = np.log(np.clip(np.asarray(p, dtype=float), 1e-12, 1.0)) / T
+    arr = np.asarray(p, dtype=float)
+    if arr.size == 0:
+        return arr.copy()
+    lp = np.log(np.clip(arr, 1e-12, 1.0)) / T
     lp -= lp.max(axis=-1, keepdims=True)
     e = np.exp(lp)
     return e / e.sum(axis=-1, keepdims=True)
@@ -107,8 +112,12 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
     Minimizes the strictly convex NLL in inverse-temperature ``beta = 1 / T``
     via safeguarded Newton steps with golden-section fallback on ``log T``.
     """
-    if lo <= 0 or hi <= lo:
-        raise ValueError(f"require 0 < lo < hi, got lo={lo}, hi={hi}")
+    lo_f, hi_f = float(lo), float(hi)
+    if isinstance(lo, bool) or isinstance(hi, bool) or not (math.isfinite(lo_f) and math.isfinite(hi_f) and 0.0 < lo_f < hi_f):
+        raise ValueError(f"require finite 0 < lo < hi, got lo={lo!r}, hi={hi!r}")
+    if isinstance(iters, bool) or int(iters) < 1:
+        raise ValueError(f"iters must be >= 1, got {iters!r}")
+    lo, hi, iters = lo_f, hi_f, int(iters)
     p = np.asarray(p, dtype=float).ravel()
     y = np.asarray(y, dtype=float).ravel()
     if p.shape != y.shape:
@@ -213,8 +222,9 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
         raise ValueError(f"shape mismatch: p {p.shape} vs y {y.shape}")
     valid = np.isfinite(p) & np.isfinite(y)
     p, y = p[valid], y[valid]
-    if n_bins < 1:
-        raise ValueError(f"n_bins must be >= 1, got {n_bins}")
+    if isinstance(n_bins, bool) or int(n_bins) < 1:
+        raise ValueError(f"n_bins must be >= 1, got {n_bins!r}")
+    n_bins = int(n_bins)
 
     if strategy == "uniform":
         edges = np.linspace(0.0, 1.0, n_bins + 1)

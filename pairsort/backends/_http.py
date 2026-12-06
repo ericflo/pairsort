@@ -28,10 +28,12 @@ class _HTTPJudgeBase(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        if int(max_concurrency) < 1:
+        if isinstance(max_concurrency, bool) or int(max_concurrency) < 1:
             raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency!r}")
-        if int(max_retries) < 1:
+        if isinstance(max_retries, bool) or int(max_retries) < 1:
             raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        if isinstance(timeout, bool):
+            raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
         tf = float(timeout)
         if not math.isfinite(tf) or tf <= 0.0:
             raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
@@ -39,7 +41,7 @@ class _HTTPJudgeBase(JudgeBackend):
         self.timeout = tf
         self.max_retries = int(max_retries)
         if pricing is not None:
-            if not isinstance(pricing, (tuple, list)) or len(pricing) != 2:
+            if not isinstance(pricing, (tuple, list)) or len(pricing) != 2 or any(isinstance(x, bool) for x in pricing):
                 raise ValueError(f"pricing must be a (input_usd_per_1m, output_usd_per_1m) pair, got {pricing!r}")
             p_in, p_out = float(pricing[0]), float(pricing[1])
             if not (math.isfinite(p_in) and p_in >= 0.0 and math.isfinite(p_out) and p_out >= 0.0):
@@ -81,9 +83,9 @@ class _HTTPJudgeBase(JudgeBackend):
         return self._aprobe_lock
 
     def _http(self) -> httpx.Client:
-        if self._client is None:
+        if self._client is None or self._client.is_closed:
             with self._http_lock:
-                if self._client is None:
+                if self._client is None or self._client.is_closed:
                     self._client = httpx.Client(
                         timeout=self.timeout,
                         headers=self._headers(),
@@ -93,7 +95,7 @@ class _HTTPJudgeBase(JudgeBackend):
 
     def _ahttp(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
-        if self._aclient is None or self._aclient_loop is not loop:
+        if self._aclient is None or self._aclient.is_closed or self._aclient_loop is not loop:
             self._aclient = httpx.AsyncClient(
                 timeout=self.timeout,
                 headers=self._headers(),
@@ -111,8 +113,10 @@ class _HTTPJudgeBase(JudgeBackend):
     async def aclose(self) -> None:
         self.close()
         if self._aclient is not None:
-            client, self._aclient, self._aclient_loop = self._aclient, None, None
-            await client.aclose()
+            client, prev_loop = self._aclient, self._aclient_loop
+            self._aclient, self._aclient_loop = None, None
+            if not client.is_closed and (prev_loop is None or not prev_loop.is_closed()):
+                await client.aclose()
 
     def _post_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:
         delay = 1.0
@@ -124,6 +128,8 @@ class _HTTPJudgeBase(JudgeBackend):
                 data, last, retry_after = handler(r, body, attempt)
                 if data is not None:
                     return data
+            except (httpx.UnsupportedProtocol, httpx.InvalidURL):
+                raise
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:
@@ -142,6 +148,8 @@ class _HTTPJudgeBase(JudgeBackend):
                 data, last, retry_after = handler(r, body, attempt)
                 if data is not None:
                     return data
+            except (httpx.UnsupportedProtocol, httpx.InvalidURL):
+                raise
             except (httpx.HTTPError, OSError, ValueError) as e:
                 last = repr(e)
             if attempt < self.max_retries - 1:

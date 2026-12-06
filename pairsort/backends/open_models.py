@@ -77,6 +77,24 @@ def fetch_decision_index(
     timeout: float = 15.0,
 ) -> list[dict]:
     """Fetch live rankings from the Hugging Face Jev Decision Index leaderboard dataset."""
+    import math
+
+    if isinstance(limit, bool) or int(limit) < 1:
+        raise ValueError(f"limit must be >= 1, got {limit!r}")
+    limit = int(limit)
+    if max_params_b is not None:
+        if isinstance(max_params_b, bool):
+            raise ValueError(f"max_params_b must be finite and > 0, got {max_params_b!r}")
+        mp = float(max_params_b)
+        if not math.isfinite(mp) or mp <= 0.0:
+            raise ValueError(f"max_params_b must be finite and > 0, got {max_params_b!r}")
+        max_params_b = mp
+    if isinstance(timeout, bool):
+        raise ValueError(f"timeout must be finite and > 0, got {timeout!r}")
+    tf = float(timeout)
+    if not math.isfinite(tf) or tf <= 0.0:
+        raise ValueError(f"timeout must be finite and > 0, got {timeout!r}")
+    timeout = tf
     out: list[dict] = []
     offset = 0
     page = 100
