@@ -6,7 +6,7 @@ import json
 import math
 import os
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from statistics import NormalDist
 from typing import Any
@@ -1109,9 +1109,31 @@ class SortResult:
         dims = [str(d) for d in raw_dims]
         if len(set(dims)) != len(dims):
             raise ValueError("duplicate dimension names in SortResult JSON")
-        coupling_map = data.get("coupling") or {}
-        pw_map = data.get("pairwise") or {}
-        cnt_map = data.get("pairwise_counts") or {}
+        def _opt_dict(key: str) -> dict[str, Any]:
+            val = data.get(key)
+            if val is None:
+                return {}
+            if not isinstance(val, dict):
+                raise ValueError(f"SortResult JSON {key!r} must be an object, got {type(val).__name__}")
+            return val
+
+        def _opt_list(key: str) -> list[Any]:
+            val = data.get(key)
+            if val is None:
+                return []
+            if not isinstance(val, list):
+                raise ValueError(f"SortResult JSON {key!r} must be a list, got {type(val).__name__}")
+            return val
+
+        coupling_map = _opt_dict("coupling")
+        pw_map = _opt_dict("pairwise")
+        cnt_map = _opt_dict("pairwise_counts")
+        raw_bw = _opt_dict("blend_weights")
+        cfg_map = _opt_dict("config")
+        usage_map = _opt_dict("usage")
+        ranking_rows = _opt_list("ranking")
+        audit_rows = _opt_list("audit")
+        raw_meta = _opt_list("meta")
 
         matrices: dict[str, PairwiseMatrix] = {}
         per_dim: dict[str, Coupled] = {}
@@ -1146,20 +1168,29 @@ class SortResult:
                     m.n[oj, oi] = wv
             matrices[d] = m
             method = coupling_map.get(d, "bt")
-            eff_method = method if method in VALID_COUPLINGS else "bt"
+            eff_method = method if isinstance(method, str) and method in VALID_COUPLINGS else "bt"
             if eff_method == "pkpd" and not m.complete:
                 eff_method = "bt"
             per_dim[d] = couple(m, eff_method)
 
-        weights = {d: float(v) for d, v in (data.get("blend_weights") or {}).items()}
-        norm = (data.get("config") or {}).get("norm", "z")
-        blend = B.LinearBlend(weights=weights or None, norm=norm if norm in B.NORMALIZERS else "z")
+        weights: dict[str, float] = {}
+        for d, v in raw_bw.items():
+            if isinstance(v, bool):
+                raise ValueError(f"blend_weights[{d!r}] must be a finite number, got {v!r}")
+            try:
+                fv = float(v)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"blend_weights[{d!r}] must be a finite number, got {v!r}") from exc
+            if not math.isfinite(fv):
+                raise ValueError(f"blend_weights[{d!r}] must be a finite number, got {v!r}")
+            weights[str(d)] = fv
+        norm = cfg_map.get("norm", "z")
+        blend = B.LinearBlend(weights=weights or None, norm=norm if isinstance(norm, str) and norm in B.NORMALIZERS else "z")
         fused, Z, w_arr = blend.fuse(per_dim, dims)
         if not weights:
             weights = {d: float(x) for d, x in zip(dims, w_arr)}
 
         id_to_idx = {it.id: i for i, it in enumerate(items)}
-        ranking_rows = data.get("ranking") or []
         saved_ls = data.get("fused_log_strength")
         if saved_ls is not None:
             if not isinstance(saved_ls, list) or len(saved_ls) != K:
@@ -1183,12 +1214,20 @@ class SortResult:
                 stderr=fused.stderr,
                 cov=fused.cov,
             )
-        if ranking_rows and len(ranking_rows) == K and all(r.get("id") in id_to_idx for r in ranking_rows):
+        valid_ranking = (
+            len(ranking_rows) == K
+            and all(isinstance(r, dict) and r.get("id") in id_to_idx for r in ranking_rows)
+            and len({r["id"] for r in ranking_rows}) == K
+        )
+        if valid_ranking and K > 0:
             order = [id_to_idx[r["id"]] for r in ranking_rows]
             # Fallback for older JSON files saved without fused_log_strength when meta changed posteriors.
-            if saved_ls is None and data.get("meta"):
-                post = np.array([float(r["fused"]) for r in ranking_rows], dtype=float)
-                if post.sum() > 0:
+            if saved_ls is None and raw_meta:
+                try:
+                    post = np.array([float(r["fused"]) for r in ranking_rows], dtype=float)
+                except (KeyError, TypeError, ValueError):
+                    post = np.empty(0, dtype=float)
+                if len(post) == K and np.all(np.isfinite(post)) and np.all(post >= 0.0) and float(post.sum()) > 0.0:
                     full_post = np.empty(K, dtype=float)
                     for idx, val in zip(order, post):
                         full_post[idx] = val
@@ -1204,7 +1243,13 @@ class SortResult:
         else:
             order = [int(i) for i in fused.order]
 
-        metas = [B.MetaResult(**m) if isinstance(m, dict) and "kind" in m else m for m in (data.get("meta") or [])]
+        meta_fields = {f.name for f in fields(B.MetaResult)}
+        metas = [
+            B.MetaResult(**{k: v for k, v in m.items() if k in meta_fields})
+            if isinstance(m, dict) and "kind" in m
+            else m
+            for m in raw_meta
+        ]
         return cls(
             items=items,
             dims=dims,
@@ -1216,9 +1261,9 @@ class SortResult:
             weights=weights,
             abstained=bool(data.get("abstained", False)),
             reason=str(data.get("reason", "")),
-            audit=list(data.get("audit") or []),
-            usage=dict(data.get("usage") or {}),
-            config=dict(data.get("config") or {}),
+            audit=list(audit_rows),
+            usage=dict(usage_map),
+            config=dict(cfg_map),
             meta=metas,
             originals=[it.text for it in items],
         )

@@ -220,9 +220,14 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
                 q_meta[key] = ("score", [str(lv) for lv in levels])
             else:
                 # Continuous min/max score rubric (OpenAI/LiteLLM format) -> 5-level ordinal grid
+                raw_lo = q.get("min", 0.0)
+                raw_hi = q.get("max", 1.0)
+                if isinstance(raw_lo, bool) or isinstance(raw_hi, bool):
+                    errors[key] = "score question 'min' and 'max' must be numeric"
+                    continue
                 try:
-                    lo = float(q.get("min", 0.0))
-                    hi = float(q.get("max", 1.0))
+                    lo = float(raw_lo)
+                    hi = float(raw_hi)
                 except (TypeError, ValueError):
                     errors[key] = "score question 'min' and 'max' must be numeric"
                     continue
