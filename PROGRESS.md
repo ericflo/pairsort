@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 532 passing (`pytest`, offline, ~13.2 s).
+- **Tests**: 536 passing (`pytest`, offline, ~12.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -464,6 +464,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 110 — Permanent 429/400 Quota-Exhaustion Fast-Fail, Offline `OpenRouterJevJudge` Key Guard & `JevWireJudge` `id: 0` Parity**:
   - `backends/{_http,providers,jev}.py`: added shared `_is_quota_exhausted()` detector so permanent billing/credit exhaustion on HTTP 429 (`insufficient_quota`, `no credits remaining`, `credit balance is too low`, etc.), OpenAI-compat HTTP 200 error envelopes, and Anthropic HTTP 400 low-credit errors immediately raise `BackendUnavailable` on attempt #1 (instead of stalling ~2 minutes across 6 retries), enabling instant `FallbackJudge` failover and `JuryJudge` degradation while preserving normal retries on transient rate limits.
   - `backends/{openrouter,jev}.py`: added offline `OPENROUTER_API_KEY` guards to `OpenRouterJevJudge._answer()`/`_aanswer()` (matching all other cloud backends), validated dict type on `OpenRouterJudge(provider=...)`, and fixed falsy `id: 0` lookup on list `/v1/decisions` responses in `JevWireJudge._record_and_parse()` (`532` tests passing).
+- **Cycle 111 — `serve.py` Short-Read Framing & Compact/Compare Validation, CLI `BrokenPipeError` & Leaderboard Resilience**:
+  - `serve.py`: added `_read_exact()` for short-read-safe `Content-Length` and chunked request body reads; rejected boolean `a`/`b` and non-string `question`/`objective` in `handle_compare()`, validated `objective` and optional `compact` boolean in `handle_sort()`/`handle_insert()` (passing `compact` through to `to_dict()`), and validated non-empty string `host` in `serve()`.
+  - `cli.py`: caught `BrokenPipeError` before `OSError` across all subcommands (returning exit code `0` cleanly for Unix pipes like `pairsort sort ... | head -n 5`) and hardened `pairsort backends --leaderboard` table formatting against `None`, `NaN`, bool, and non-numeric upstream Hugging Face dataset fields (`536` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -471,4 +474,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 110).
+Last commit: see `git log -1` (Audit cycle 111).

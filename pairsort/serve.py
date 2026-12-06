@@ -35,6 +35,19 @@ class _BodyTooLarge(Exception):
     pass
 
 
+def _read_exact(rfile, length: int) -> bytes:
+    """Read up to ``length`` bytes from ``rfile``, looping across short reads until EOF."""
+    chunks: list[bytes] = []
+    remaining = length
+    while remaining > 0:
+        chunk = rfile.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
 def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
     """Read HTTP body from Content-Length or Transfer-Encoding: chunked, enforcing max_body_bytes."""
     raw_te = headers.get("Transfer-Encoding")
@@ -74,7 +87,7 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
             total += chunk_size
             if total > max_body_bytes:
                 raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
-            data = rfile.read(chunk_size)
+            data = _read_exact(rfile, chunk_size)
             if len(data) < chunk_size:
                 raise ValueError("truncated chunk in request body")
             chunks.append(data)
@@ -94,7 +107,7 @@ def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
         raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
     if length == 0:
         return b""
-    data = rfile.read(length)
+    data = _read_exact(rfile, length)
     if len(data) < length:
         raise ValueError("truncated request body")
     return data
@@ -375,6 +388,11 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
     if not isinstance(items, (list, dict)) or not items or questions is None:
         raise ValueError("'items' (non-empty JSON array or object) and 'questions' (or 'by') are required")
     max_cost, max_req = _per_request_caps(backend, body)
+    compact = body.get("compact")
+    if compact is not None and not isinstance(compact, bool):
+        raise ValueError(f"'compact' must be a boolean, got {compact!r}")
+    if body.get("objective") is not None and not isinstance(body["objective"], str):
+        raise ValueError(f"'objective' must be a string, got {type(body['objective']).__name__}")
     extra_kw = {}
     for opt in (
         "objective",
@@ -399,7 +417,7 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
         max_requests=max_req,
         **extra_kw,
     )
-    return res.to_dict()
+    return res.to_dict(compact=compact)
 
 
 def handle_insert(backend: JudgeBackend, body: dict) -> dict:
@@ -416,6 +434,11 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
     if not isinstance(raw_res, dict) or not isinstance(new_items, (list, dict)) or not new_items:
         raise ValueError("'result' (SortResult dict) and 'new_items' (non-empty JSON array or object) are required")
     max_cost, max_req = _per_request_caps(backend, body)
+    compact = body.get("compact")
+    if compact is not None and not isinstance(compact, bool):
+        raise ValueError(f"'compact' must be a boolean, got {compact!r}")
+    if body.get("objective") is not None and not isinstance(body["objective"], str):
+        raise ValueError(f"'objective' must be a string, got {type(body['objective']).__name__}")
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
     for opt in ("objective", "pairs_per_item", "focus_top_k", "coupling", "norm", "both_orders", "seed"):
@@ -431,7 +454,7 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
         max_requests=max_req,
         **extra_kw,
     )
-    return updated.to_dict()
+    return updated.to_dict(compact=compact)
 
 
 def handle_compare(backend: JudgeBackend, body: dict) -> dict:
@@ -442,14 +465,22 @@ def handle_compare(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError("request body must be a JSON object")
     if body.get("a") is None or body.get("b") is None:
         raise ValueError("'a' and 'b' are required")
+    if isinstance(body["a"], bool) or isinstance(body["b"], bool):
+        raise ValueError("'a' and 'b' must be candidate items, not booleans")
+    raw_q = body.get("question")
+    if raw_q is not None and not isinstance(raw_q, str):
+        raise ValueError(f"'question' must be a string, got {type(raw_q).__name__}")
+    raw_obj = body.get("objective")
+    if raw_obj is not None and not isinstance(raw_obj, str):
+        raise ValueError(f"'objective' must be a string, got {type(raw_obj).__name__}")
     max_cost, max_req = _per_request_caps(backend, body)
-    q = str(body.get("question") or "Which is better?")
+    q = raw_q.strip() if (raw_q is not None and raw_q.strip()) else "Which is better?"
     p = compare(
         body["a"],
         body["b"],
         q,
         judge=backend,
-        objective=str(body.get("objective") or ""),
+        objective=raw_obj or "",
         max_cost_usd=max_cost,
         max_requests=max_req,
     )
@@ -496,6 +527,9 @@ def serve(
 ) -> None:
     if not isinstance(backend, JudgeBackend):
         raise TypeError(f"backend must be a JudgeBackend, got {type(backend).__name__}")
+    if not isinstance(host, str) or not host.strip():
+        raise ValueError(f"host must be a non-empty string, got {host!r}")
+    host = host.strip()
     if not isinstance(cors, bool):
         raise ValueError(f"cors must be a boolean, got {cors!r}")
     if isinstance(port, (bool, float)) or not (0 <= int(port) <= 65535):

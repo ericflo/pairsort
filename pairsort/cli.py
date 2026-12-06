@@ -689,13 +689,25 @@ def cmd_backends(args) -> int:
             print(json.dumps(_sanitize_json(rows), indent=2, allow_nan=False))
             return 0
         print(f"{'#':>4}  {'model':<36}{'score':>7}{'params':>9}{'lat_ms':>9}  repo")
+
+        def _fmt_metric(val, fmt: str, suffix: str = "") -> str:
+            if val is None or isinstance(val, bool):
+                return "-"
+            try:
+                fv = float(val)
+            except (TypeError, ValueError):
+                return "-"
+            return f"{fv:{fmt}}{suffix}" if math.isfinite(fv) else "-"
+
         for r in rows:
-            p_str = f"{r['params_b']:.1f}B" if r.get("params_b") is not None else "-"
-            l_str = f"{r['latency_median_ms']:.0f}" if r.get("latency_median_ms") is not None else "-"
-            sc = f"{r['full_score']:.2f}" if r.get("full_score") is not None else "-"
-            url = (r.get("model_url") or "").replace("https://huggingface.co/", "")
+            p_str = _fmt_metric(r.get("params_b"), ".1f", "B")
+            l_str = _fmt_metric(r.get("latency_median_ms"), ".0f")
+            sc = _fmt_metric(r.get("full_score"), ".2f")
+            url = str(r.get("model_url") or "").replace("https://huggingface.co/", "")
             tag = " [Jev]" if r.get("is_jev") else ""
-            print(f"{r['rank']:>4}  {(r['model'] + tag)[:35]:<36}{sc:>7}{p_str:>9}{l_str:>9}  {url}")
+            rank_s = str(r["rank"]) if r.get("rank") is not None else "-"
+            model_s = str(r.get("model") or "?")
+            print(f"{rank_s:>4}  {(model_s + tag)[:35]:<36}{sc:>7}{p_str:>9}{l_str:>9}  {url}")
         print("\nsource: https://huggingface.co/spaces/multimodalart/jev-decision-index")
         return 0
 
@@ -1297,7 +1309,12 @@ def main(argv=None) -> int:
     if argv[:1] == ["agreement"]:  # has its own argparse; forward everything after the subcommand
         from .agreement import main as agreement_main
 
-        return agreement_main(argv[1:])
+        try:
+            return agreement_main(argv[1:])
+        except BrokenPipeError:
+            return 0
+        except KeyboardInterrupt:
+            return 130
     p = build_parser()
     args = p.parse_args(argv)
     if not getattr(args, "fn", None):
@@ -1307,6 +1324,8 @@ def main(argv=None) -> int:
         args.pair_strategy = args.pair_strategy.replace("-", "_")
     try:
         return args.fn(args) or 0
+    except BrokenPipeError:
+        return 0
     except BackendUnavailable as e:
         _err(str(e))
         return 2
