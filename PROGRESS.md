@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 304 passing (`pytest`, offline, ~6.6 s).
+- **Tests**: 308 passing (`pytest`, offline, ~6.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -260,6 +260,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `sorter.py`: switched `_insert_initial_pairs()` from item-major to anchor-major round-robin ordering (preventing anchor starvation of trailing inserted items under tight budgets), validated explicit `pairs=` bounds/self-pairs upfront before judging, and unified iterative `_unwrap_backend()` across `_build_result`, `sort`, and `asort`.
   - `metrics.py` & `backends/open_models.py`: prevented duplicate-element overcounting (`overlap <= |S_a ∩ S_b|`, strictly in `[0, 1]`) in `rbo()`; added explicit length-mismatch `ValueError` checks in `roc_auc()`, `roc_curve()`, and `top_k_recall()`; guarded `VerdictJudge._answer()` against truncated engine results.
   - `docs/weather.md` & `README.md`: surfaced the resolved `2026-09-24` weather evaluation scores (Jev high τ +0.72 / 86.4%, rain τ +0.30 / 68.3%, beating persistence +0.20) and embedded `figures/weather_eval.png` (`304` tests passing).
+- **Cycle 44 — Opening XML Tag Escaping, Strict Logprob Matching & Overflow Guards, `system_one` Key Validation & Fast-Fail `explain()`**:
+  - `backends/providers.py`: escaped opening prompt XML delimiter tags (`<option>`, `<question>`, `<state>`, `<options>`) alongside closing tags in `_escape_tag()` to prevent delimiter spoofing; tightened logprob token matching (`_match_option_letter`) so tokens like `"<a"` or `"A2"` never pollute option mass; guarded `math.exp(lp)` against overflow on corrupt positive logprobs in OpenAI and Gemini extractors.
+  - `backends/base.py`: iterated over `chunk.items()` in `system_one()` and `asystem_one()`, ignoring extra keys safely and raising descriptive `RuntimeError` before usage accounting when a backend omits an answer key.
+  - `result.py`: resolved `self._index_of(item)` before running `rank_intervals()` (2,000 Monte Carlo draws) in `SortResult.explain()` and rejected negative `k`/`top_k` slices in `top()` and `explain()` (`308` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -267,4 +271,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 43).
+Last commit: see `git log -1` (Audit cycle 44).

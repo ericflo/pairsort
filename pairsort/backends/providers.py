@@ -74,11 +74,20 @@ def _render(value) -> str:
 
 
 _PROMPT_CLOSE_TAG_RE = re.compile(r"</\s*(state|question|options|option)\b", re.IGNORECASE)
+_PROMPT_OPEN_TAG_RE = re.compile(r"<\s*(state|question|options|option)\b", re.IGNORECASE)
+_LP_TOK_RE = re.compile(r"""^[\s"'`(\[*]*([A-Za-z])[\s"'`)\]*.,:;!?]*$""")
 
 
 def _escape_tag(text: str, tag: str = "") -> str:
-    """Escape closing prompt XML delimiter tags (case- and whitespace-insensitively) to prevent tag breakout."""
-    return _PROMPT_CLOSE_TAG_RE.sub(r"<\/\1", text)
+    """Escape opening and closing prompt XML delimiter tags (case- and whitespace-insensitively) to prevent tag breakout/spoofing."""
+    text = _PROMPT_CLOSE_TAG_RE.sub(r"<\/\1", text)
+    return _PROMPT_OPEN_TAG_RE.sub(r"&lt;\1", text)
+
+
+def _match_option_letter(raw_token: str) -> str | None:
+    """Match a single option letter wrapped only in whitespace/quotes/markdown/punctuation."""
+    m = _LP_TOK_RE.match(str(raw_token))
+    return m.group(1).upper() if m else None
 
 
 def render_prompt_parts(state, q: Choice) -> tuple[str, str, list[str]]:
@@ -140,11 +149,12 @@ def _extract_logprob_mass_with_total(content: list[dict], letters: str) -> tuple
                 lp = float(raw_lp)
             except (TypeError, ValueError):
                 continue
-            if not math.isfinite(lp):
+            if not math.isfinite(lp) or lp > 0.05:
                 continue
+            lp = min(lp, 0.0)
             finite_lps.append(lp)
-            tok = re.sub(r"[^A-Za-z]", "", str(t.get("token", ""))).upper()
-            if tok in mass:
+            tok = _match_option_letter(t.get("token", ""))
+            if tok is not None and tok in mass:
                 mass[tok] += math.exp(lp)
         total = sum(mass.values())
         if total >= 0.5 and finite_lps:
@@ -937,11 +947,12 @@ def _extract_gemini_logprob_mass_with_total(cand: dict, letters: str) -> tuple[d
                 lp = float(raw_lp)
             except (TypeError, ValueError):
                 continue
-            if not math.isfinite(lp):
+            if not math.isfinite(lp) or lp > 0.05:
                 continue
+            lp = min(lp, 0.0)
             finite_lps.append(lp)
-            tok = re.sub(r"[^A-Za-z]", "", str(item.get("token", ""))).upper()
-            if tok in mass:
+            tok = _match_option_letter(item.get("token", ""))
+            if tok is not None and tok in mass:
                 mass[tok] += math.exp(lp)
         total = sum(mass.values())
         if total >= 0.5 and finite_lps:

@@ -283,10 +283,14 @@ class JudgeBackend(ABC):
             n = max(1, self.max_questions_per_request)
             chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
 
-            def _cache_chunk(res: dict[str, dict[str, float]], *, persist: bool = True) -> dict[str, dict[str, float]]:
+            def _cache_chunk(
+                chunk: dict[str, Choice], res: dict[str, dict[str, float]], *, persist: bool = True
+            ) -> dict[str, dict[str, float]]:
                 normalized: dict[str, dict[str, float]] = {}
-                for k, dist in res.items():
-                    norm = _normalize(dist, todo[k].options)
+                for k, q in chunk.items():
+                    if k not in res:
+                        raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
+                    norm = _normalize(res[k], q.options)
                     if persist:
                         self._cache_put(keys[k], norm)
                     normalized[k] = norm
@@ -301,7 +305,7 @@ class JudgeBackend(ABC):
                 finally:
                     _SKIP_CACHE_CUR.reset(tok)
                 # Persist each chunk immediately so paid answers survive mid-batch errors/budget limits.
-                normalized = _cache_chunk(raw, persist=not skip_cache)
+                normalized = _cache_chunk(chunk, raw, persist=not skip_cache)
                 self.usage.add(questions=len(normalized))
                 return normalized
 
@@ -384,8 +388,10 @@ class JudgeBackend(ABC):
                     finally:
                         _SKIP_CACHE_CUR.reset(tok)
                     normalized: dict[str, dict[str, float]] = {}
-                    for k, dist in res.items():
-                        norm = _normalize(dist, todo[k].options)
+                    for k, q in chunk.items():
+                        if k not in res:
+                            raise RuntimeError(f"{self.name}: missing answer for question {k!r}")
+                        norm = _normalize(res[k], q.options)
                         if not skip_cache:
                             self._cache_put(keys[k], norm)
                         normalized[k] = norm

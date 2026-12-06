@@ -147,7 +147,10 @@ class SortResult:
 
     def top(self, k: int = 1) -> list:
         """The k best, as the caller's original objects."""
-        return self.sorted[:k]
+        ki = int(k)
+        if ki < 0:
+            raise ValueError(f"k must be >= 0, got {k!r}")
+        return self.sorted[:ki]
 
     @property
     def best(self) -> Any:
@@ -480,6 +483,9 @@ class SortResult:
         wins, toughest losses, and head-to-head ``win_prob`` CIs against immediate neighbors.
         When ``item`` is ``None``, summarizes the #1 vs #2 margin, diagnostics, and top upsets.
         """
+        top_k = int(top_k)
+        if top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {top_k!r}")
         K = len(self.items)
         rank_of = {idx: r for r, idx in enumerate(self.order, 1)}
 
@@ -537,8 +543,8 @@ class SortResult:
                 "biggest_upsets": upsets[:top_k],
             }
 
-        intervals = self.rank_intervals() if K >= 1 else {}
         idx = self._index_of(item)
+        intervals = self.rank_intervals() if K >= 1 else {}
         it = self.items[idx]
         pos = self.order.index(idx)
         dim_ranks = {
