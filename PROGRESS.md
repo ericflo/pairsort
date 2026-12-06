@@ -333,6 +333,7 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `mcp.py`: caught `BrokenPipeError` cleanly in `serve_stdio()` on early client disconnects; hardened `_read_message()` so stray non-JSON lines emit `-32700 Parse error` without swallowing the next valid request and header blocks lacking `Content-Length` fail cleanly; rejected non-string `protocolVersion` in `initialize` with `-32602`.
   - `serve.py`: enforced RFC 9112 §6.3 rejection of ambiguous `Transfer-Encoding` + `Content-Length` headers, rejected unsupported `Transfer-Encoding` values, bounded chunk header/trailer lines, detected truncated fixed-length bodies, and normalized mixed-case `qtype` in `handle_systemone()` response formatting.
   - `backends/providers.py` & `docs/usage.md`: type-guarded OpenAI and Gemini logprob/candidate extractors (and avoided false leading-whitespace retries on missing `"token"` fields) so malformed proxy payloads fall back cleanly; documented `--max-requests` / `max_requests=0` cache-only replay (`375` tests passing).
+- **Release `v1.1.0`**: bumped to `1.1.0` (`pyproject.toml`, `pairsort/__init__.py`, `docs/index.html` — also fixing `--leaderboard` flag typo), verified wheel/sdist/`twine check --strict` and clean-venv install + full pytest (`375` passing), tagged `v1.1.0`, published to PyPI via OIDC trusted publishing, refreshed GitHub Pages, and created GitHub Release `v1.1.0`.
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -340,4 +341,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 64).
+Last commit: see `git log -1` (Release v1.1.0).
