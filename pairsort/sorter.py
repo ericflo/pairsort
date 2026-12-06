@@ -622,6 +622,8 @@ class PairSorter:
         K = len(fused.posterior)
         if K < 2:
             return 1.0
+        if getattr(fused, "component_ids", None) is not None:
+            return float("nan")
         if fused.stderr is not None and not np.all(np.isfinite(fused.stderr)):
             return float("nan")
         k = min(max(1, self.focus_top_k or 1), K - 1)

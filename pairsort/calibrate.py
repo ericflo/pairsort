@@ -136,7 +136,8 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
 
     def obj(b: float) -> float:
         zb = z * b
-        return float(np.mean(np.logaddexp(0.0, zb) - y * zb))
+        # Cancellation-free logistic loss: exact down to ~1e-308 even when |zb| > 37.
+        return float(np.mean(np.log1p(np.exp(-np.abs(zb))) + np.where(zb >= 0.0, (1.0 - y) * zb, -y * zb)))
 
     best_b, best_loss = beta, obj(beta)
     for _ in range(30):

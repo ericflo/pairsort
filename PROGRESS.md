@@ -369,6 +369,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/providers.py`: added `_normalize_ollama_host()` handling documented `OLLAMA_HOST` forms (`0.0.0.0`, `:11434`, `[::]:11434`, bare hostnames defaulting to port `11434`, explicit HTTPS/proxy URLs); added `grok-3-mini` / `grok-4` to `_is_mandatory_thinking_model()` while excluding explicit `*-non-reasoning*` / `*-no-thinking*` variants (`411` tests passing).
 - **Cycle 77 — Exact Cross-Component Unidentifiability & Bridge-Edge D-Optimal Scheduling (`prior=0.0`)**:
   - `pairwise.py`, `couple.py`, `schedule.py`, `result.py` & `blend.py`: added `PairwiseMatrix.component_ids()` and propagated `component_ids` on disconnected `bradley_terry(..., prior=0.0)` fits so `Coupled.pair_stderr(i, j)` returns `+inf` across disconnected components while preserving exact within-component Fisher SEs; lifted working covariance blocks by `lift * sum_c (1_c 1_c^T)` in `active_pairs()` (bridging `C` components in `C - 1` Sherman–Morrison picks without redundant cross-edges) and in `SortResult.rank_intervals()` (`414` tests passing).
+- **Cycle 78 — Cancellation-Free Logistic Loss (`fit_temperature` & `_logreg`) & Disconnected Early-Stop Guard**:
+  - `calibrate.py` & `blend.py`: replaced `logaddexp(0, z) - y * z` with the algebraically identical non-negative cancellation-free identity `log1p(exp(-|z|)) + where(z >= 0, (1 - y) * z, -y * z)` in `fit_temperature()` and `_logreg()`, eliminating IEEE-754 cancellation above `|z| > 37` and recovering exact boundary optima (`T = lo`) on separable calibration splits.
+  - `sorter.py`: returned `NaN` from `_top_k_separation_confidence()` whenever `fused.component_ids is not None`, preventing premature statistical early stopping on disconnected graphs (`417` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -376,4 +379,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 77).
+Last commit: see `git log -1` (Audit cycle 78).

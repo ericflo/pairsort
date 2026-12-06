@@ -103,7 +103,8 @@ def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 10
 
     def loss(wv: np.ndarray) -> float:
         z = X @ wv
-        return float(np.sum(np.logaddexp(0.0, z) - y * z) + 0.5 * np.sum(reg * wv * wv))
+        nll_terms = np.log1p(np.exp(-np.abs(z))) + np.where(z >= 0.0, (1.0 - y) * z, -y * z)
+        return float(np.sum(nll_terms) + 0.5 * np.sum(reg * wv * wv))
 
     cur_loss = loss(w)
     for _ in range(iters):
