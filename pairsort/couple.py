@@ -51,11 +51,17 @@ class Coupled:
 
     def __post_init__(self):
         self.posterior = np.asarray(self.posterior, dtype=float)
+        if self.posterior.ndim != 1:
+            raise ValueError(f"posterior must be 1D, got shape {self.posterior.shape}")
         if self.log_strength is None:
             ls = np.log(np.maximum(self.posterior, 1e-300))
             self.log_strength = ls - ls.mean()
         else:
             self.log_strength = np.asarray(self.log_strength, dtype=float)
+            if self.log_strength.ndim != 1 or len(self.log_strength) != len(self.posterior):
+                raise ValueError(
+                    f"log_strength shape {self.log_strength.shape} must match posterior shape {self.posterior.shape}"
+                )
         if self.cov is not None:
             self.cov = np.asarray(self.cov, dtype=float)
             if self.stderr is None:
@@ -77,6 +83,8 @@ class Coupled:
 
     def implied(self, i=None, j=None) -> np.ndarray | float:
         """Coupled pairwise probabilities ``P_i / (P_i + P_j)``."""
+        if isinstance(i, (bool, float)) or isinstance(j, (bool, float)):
+            raise ValueError(f"pair indices must be integers or None, got ({i!r}, {j!r})")
         ls = self.log_strength
         if i is not None and j is not None:
             return sigmoid(ls[i] - ls[j])
@@ -158,6 +166,8 @@ def pkpd(P, eps: float = EPS) -> Coupled:
     off = ~np.eye(K, dtype=bool)
     if not np.isfinite(P[off]).all():
         raise ValueError("PKPD Eq.7 needs every pair; use bradley_terry for sparse schedules")
+    if np.any((P[off] < 0.0) | (P[off] > 1.0)):
+        raise ValueError("PKPD probabilities must lie in [0, 1]")
     P = clip(P, eps)
     inv = np.where(off, 1.0 / P, 0.0)
     S = inv.sum(axis=1)

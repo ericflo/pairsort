@@ -58,6 +58,8 @@ def random_pairs(k: int, n_pairs: int, seed=None, exclude=()) -> list[tuple[int,
     if seed is not None and isinstance(seed, (bool, float)):
         raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
     k, n_pairs = int(k), int(n_pairs)
+    if k < 0:
+        raise ValueError(f"k must be non-negative, got {k}")
     if k < 2 or n_pairs <= 0:
         return []
     rng = np.random.default_rng(seed)
@@ -98,6 +100,8 @@ def swiss_pairs(strength, asked, n_pairs: int | None = None, seed=None) -> list[
         raise ValueError(f"seed must be an integer, SeedSequence, Generator, or None, got {seed!r}")
     rng = np.random.default_rng(seed)
     strength = np.asarray(strength, dtype=float)
+    if strength.ndim != 1:
+        raise ValueError(f"strength must be a 1D array, got shape {strength.shape}")
     k = len(strength)
     if k < 2 or (n_pairs is not None and n_pairs <= 0):
         return []
@@ -309,6 +313,16 @@ def active_pairs(
     if k > 800 or (k > 128 and not has_full_cov):
         return _active_pairs_large(ls, se, asked_set, int(n_pairs), pool, focus_top_k, comp_ids=comp_ids)
 
+    # Compute per-item standard errors BEFORE applying the +1e4 cross-component lift so
+    # focus_top_k keeps true within-component sharpness even on disconnected graphs.
+    if has_full_cov:
+        std0 = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+        unobs_se = ~np.isfinite(se)
+        if np.any(unobs_se):
+            std0 = np.where(unobs_se, 100.0, std0)
+    else:
+        std0 = np.where(np.isfinite(se), np.maximum(se, 1e-6), 100.0)
+
     # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
     if has_full_cov:
         C = np.array(cov, dtype=float, copy=True)
@@ -355,7 +369,6 @@ def active_pairs(
 
     R = None
     if focus_top_k is not None:
-        std0 = np.sqrt(np.maximum(np.diag(C), 1e-12))
         r = _top_k_weights(ls, std0, focus_top_k)
         R = np.outer(r, r)
 
