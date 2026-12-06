@@ -425,7 +425,7 @@ class SortResult:
         """
         if not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
-        if int(n_samples) < 1:
+        if isinstance(n_samples, bool) or int(n_samples) < 1:
             raise ValueError(f"n_samples must be >= 1, got {n_samples!r}")
         n_samples = int(n_samples)
         K = len(self.items)
@@ -444,11 +444,23 @@ class SortResult:
         rng = np.random.default_rng(seed)
         mu = np.asarray(fused.log_strength, dtype=float)
         if cov is not None and cov.shape == (K, K) and np.all(np.isfinite(cov)):
-            eigvals, eigvecs = np.linalg.eigh(0.5 * (cov + cov.T))
+            cov_use = np.array(cov, dtype=float, copy=True)
+            if stderr is not None:
+                se_arr = np.asarray(stderr, dtype=float)
+                unobs = ~np.isfinite(se_arr)
+                if np.any(unobs):
+                    fin_diag = np.diag(cov_use)[~unobs]
+                    base_var = float(np.max(fin_diag)) if fin_diag.size else 1.0
+                    lift_var = max(25.0, 10.0 * max(base_var, 1.0))
+                    idx_u = np.flatnonzero(unobs)
+                    cov_use[idx_u, :] = 0.0
+                    cov_use[:, idx_u] = 0.0
+                    cov_use[idx_u, idx_u] = lift_var
+            eigvals, eigvecs = np.linalg.eigh(0.5 * (cov_use + cov_use.T))
             L = eigvecs * np.sqrt(np.maximum(eigvals, 0.0))[None, :]
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) @ L.T
         else:
-            sd = np.where(np.isfinite(stderr), stderr, 0.5) if stderr is not None else np.full(K, 0.5)
+            sd = np.where(np.isfinite(stderr), stderr, 5.0) if stderr is not None else np.full(K, 0.5)
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) * sd[None, :]
 
         # Compute 1-based rank of each item in every sample: argsort(-samples) gives order per row.
@@ -519,6 +531,8 @@ class SortResult:
         wins, toughest losses, and head-to-head ``win_prob`` CIs against immediate neighbors.
         When ``item`` is ``None``, summarizes the #1 vs #2 margin, diagnostics, and top upsets.
         """
+        if isinstance(top_k, bool):
+            raise ValueError(f"top_k must be >= 0, got {top_k!r}")
         top_k = int(top_k)
         if top_k < 0:
             raise ValueError(f"top_k must be >= 0, got {top_k!r}")

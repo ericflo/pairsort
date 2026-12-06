@@ -491,8 +491,8 @@ class PairSorter:
         prio = [d for d in self.tie_break if d in per_dim]
         keys = [
             tuple(
-                [-round(float(fused.posterior[i]), 9)]
-                + [(1.0 if w_by_dim.get(d, 1.0) < 0 else -1.0) * float(per_dim[d].posterior[i]) for d in prio]
+                [-round(float(fused.log_strength[i]), 9)]
+                + [(1.0 if w_by_dim.get(d, 1.0) < 0 else -1.0) * float(per_dim[d].log_strength[i]) for d in prio]
             )
             for i in range(K)
         ]
@@ -502,7 +502,11 @@ class PairSorter:
         usage = {k: usage_after[k] - usage_before[k] for k in usage_after}
         usage["pairs"] = len(asked)
         usage["pairs_possible"] = total
-        n_pair_j = sum(1 for a in audit if a.get("stage") == "pair") * (2 if self.both_orders else 1)
+        n_pair_j = sum(
+            (1 if a.get("q_ab") is not None else 0) + (1 if a.get("q_ba") is not None else 0)
+            for a in audit
+            if a.get("stage") == "pair"
+        )
         n_meta_j = sum(2 for a in audit if a.get("stage") in ("meta", "pairwise-meta"))
         n_ref_j = sum(1 for a in audit if a.get("stage") == "referee")
         usage["judgments"] = n_pair_j + n_meta_j + n_ref_j

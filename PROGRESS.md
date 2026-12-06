@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 359 passing (`pytest`, offline, ~6.8 s).
+- **Tests**: 362 passing (`pytest`, offline, ~6.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -318,6 +318,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 59 — `VLLMJudge` Thinking-Model Auto-Discovery & Cache-Only Replay, Direct `gpt-5-chat` Handling**:
   - `backends/jev.py`: re-evaluated `self._chat._is_thinking_model()` inside `VLLMJudge._apply_discovered_model()` so auto-discovered thinking models skip the doomed 1-token logprobs probe on chat fallback; removed premature pre-cache `_check_budget()` in `VLLMJudge.system_one()`/`asystem_one()` (propagating caps to delegates) so warm cache-only replays (`max_requests=0`) succeed without network calls.
   - `backends/providers.py`: excluded `*-chat*` models from `OpenAICompatJudge._is_openai_reasoning()` so direct `openai:gpt-5-chat-latest` sends `temperature=0` and `max_tokens` instead of `reasoning_effort` (`359` tests passing).
+- **Cycle 60 — Log-Strength Tie-Break Ordering, Exact Mixed-Order `insert()` Judgment Counts & Isolated-Item `rank_intervals()`**:
+  - `sorter.py`: sorted `_build_result()` tie-break keys in `log_strength` space rather than `round(posterior, 9)` (eliminating softmax-underflow false ties on wide strength spreads) and counted per-row judgments directly from `q_ab`/`q_ba` so mixed-order `insert()` runs report exact totals.
+  - `result.py`: lifted working sampling variance for isolated unobserved items (`~np.isfinite(stderr)`) in `rank_intervals()` when sampling from `prior=0.0` pseudoinverse covariances (preventing fake zero-variance intervals) and rejected `bool` for `n_samples`/`top_k` (`362` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -325,4 +328,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 59).
+Last commit: see `git log -1` (Audit cycle 60).
