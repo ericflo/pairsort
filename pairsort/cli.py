@@ -180,7 +180,7 @@ def _read_items(path):
     from .sorter import Item
 
     if path == "-":
-        lines = [ln.strip() for ln in sys.stdin.read().splitlines() if ln.strip()]
+        lines = [ln.strip() for ln in sys.stdin.read().lstrip("\ufeff").splitlines() if ln.strip()]
         return [Item(f"item{n + 1}", t) for n, t in enumerate(lines)], {}
     p = Path(path)
     if not p.exists():
@@ -598,10 +598,12 @@ def cmd_judge(args) -> int:
     from .pairwise import position_bias, symmetrize
 
     _validate_run_args(args)
+    q = args.question.strip() if isinstance(args.question, str) else ""
+    if not q:
+        raise SystemExit("error: --question must be a non-empty string")
     backend = _backend(args)
     try:
-        q = args.question
-        state = args.objective or "Compare the two options."
+        state = (args.objective.strip() if isinstance(args.objective, str) else "") or "Compare the two options."
         ans = backend.system_one(
             state,
             {
@@ -883,16 +885,27 @@ _CACHE_ENTRY_RE = re.compile(r"^[0-9a-f]{4,64}\.json(?:\.\d+\.\d+\.tmp)?$")
 
 def _iter_cache_entries(root: Path, *, include_tmp: bool = False):
     """Yield genuine non-symlink pairsort cache files (<2-hex>/<4..64-hex>.json[.pid.tid.tmp])."""
-    for sub in list(root.iterdir()):
-        if sub.is_symlink() or not sub.is_dir() or not _CACHE_BUCKET_RE.match(sub.name):
+    try:
+        subs = list(root.iterdir())
+    except OSError:
+        return
+    for sub in subs:
+        try:
+            if sub.is_symlink() or not sub.is_dir() or not _CACHE_BUCKET_RE.match(sub.name):
+                continue
+            entries = list(sub.iterdir())
+        except OSError:
             continue
-        for entry in list(sub.iterdir()):
-            if (
-                entry.is_symlink()
-                or not entry.is_file()
-                or not entry.name.startswith(sub.name)
-                or not _CACHE_ENTRY_RE.match(entry.name)
-            ):
+        for entry in entries:
+            try:
+                if (
+                    entry.is_symlink()
+                    or not entry.is_file()
+                    or not entry.name.startswith(sub.name)
+                    or not _CACHE_ENTRY_RE.match(entry.name)
+                ):
+                    continue
+            except OSError:
                 continue
             if not include_tmp and not entry.name.endswith(".json"):
                 continue
@@ -924,7 +937,10 @@ def cmd_cache(args) -> int:
         touched_buckets: set[Path] = set()
         for sub, entry in _iter_cache_entries(root, include_tmp=True):
             touched_buckets.add(sub)
-            entry.unlink()
+            try:
+                entry.unlink(missing_ok=True)
+            except OSError:
+                continue
             if entry.name.endswith(".json"):
                 count += 1
         for sub in touched_buckets:
@@ -961,8 +977,15 @@ def cmd_cache(args) -> int:
         if not root.is_dir():
             raise SystemExit(f"error: cache path {root} is not a directory")
         files = [entry for _, entry in _iter_cache_entries(root, include_tmp=False)]
-        total_bytes = sum(p.stat().st_size for p in files)
-        info = {"cache_dir": str(root), "exists": True, "entries": len(files), "bytes": total_bytes}
+        total_bytes = 0
+        n_entries = 0
+        for p in files:
+            try:
+                total_bytes += p.stat().st_size
+                n_entries += 1
+            except OSError:
+                continue
+        info = {"cache_dir": str(root), "exists": True, "entries": n_entries, "bytes": total_bytes}
     if args.json:
         from .result import _sanitize_json
 

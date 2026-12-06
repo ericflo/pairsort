@@ -135,6 +135,8 @@ def fit_temperature(p, y, lo: float = 0.05, hi: float = 20.0, iters: int = 80) -
     p, y = p[valid], y[valid]
     if len(p) == 0:
         return 1.0
+    if np.any((y < 0.0) | (y > 1.0)):
+        raise ValueError("fit_temperature targets y must lie in [0, 1]")
     z = logit(p)
     if np.all(np.abs(z) < 1e-12):
         return 1.0
@@ -366,7 +368,7 @@ class Profile:
         if not isinstance(data, dict):
             raise ValueError(f"profile JSON must be an object, got {type(data).__name__}")
         known = {f.name for f in fields(cls)}
-        filtered = {k: v for k, v in data.items() if k in known}
+        filtered = {k: v for k, v in data.items() if k in known and v is not None}
         return cls(**filtered)
 
 

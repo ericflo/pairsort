@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 596 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
+- **Tests**: 599 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -527,6 +527,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 129 — `sort_dataframe`/`Sorter` Fail-Fast Guards, `JuryJudge` 1D/Empty-Options Hardening & Clean-Room Wheel Verification**:
   - `api.py`: rejected colliding `score_col == rank_col` and blank/non-string `id_col` in `sort_dataframe()`, fail-fast validated optional `name` in `Sorter.ask()`, and checked `if question is None:` in `Sorter.compare()` / `Sorter.acompare()` so explicit blank questions are rejected consistently.
   - `backends/jury.py`: normalized `combine` casing/whitespace, validated 1D `weights`, and guarded empty `Choice.options` in `_pool_answers()` against zero-size `max()` crashes; verified clean-room wheel/sdist build & isolated CPython 3.15.1 venv smoke tests (`numpy` + `httpx` only) (`596` tests passing).
+- **Cycle 130 — `Profile.load()` Null Tolerance, `fit_temperature()` Target Bounds, Race-Safe Cache CLI & Stdin BOM Stripping**:
+  - `calibrate.py`: filtered explicit JSON `null` values in `Profile.load()` so optional fields fall back cleanly to defaults, and rejected targets `y` outside `[0, 1]` in `fit_temperature()`.
+  - `cli.py`: guarded `_iter_cache_entries()`, `cache stats`, and `cache clear` (`missing_ok=True`) against concurrent `OSError`/vanishing entries, stripped leading UTF-8 BOM `\ufeff` from piped stdin in `_read_items("-")`, and rejected blank `--question` before backend construction in `cmd_judge()` (`599` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -534,4 +537,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 129).
+Last commit: see `git log -1` (Audit cycle 130).
