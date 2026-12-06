@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 450 passing (`pytest`, offline, ~9.9 s).
+- **Tests**: 454 passing (`pytest`, offline, ~10.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -397,6 +397,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 87 — `io.py` Text/Label Precedence, Balanced Eval Orientation, `audit_judge` Guards & Final Tail-Safe Curvature**:
   - `io.py`: treated blank `"text": ""` cells as missing in `_item_from()` so populated `title`/`abstract`/`body` columns aren't shadowed; checked explicit top-level `meta["overall"]` before falling back to `mean(labels.values())` in `labels_of(items, "overall")`.
   - `eval.py` & `sorter.py`: used a dedicated `kept` counter in `_oriented()` and `real_suite()` for exact 50/50 class balance even across strided ties/NaNs; rejected 2D `truth` arrays, handled dirty dict `truth` values, and broadened `cache` annotation in `audit_judge()`; rejected float/bool params in `synthetic_world()` and `synthetic_suite()`; replaced the codebase's last `pr * (1 - pr)` with `exp(-|d|) / (1 + exp(-|d|))^2` and aligned non-finite `se` fallback (`100.0`) in `_insert_active_pairs()` (`450` tests passing).
+- **Cycle 88 — Multi-Dim Fused `component_ids`, Tail-Exact Meta Blending, Underflow-Free `_logreg` & Honest Referee Info**:
+  - `blend.py`: added `_fuse_component_ids()` and `_merge_component_ids()` union-find helpers so multi-dimension `LinearBlend.fuse()`, `_meta_judge_post()`, and `_pairwise_meta_post()` preserve exact cross-component unidentifiability; updated `_meta_judge_post()` directly in log-strength space (`logsumexp`) so tail items keep exact relative ordering even under softmax underflow; upgraded `_logreg()` and `_pairwise_meta_post()` to cancellation-/underflow-free `exp(-|z|)` derivatives and rejected float `iters` and 2D `truth`/`labels`; formatted infinite `pair_stderr` explicitly as `info=high (unobserved/bridge)` in `_referee_prep()` (`454` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -404,4 +406,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 87).
+Last commit: see `git log -1` (Audit cycle 88).

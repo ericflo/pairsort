@@ -84,8 +84,9 @@ def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 10
     """L2-regularized logistic regression by Armijo-damped Newton / IRLS."""
     if isinstance(l2, bool) or not math.isfinite(float(l2)) or float(l2) < 0.0:
         raise ValueError(f"l2 must be finite and non-negative, got {l2!r}")
-    if isinstance(iters, bool) or int(iters) < 1:
-        raise ValueError(f"iters must be >= 1, got {iters!r}")
+    if isinstance(iters, (bool, float)) or int(iters) < 1:
+        raise ValueError(f"iters must be an integer >= 1, got {iters!r}")
+    iters = int(iters)
     X = np.asarray(X, dtype=float)
     y = np.asarray(y, dtype=float)
     if X.ndim != 2:
@@ -108,11 +109,15 @@ def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 10
 
     cur_loss = loss(w)
     for _ in range(iters):
-        p = sigmoid(X @ w)
-        g = X.T @ (p - y) + reg * w
+        z = X @ w
+        e = np.exp(-np.abs(z))
+        inv = 1.0 / (1.0 + e)
+        # Cancellation-free (sigmoid(z) - y) and overflow-free sigmoid(z) * sigmoid(-z).
+        p_minus_y = np.where(z >= 0.0, (1.0 - y) - y * e, (1.0 - y) * e - y) * inv
+        g = X.T @ p_minus_y + reg * w
         if float(np.max(np.abs(g))) < 1e-10:
             break
-        H = (X * (p * (1.0 - p))[:, None]).T @ X + np.diag(reg) + 1e-9 * eye
+        H = (X * (e * inv * inv)[:, None]).T @ X + np.diag(reg) + 1e-9 * eye
         try:
             step = np.linalg.solve(H, g)
         except np.linalg.LinAlgError:
@@ -136,6 +141,89 @@ def _logreg(X, y, l2: float = 1e-2, fit_intercept: bool = False, iters: int = 10
     if fit_intercept:
         return w[:-1], float(w[-1])
     return w, 0.0
+
+
+def _fuse_component_ids(coupled: dict[str, Coupled], dims: list[str], mult: np.ndarray, k: int) -> np.ndarray | None:
+    """Compute exact connected components across the union of active (non-zero weight) dimensions."""
+    if k < 2:
+        return None
+    active_cids: list[np.ndarray] = []
+    for c, d in zip(mult, dims):
+        if float(c) == 0.0:
+            continue
+        cid = getattr(coupled[d], "component_ids", None)
+        if cid is None or len(cid) != k:
+            return None
+        active_cids.append(np.asarray(cid, dtype=int))
+    if not active_cids:
+        return None
+    if len(active_cids) == 1:
+        c0 = active_cids[0]
+        return c0.copy() if int(c0.max()) > 0 else None
+    parent = list(range(k))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for cid in active_cids:
+        first_seen: dict[int, int] = {}
+        for idx, g in enumerate(cid.tolist()):
+            rep = first_seen.get(g)
+            if rep is None:
+                first_seen[g] = idx
+            else:
+                ra, rb = _find(rep), _find(idx)
+                if ra != rb:
+                    parent[rb] = ra
+    remap: dict[int, int] = {}
+    out = np.empty(k, dtype=int)
+    for i in range(k):
+        r = _find(i)
+        if r not in remap:
+            remap[r] = len(remap)
+        out[i] = remap[r]
+    return out if len(remap) > 1 else None
+
+
+def _merge_component_ids(comp_ids: np.ndarray | None, pairs: list[tuple[int, int]]) -> np.ndarray | None:
+    """Update ``component_ids`` after adding direct connecting ``pairs``."""
+    if comp_ids is None:
+        return None
+    k = len(comp_ids)
+    if k < 2:
+        return None
+    parent = list(range(k))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    first_seen: dict[int, int] = {}
+    for idx, g in enumerate(np.asarray(comp_ids, dtype=int).tolist()):
+        rep = first_seen.get(g)
+        if rep is None:
+            first_seen[g] = idx
+        else:
+            ra, rb = _find(rep), _find(idx)
+            if ra != rb:
+                parent[rb] = ra
+    for a, b in pairs:
+        ra, rb = _find(int(a)), _find(int(b))
+        if ra != rb:
+            parent[rb] = ra
+    remap: dict[int, int] = {}
+    out = np.empty(k, dtype=int)
+    for i in range(k):
+        r = _find(i)
+        if r not in remap:
+            remap[r] = len(remap)
+        out[i] = remap[r]
+    return out if len(remap) > 1 else None
 
 
 @dataclass
@@ -214,9 +302,7 @@ class LinearBlend:
                     var = var + (cf * cf) * (coupled[d].stderr ** 2)
             stderr = np.sqrt(np.maximum(var, 0.0))
 
-        comp_ids = None
-        if len(dims) == 1 and float(mult[0]) != 0.0:
-            comp_ids = getattr(coupled[dims[0]], "component_ids", None)
+        comp_ids = _fuse_component_ids(coupled, dims, mult, K)
         return Coupled(post, "linear", log_strength=ls, stderr=stderr, cov=cov, component_ids=comp_ids), Z, w
 
     # -- fitting -------------------------------------------------------------
@@ -225,6 +311,8 @@ class LinearBlend:
         Z = dimension_features(coupled, dims, self.norm)
         truth = np.asarray(truth, dtype=float)
         K = len(Z)
+        if truth.ndim != 1:
+            raise ValueError(f"truth must be a 1D array of length {K}, got shape {truth.shape}")
         if len(truth) != K:
             raise ValueError(f"truth length ({len(truth)}) must match item count ({K})")
         iu, ju = np.triu_indices(K, k=1)
@@ -250,6 +338,8 @@ class LinearBlend:
         """Fit w, b on binary item labels (e.g. accepted / rejected)."""
         Z = dimension_features(coupled, dims, self.norm)
         labels = np.asarray(labels, dtype=float)
+        if labels.ndim != 1:
+            raise ValueError(f"labels must be a 1D array of length {len(Z)}, got shape {labels.shape}")
         if len(labels) != len(Z):
             raise ValueError(f"labels length ({len(labels)}) must match item count ({len(Z)})")
         valid = np.isfinite(labels)
@@ -314,11 +404,19 @@ def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta
     score = score - score.max()
     sub_post = np.exp(score)
     sub_post = sub_post / sub_post.sum()
-    post = fused.posterior.copy()
-    post[order] = mass * sub_post
+    # Update only the top-m subset in log-strength space so tail items outside `order`
+    # keep their exact relative log_strength even under softmax underflow.
+    new_ls = np.array(fused.log_strength, dtype=float, copy=True)
+    sub_ls = new_ls[order]
+    sub_max = float(sub_ls.max())
+    log_sum_order = sub_max + math.log(float(np.sum(np.exp(sub_ls - sub_max))))
+    new_ls[order] = log_sum_order + np.log(np.maximum(sub_post, 1e-300))
+    new_ls = new_ls - new_ls.mean()
+    post = np.exp(new_ls - new_ls.max())
     post = post / post.sum()
-    ls = np.log(np.maximum(post, 1e-300))
-    new = Coupled(post, "linear+meta", log_strength=ls - ls.mean(), stderr=fused.stderr, cov=fused.cov)
+    meta_pairs = [(int(order[0]), int(o)) for o in order[1:]] if len(order) >= 2 else []
+    new_cids = _merge_component_ids(getattr(fused, "component_ids", None), meta_pairs)
+    new = Coupled(post, "linear+meta", log_strength=new_ls, stderr=fused.stderr, cov=fused.cov, component_ids=new_cids)
     res = MetaResult(
         "meta",
         candidates=[int(i) for i in order],
@@ -505,8 +603,8 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
         if fused.cov is not None and np.all(np.isfinite(fused.cov)):
             cov_post = np.array(fused.cov, dtype=float, copy=True)
             for a, b, _ in obs:
-                pr = float(sigmoid(new_ls[a] - new_ls[b]))
-                w_curv = w_meta * pr * (1.0 - pr)
+                e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
+                w_curv = w_meta * (e / ((1.0 + e) ** 2))
                 if w_curv > 0.0:
                     v = cov_post[:, a] - cov_post[:, b]
                     denom = 1.0 + w_curv * float(v[a] - v[b])
@@ -520,13 +618,14 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
             safe_var = np.where(valid_se, se_arr * se_arr, 1.0)
             prec = np.where(valid_se, 1.0 / safe_var, 0.0)
             for a, b, _ in obs:
-                pr = float(sigmoid(new_ls[a] - new_ls[b]))
-                w_curv = w_meta * pr * (1.0 - pr)
+                e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
+                w_curv = w_meta * (e / ((1.0 + e) ** 2))
                 prec[a] += w_curv
                 prec[b] += w_curv
             stderr_post = np.where(prec > 1e-15, 1.0 / np.sqrt(np.maximum(prec, 1e-15)), np.inf)
 
-    new = Coupled(post, fused.method + "+pairmeta", log_strength=new_ls, stderr=stderr_post, cov=cov_post)
+    new_cids = _merge_component_ids(getattr(fused, "component_ids", None), [(a, b) for a, b, _ in obs])
+    new = Coupled(post, fused.method + "+pairmeta", log_strength=new_ls, stderr=stderr_post, cov=cov_post, component_ids=new_cids)
 
     old_ranks = fused.ranks
     new_ranks = new.ranks
@@ -644,11 +743,17 @@ def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: in
     for n, (i, j) in enumerate(candidates, 1):
         p = float(fused.implied(i, j))
         pair_se = fused.pair_stderr(i, j)
-        score = p * (1.0 - p) * (pair_se ** 2) if math.isfinite(pair_se) else p * (1.0 - p)
+        e_ij = math.exp(-abs(float(fused.log_strength[i] - fused.log_strength[j])))
+        pq = e_ij / ((1.0 + e_ij) ** 2)
+        if math.isinf(pair_se):
+            info_str = "high (unobserved/bridge)"
+        else:
+            score = pq * (pair_se ** 2) if math.isfinite(pair_se) else pq
+            info_str = f"{score:.4f}"
         info[f"pair_{n}"] = (i, j)
         options[f"pair_{n}"] = (
             f"compare [{items[i].id}] (rank {rank_pos[i]}) vs [{items[j].id}] "
-            f"(rank {rank_pos[j]}); current P(first wins)={p:.2f}; info={score:.4f}"
+            f"(rank {rank_pos[j]}); current P(first wins)={p:.2f}; info={info_str}"
         )
     options["STOP"] = "STOP: the ranking is stable enough; more comparisons have diminishing returns"
     state = {
