@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Sequence
 
@@ -108,7 +109,10 @@ class JuryJudge(JudgeBackend):
         self.prefers_shared_state = all(j.prefers_shared_state for j in self.judges)
         self.max_questions_per_request = max(1, min(j.max_questions_per_request for j in self.judges))
         self.max_concurrency = max(1, max(j.max_concurrency for j in self.judges))
-        self._disagreements: list[float] = []
+        self._disagreements: deque[float] = deque(maxlen=65536)
+        self._disagree_sum: float = 0.0
+        self._disagree_max: float = 0.0
+        self._disagree_count: int = 0
         self._disagree_lock = threading.Lock()
         self._usage_sync_lock = threading.Lock()
         self._synced_member_usage: list[dict[str, float | int]] = [j.usage.as_dict() for j in self.judges]
@@ -141,19 +145,19 @@ class JuryJudge(JudgeBackend):
     def mean_disagreement(self) -> float:
         """Mean normalized Jensen–Shannon divergence across answered questions (0 = consensus, 1 = max split)."""
         with self._disagree_lock:
-            return float(np.mean(self._disagreements)) if self._disagreements else float("nan")
+            return float(self._disagree_sum / self._disagree_count) if self._disagree_count else float("nan")
 
     def disagreement_summary(self) -> dict[str, float | int | None]:
         """Summary statistics of inter-judge Jensen–Shannon disagreement."""
         with self._disagree_lock:
-            if not self._disagreements:
+            if not self._disagree_count:
                 return {"mean_jsd": None, "max_jsd": None, "p90_jsd": None, "n_questions": 0}
             arr = np.asarray(self._disagreements, dtype=float)
             return {
-                "mean_jsd": round(float(arr.mean()), 5),
-                "max_jsd": round(float(arr.max()), 5),
+                "mean_jsd": round(float(self._disagree_sum / self._disagree_count), 5),
+                "max_jsd": round(float(self._disagree_max), 5),
                 "p90_jsd": round(float(np.quantile(arr, 0.9)), 5),
-                "n_questions": int(len(arr)),
+                "n_questions": int(self._disagree_count),
             }
 
     def per_judge_usage(self) -> dict[str, dict[str, float | int]]:
@@ -242,6 +246,12 @@ class JuryJudge(JudgeBackend):
 
         with self._disagree_lock:
             self._disagreements.extend(new_jsds)
+            if new_jsds:
+                self._disagree_sum += float(sum(new_jsds))
+                self._disagree_count += len(new_jsds)
+                cur_max = float(max(new_jsds))
+                if cur_max > self._disagree_max:
+                    self._disagree_max = cur_max
         return out
 
     def _sync_member_usage(self, idx: int) -> None:

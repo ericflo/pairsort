@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 497 passing (`pytest`, offline, ~12.3 s).
+- **Tests**: 500 passing (`pytest`, offline, ~12.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -434,6 +434,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 100 — Per-Question Logprobs Rescue Without Poisoning, Gemini HTTP 400 Invalid-Key Classification & Env/URL Hygiene**:
   - `backends/providers.py`: distinguished endpoint logprobs support from single-question off-label token leakage in `OpenAICompatJudge` and `GeminiJudge` (sync + async) so one noisy pair rescues via verbal JSON without permanently poisoning `_logprobs_ok = False` for the rest of a sort; classified Gemini and OpenAI-compat HTTP 400 invalid-key errors (`API_KEY_INVALID` / `incorrect api key`) as `BackendUnavailable` before `_LogprobsRejected`; validated non-blank `model`/`base_url`, boolean `prompt_cache`, and finite token counts in `estimate_token_cost()`.
   - `backends/openrouter.py` & `backends/jev.py`: stripped/lowercased `PAIRSORT_JEV_SURFACE` with clean `"decisions"` default; stripped `/alpha/decisions` and `/chat/completions` in `_strip_v1_suffix()`; invoked `FallbackJudge._warn` outside `self._lock` to prevent callback re-entrancy deadlocks (`497` tests passing).
+- **Cycle 101 — O(1) Bounded Diagnostics, Component-Bridging Incremental Insert & vLLM/Jev Pricing/Cache Parity**:
+  - `backends/{_http,open_models,jury}.py`: replaced unbounded `_label_masses` lists with O(1)-memory / O(1)-time running counters (`_label_mass_sum`, `_label_mass_count`, bool-safe) across `_HTTPJudgeBase`, `InProcessSystemOne`, and `HFCausalChoiceJudge`, and bounded `JuryJudge._disagreements` to `deque(maxlen=65536)` with exact running `sum`/`max`/`count` to eliminate memory leaks on long-running servers.
+  - `sorter.py` & `backends/jev.py`: added `component_ids` cross-component bridge lift + dynamic unioning in `PairSorter._insert_active_pairs()` and `SortResult` type validation in `_prepare_insert()`; accounted for `cached_tokens` via `estimate_token_cost()` on caller-supplied `JevWireJudge(pricing=...)`, recognized `"question_id"`/`"key"` in list `/v1/decisions` responses, validated non-blank `base_url`/`model`, and enabled `VLLMJudge(protocol="auto", max_requests=0)` offline cache-only replay across `systemone`/`decisions`/`chat` (`500` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -441,4 +444,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 100).
+Last commit: see `git log -1` (Audit cycle 101).

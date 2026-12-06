@@ -1124,6 +1124,8 @@ class PairSorter:
     def _prepare_insert(self, result: SortResult, new_items, pairs_per_item: int | None):
         from .api import as_items
 
+        if not isinstance(result, SortResult):
+            raise TypeError(f"expected SortResult, got {type(result).__name__}")
         if result.dims != self.dims:
             raise ValueError(f"dimension mismatch: existing result has {result.dims}, sorter has {self.dims}")
         new_its, new_origs, _ = as_items(new_items)
@@ -1235,6 +1237,13 @@ class PairSorter:
             var_cand = var_item[ci] + var_item[cj]
             std0 = np.sqrt(np.maximum(var_item, 1e-12))
 
+        comp_ids_raw = getattr(fused, "component_ids", None)
+        comp_cur = (
+            np.asarray(comp_ids_raw, dtype=int).copy()
+            if (comp_ids_raw is not None and len(comp_ids_raw) == k)
+            else None
+        )
+
         r_pair = None
         if self.focus_top_k is not None:
             r = S._top_k_weights(ls, std0, self.focus_top_k)
@@ -1243,7 +1252,11 @@ class PairSorter:
         out: list[tuple[int, int]] = []
         chosen = np.zeros(len(cands), dtype=bool)
         for _ in range(min(int(n_pick), len(cands))):
-            sc = np.log1p(w_edge * var_cand)
+            if comp_cur is not None:
+                eff_var = np.where(comp_cur[ci] == comp_cur[cj], var_cand, var_cand + 1e4)
+            else:
+                eff_var = var_cand
+            sc = np.log1p(w_edge * eff_var)
             if r_pair is not None:
                 sc = sc * r_pair
             sc = np.where(chosen, -1.0, sc)
@@ -1253,6 +1266,9 @@ class PairSorter:
             chosen[best] = True
             a, b = int(ci[best]), int(cj[best])
             out.append((a, b))
+            if comp_cur is not None and comp_cur[a] != comp_cur[b]:
+                old_cid = int(comp_cur[b])
+                comp_cur[comp_cur == old_cid] = int(comp_cur[a])
             wb = float(w_edge[best])
             if wb > 0.0:
                 if has_cov:

@@ -159,15 +159,16 @@ class InProcessSystemOne(JudgeBackend):
         super().__init__(cache_dir=cache_dir, **kw)
         self._fn = fn
         self.name = name
-        self._label_masses: list[float] = []
+        self._label_mass_sum: float = 0.0
+        self._label_mass_count: int = 0
         self._infer_lock = threading.Lock()
 
     @property
     def mean_label_mass(self) -> float | None:
         with self._infer_lock:
-            if not self._label_masses:
+            if not self._label_mass_count:
                 return None
-            return float(sum(self._label_masses) / len(self._label_masses))
+            return float(self._label_mass_sum / self._label_mass_count)
 
     def _answer(self, state, questions):
         wire = {k: q.to_wire() for k, q in questions.items()}
@@ -181,7 +182,8 @@ class InProcessSystemOne(JudgeBackend):
                 lm = _safe_float(diag["label_mass"], default=float("nan"))
                 if lm == lm and abs(lm) != float("inf"):
                     with self._infer_lock:
-                        self._label_masses.append(min(max(lm, 0.0), 1.0))
+                        self._label_mass_sum += min(max(lm, 0.0), 1.0)
+                        self._label_mass_count += 1
                     top_lm_recorded = True
             raw_answers = None
             for env_key in ("answers", "decisions", "results"):
@@ -219,7 +221,8 @@ class InProcessSystemOne(JudgeBackend):
                     q_lm = _safe_float(raw_q_lm, default=float("nan"))
                     if q_lm == q_lm and abs(q_lm) != float("inf"):
                         with self._infer_lock:
-                            self._label_masses.append(min(max(q_lm, 0.0), 1.0))
+                            self._label_mass_sum += min(max(q_lm, 0.0), 1.0)
+                            self._label_mass_count += 1
             out[k] = parse_answer(ans_entry, q.options)
         return out
 
@@ -436,7 +439,8 @@ class HFCausalChoiceJudge(JudgeBackend):
             self.model = tf.AutoModelForCausalLM.from_pretrained(repo, torch_dtype="auto")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
-        self._label_masses: list[float] = []
+        self._label_mass_sum: float = 0.0
+        self._label_mass_count: int = 0
         self._infer_lock = threading.Lock()
         self._letter_id_groups: list[list[int]] = []
         for L in LETTERS:
@@ -461,9 +465,9 @@ class HFCausalChoiceJudge(JudgeBackend):
     @property
     def mean_label_mass(self) -> float | None:
         with self._infer_lock:
-            if not self._label_masses:
+            if not self._label_mass_count:
                 return None
-            return float(sum(self._label_masses) / len(self._label_masses))
+            return float(self._label_mass_sum / self._label_mass_count)
 
     def _answer(self, state, questions):
         from .openrouter import SYSTEM, render_prompt
@@ -490,8 +494,9 @@ class HFCausalChoiceJudge(JudgeBackend):
                     self._torch.logsumexp(logits[grp], dim=0) for grp in self._letter_id_groups[: len(keys)]
                 ])
                 lm = float(self._torch.exp(self._torch.logsumexp(group_logits, dim=0) - self._torch.logsumexp(logits, dim=0)).item())
-                if lm == lm:  # finite check without extra import
-                    self._label_masses.append(min(max(lm, 0.0), 1.0))
+                if lm == lm and abs(lm) != float("inf"):
+                    self._label_mass_sum += min(max(lm, 0.0), 1.0)
+                    self._label_mass_count += 1
                 sel = group_logits.softmax(-1).tolist()
             out[k] = dict(zip(keys, sel))
             self.usage.add(requests=1)

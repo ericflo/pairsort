@@ -29,7 +29,7 @@ import threading
 import httpx
 
 from ._http import _HTTPJudgeBase
-from .base import BackendUnavailable, Choice, JudgeBackend, parse_retry_after
+from .base import BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
 
@@ -91,7 +91,11 @@ class JevWireJudge(_HTTPJudgeBase):
             max_cost_usd=max_cost_usd,
             max_requests=max_requests,
         )
-        raw_base = base_url.rstrip("/")
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError(f"base_url must be a non-empty string, got {base_url!r}")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"model must be a non-empty string, got {model!r}")
+        raw_base = base_url.strip().rstrip("/")
         if path and raw_base.endswith(path):
             raw_base = raw_base[: -len(path)]
         elif path.startswith("/v1/") and raw_base.endswith("/v1"):
@@ -100,7 +104,7 @@ class JevWireJudge(_HTTPJudgeBase):
             raise ValueError(f"max_questions_per_request must be an integer >= 1, got {max_questions_per_request!r}")
         self.base_url = raw_base
         self.path = path
-        self.model = model
+        self.model = model.strip()
         self._key = (api_key.strip() or None) if isinstance(api_key, str) else api_key
         self.max_questions_per_request = max_questions_per_request
 
@@ -160,13 +164,29 @@ class JevWireJudge(_HTTPJudgeBase):
         raw_out = u.get("output_tokens") if u.get("output_tokens") is not None else u.get("completion_tokens")
         in_tok = _safe_int(raw_in, 0)
         out_tok = _safe_int(raw_out, 0)
+        raw_details = u.get("prompt_tokens_details")
+        details = raw_details if isinstance(raw_details, dict) else {}
+        cached_tok = _safe_int(
+            details.get("cached_tokens")
+            if details.get("cached_tokens") is not None
+            else (u.get("cached_tokens") if u.get("cached_tokens") is not None else u.get("cached_input_tokens")),
+            0,
+        )
         raw_cost = u.get("cost")
         if raw_cost is None:
             raw_cost = u.get("cost_usd") if u.get("cost_usd") is not None else u.get("total_cost")
         cost_val = _safe_float(raw_cost, default=-1.0)
         if cost_val < 0.0:
             if self.pricing is not None and (in_tok or out_tok):
-                cost_val = (in_tok * self.pricing[0] + out_tok * self.pricing[1]) / 1e6
+                from .providers import estimate_token_cost
+
+                cost_val = estimate_token_cost(
+                    in_tok,
+                    out_tok,
+                    input_usd_per_1m=self.pricing[0],
+                    output_usd_per_1m=self.pricing[1],
+                    cached_input_tokens=cached_tok,
+                )
             else:
                 cost_val = 0.0
         self.usage.add(
@@ -197,7 +217,13 @@ class JevWireJudge(_HTTPJudgeBase):
             for idx, entry in enumerate(raw_answers):
                 if not isinstance(entry, dict):
                     continue
-                ename = entry.get("name") or entry.get("id") or (q_keys[idx] if idx < len(q_keys) else None)
+                ename = (
+                    entry.get("name")
+                    or entry.get("id")
+                    or entry.get("question_id")
+                    or entry.get("key")
+                    or (q_keys[idx] if idx < len(q_keys) else None)
+                )
                 if ename is not None:
                     answers[str(ename)] = entry
         elif isinstance(raw_answers, dict):
@@ -802,6 +828,7 @@ class VLLMJudge(JudgeBackend):
             self._discover_model_sync()
             if self.active_protocol is not None:
                 return self._call_proto_sync(self.active_protocol, state, questions, _allow_pool)
+            last_budget_err: BudgetExceededError | None = None
             for cand in ("systemone", "decisions", "chat"):
                 try:
                     res = self._call_proto_sync(cand, state, questions, _allow_pool)
@@ -811,6 +838,13 @@ class VLLMJudge(JudgeBackend):
                 except _EndpointUnsupported:
                     if cand == "chat":
                         raise
+                except BudgetExceededError as exc:
+                    if self.max_requests == 0:
+                        last_budget_err = exc
+                        continue
+                    raise
+            if last_budget_err is not None:
+                raise last_budget_err
             raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
 
     def system_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
@@ -845,6 +879,7 @@ class VLLMJudge(JudgeBackend):
             await self._discover_model_async()
             if self.active_protocol is not None:
                 return await self._call_proto_async(self.active_protocol, state, questions, _sem)
+            last_budget_err: BudgetExceededError | None = None
             for cand in ("systemone", "decisions", "chat"):
                 try:
                     res = await self._call_proto_async(cand, state, questions, _sem)
@@ -854,6 +889,13 @@ class VLLMJudge(JudgeBackend):
                 except _EndpointUnsupported:
                     if cand == "chat":
                         raise
+                except BudgetExceededError as exc:
+                    if self.max_requests == 0:
+                        last_budget_err = exc
+                        continue
+                    raise
+            if last_budget_err is not None:
+                raise last_budget_err
             raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
 
     async def asystem_one_many(self, requests) -> list[dict[str, dict[str, float]]]:

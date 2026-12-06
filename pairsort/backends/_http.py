@@ -57,20 +57,25 @@ class _HTTPJudgeBase(JudgeBackend):
         self._aprobe_lock: asyncio.Lock | None = None
         self._aprobe_loop = None
         self._diag_lock = threading.Lock()
-        self._label_masses: list[float] = []
+        self._label_mass_sum: float = 0.0
+        self._label_mass_count: int = 0
 
     def _record_label_mass(self, value: float) -> None:
-        if math.isfinite(value):
+        if isinstance(value, bool):
+            return
+        fv = float(value)
+        if math.isfinite(fv):
             with self._diag_lock:
-                self._label_masses.append(min(max(float(value), 0.0), 1.0))
+                self._label_mass_sum += min(max(fv, 0.0), 1.0)
+                self._label_mass_count += 1
 
     @property
     def mean_label_mass(self) -> float | None:
         """Mean cumulative probability mass on valid option labels (logprobs or Structured Decisions diagnostics)."""
         with self._diag_lock:
-            if not self._label_masses:
+            if not self._label_mass_count:
                 return None
-            return float(sum(self._label_masses) / len(self._label_masses))
+            return float(self._label_mass_sum / self._label_mass_count)
 
     def _headers(self) -> dict[str, str]:
         return {"Content-Type": "application/json"}
