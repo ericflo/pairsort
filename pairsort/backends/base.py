@@ -193,35 +193,40 @@ def default_cache_dir() -> Path | None:
     """Resolve the default disk cache directory safely (works even on read-only CWD like MCP hosts / Lambda)."""
     env = os.environ.get("PAIRSORT_CACHE")
     if env is not None:
-        return Path(env) if env.strip() else None
+        cleaned = env.strip()
+        return Path(cleaned) if cleaned else None
     local = Path(".pairsort_cache")
     try:
         if local.exists():
-            if os.access(local, os.W_OK):
+            if local.is_dir() and os.access(local, os.W_OK):
                 return local
-        elif os.access(Path.cwd(), os.W_OK):
+        elif not local.is_symlink() and os.access(Path.cwd(), os.W_OK):
             return local
     except OSError:
         pass
-    xdg = os.environ.get("XDG_CACHE_HOME")
+    xdg = (os.environ.get("XDG_CACHE_HOME") or "").strip()
     base = Path(xdg) if xdg else (Path.home() / ".cache")
     try:
         target = base / "pairsort"
         if target.exists():
-            if os.access(target, os.W_OK):
+            if target.is_dir() and os.access(target, os.W_OK):
                 return target
-        elif base.exists():
-            if os.access(base, os.W_OK):
+        elif not target.is_symlink():
+            if base.exists():
+                if base.is_dir() and os.access(base, os.W_OK):
+                    return target
+            elif not base.is_symlink() and base.parent.exists() and base.parent.is_dir() and os.access(base.parent, os.W_OK):
                 return target
-        elif base.parent.exists() and os.access(base.parent, os.W_OK):
-            return target
     except OSError:
         pass
     try:
         tmp_root = Path(tempfile.gettempdir())
         uid_suffix = f"_{os.getuid()}" if hasattr(os, "getuid") else ""
         tmp_target = tmp_root / f"pairsort_cache{uid_suffix}"
-        if (tmp_target.exists() and os.access(tmp_target, os.W_OK)) or os.access(tmp_root, os.W_OK):
+        if tmp_target.exists():
+            if tmp_target.is_dir() and os.access(tmp_target, os.W_OK):
+                return tmp_target
+        elif not tmp_target.is_symlink() and tmp_root.is_dir() and os.access(tmp_root, os.W_OK):
             return tmp_target
     except OSError:
         pass
@@ -604,7 +609,7 @@ class JudgeBackend(ABC):
             return None
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, ValueError):
             return None
         valid = _valid_cached_dist(data, expected_options)
         if valid is not None:

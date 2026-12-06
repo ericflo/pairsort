@@ -293,14 +293,25 @@ def _normalize_questions_arg(q):
 
 
 def _backends_snapshot() -> dict[str, Any]:
+    def _probe(factory, **meta: Any) -> dict[str, Any]:
+        try:
+            inst = factory()
+            try:
+                ready = bool(inst.available())
+            finally:
+                inst.close()
+            return {"ready": ready, **meta}
+        except ValueError as exc:
+            return {"ready": False, "error": str(exc), **meta}
+
     providers: dict[str, dict[str, Any]] = {
-        "openrouter": {"ready": OpenRouterJevJudge().available(), "kind": "jev"},
-        "fastino": {"ready": FastinoJudge().available(), "kind": "jev-glide"},
-        "cloudflare": {"ready": CloudflareClefJudge().available(), "kind": "jev-clef", "default_model": CloudflareClefJudge.DEFAULT_MODEL},
-        "openai-decisions": {"ready": OpenAIDecisionsJudge().available(), "kind": "decisions", "default_model": OpenAIDecisionsJudge.DEFAULT_MODEL},
-        "typesafe": {"ready": TypeSafeJevJudge().available(), "kind": "jev"},
-        "anthropic": {"ready": AnthropicJudge().available(), "default_model": AnthropicJudge.DEFAULT_MODEL},
-        "gemini": {"ready": GeminiJudge().available(), "default_model": GeminiJudge.DEFAULT_MODEL},
+        "openrouter": _probe(OpenRouterJevJudge, kind="jev"),
+        "fastino": _probe(FastinoJudge, kind="jev-glide"),
+        "cloudflare": _probe(CloudflareClefJudge, kind="jev-clef", default_model=CloudflareClefJudge.DEFAULT_MODEL),
+        "openai-decisions": _probe(OpenAIDecisionsJudge, kind="decisions", default_model=OpenAIDecisionsJudge.DEFAULT_MODEL),
+        "typesafe": _probe(TypeSafeJevJudge, kind="jev"),
+        "anthropic": _probe(AnthropicJudge, default_model=AnthropicJudge.DEFAULT_MODEL),
+        "gemini": _probe(GeminiJudge, default_model=GeminiJudge.DEFAULT_MODEL),
     }
     for key, p in PROVIDER_PRESETS.items():
         ready = p.is_local or bool(p.env_key and (os.environ.get(p.env_key) or "").strip())

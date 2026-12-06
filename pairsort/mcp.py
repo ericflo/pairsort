@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sys
 from typing import Any, BinaryIO
 
@@ -40,8 +41,12 @@ def handle_rpc_message(
     if "id" not in msg:
         return None
     req_id = msg.get("id")
-    if req_id is not None and (isinstance(req_id, bool) or not isinstance(req_id, (str, int, float))):
-        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: 'id' must be a string, number, or null"}}
+    if req_id is not None and (
+        isinstance(req_id, bool)
+        or not isinstance(req_id, (str, int, float))
+        or (isinstance(req_id, float) and not math.isfinite(req_id))
+    ):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: 'id' must be a string, finite number, or null"}}
     raw_params = msg.get("params")
     if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
         return None

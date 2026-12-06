@@ -750,35 +750,64 @@ def cmd_backends(args) -> int:
         print("\nsource: https://huggingface.co/spaces/multimodalart/jev-decision-index")
         return 0
 
+    def _status(factory) -> tuple[str, str | None]:
+        try:
+            inst = factory()
+            try:
+                return ("ready" if inst.available() else "no key"), None
+            finally:
+                inst.close()
+        except ValueError as exc:
+            return "invalid", str(exc)
+
     print(f"{'backend':<34}{'status':<14}notes")
-    orj = OpenRouterJevJudge()
     status = "no key"
     err = None
+    or_avail = False
     try:
-        if orj.available():
-            status = "ready" if (err := orj.probe()) is None else "blocked"
-    finally:
-        orj.close()
+        orj = OpenRouterJevJudge()
+        try:
+            or_avail = orj.available()
+            if or_avail:
+                status = "ready" if (err := orj.probe()) is None else "blocked"
+        finally:
+            orj.close()
+    except ValueError as exc:
+        status = "invalid"
+        err = str(exc)
     print(f"{'openrouter (default)':<34}{status:<14}Jev {DEFAULT_MODEL} via OpenRouter /api/alpha/decisions (or /api/v1/systemone)")
-    if status == "blocked":
+    if err:
         print(f"{'':<48}-> {err[:160]}")
-    print(f"{'llm[:MODEL]':<34}{('ready' if orj.available() else 'no key'):<14}FALLBACK generic LLM judge, default {FALLBACK_LLM} (logprobs)")
-    fst = FastinoJudge()
-    print(f"{'fastino[:MODEL]':<34}{('ready' if fst.available() else 'no key'):<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
-    cf = CloudflareClefJudge()
-    print(f"{'cloudflare[:MODEL]':<34}{('ready' if cf.available() else 'no key'):<14}Cloudflare Workers AI Clef ({cf.DEFAULT_MODEL}, clef, clef-flash; CLOUDFLARE_ACCOUNT_ID+API_TOKEN)")
-    ts = TypeSafeJevJudge()
-    print(f"{'typesafe[:MODEL]':<34}{('ready' if ts.available() else 'no key'):<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
-    oad = OpenAIDecisionsJudge()
-    print(f"{'openai-decisions[:MODEL]':<34}{('ready' if oad.available() else 'no key'):<14}OpenAI Decisions API {oad.DEFAULT_MODEL} via /v1/decisions (OPENAI_API_KEY)")
+    llm_ready = or_avail or bool((os.environ.get("OPENROUTER_API_KEY") or "").strip())
+    print(f"{'llm[:MODEL]':<34}{('ready' if llm_ready else 'no key'):<14}FALLBACK generic LLM judge, default {FALLBACK_LLM} (logprobs)")
+    fst_st, fst_err = _status(FastinoJudge)
+    print(f"{'fastino[:MODEL]':<34}{fst_st:<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
+    if fst_err:
+        print(f"{'':<48}-> {fst_err[:160]}")
+    cf_st, cf_err = _status(CloudflareClefJudge)
+    print(f"{'cloudflare[:MODEL]':<34}{cf_st:<14}Cloudflare Workers AI Clef ({CloudflareClefJudge.DEFAULT_MODEL}, clef, clef-flash; CLOUDFLARE_ACCOUNT_ID+API_TOKEN)")
+    if cf_err:
+        print(f"{'':<48}-> {cf_err[:160]}")
+    ts_st, ts_err = _status(TypeSafeJevJudge)
+    print(f"{'typesafe[:MODEL]':<34}{ts_st:<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
+    if ts_err:
+        print(f"{'':<48}-> {ts_err[:160]}")
+    oad_st, oad_err = _status(OpenAIDecisionsJudge)
+    print(f"{'openai-decisions[:MODEL]':<34}{oad_st:<14}OpenAI Decisions API {OpenAIDecisionsJudge.DEFAULT_MODEL} via /v1/decisions (OPENAI_API_KEY)")
+    if oad_err:
+        print(f"{'':<48}-> {oad_err[:160]}")
     print(f"{'decisions:URL[#MODEL]':<34}{'-':<14}any Structured Decisions /v1/decisions server (vLLM, LiteLLM, pairsort serve)")
     print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: vLLM, REAX, karpo, decider, Meteor, pairsort serve")
     print()
     print(f"{'direct provider':<34}{'status':<14}default model & notes")
-    ant = AnthropicJudge()
-    print(f"{'anthropic[:MODEL]':<34}{('ready' if ant.available() else 'no key'):<14}{ant.DEFAULT_MODEL} (ephemeral prompt cache + tool output)")
-    gem = GeminiJudge()
-    print(f"{'gemini[:MODEL]':<34}{('ready' if gem.available() else 'no key'):<14}{gem.DEFAULT_MODEL} (native responseLogprobs + JSON fallback)")
+    ant_st, ant_err = _status(AnthropicJudge)
+    print(f"{'anthropic[:MODEL]':<34}{ant_st:<14}{AnthropicJudge.DEFAULT_MODEL} (ephemeral prompt cache + tool output)")
+    if ant_err:
+        print(f"{'':<48}-> {ant_err[:160]}")
+    gem_st, gem_err = _status(GeminiJudge)
+    print(f"{'gemini[:MODEL]':<34}{gem_st:<14}{GeminiJudge.DEFAULT_MODEL} (native responseLogprobs + JSON fallback)")
+    if gem_err:
+        print(f"{'':<48}-> {gem_err[:160]}")
     for key, p in PROVIDER_PRESETS.items():
         st = "local" if p.is_local else ("ready" if (p.env_key and (os.environ.get(p.env_key) or "").strip()) else "no key")
         print(f"{f'{key}[:MODEL]':<34}{st:<14}{p.default_model} — {p.notes}")

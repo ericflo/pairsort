@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 579 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.7 s).
+- **Tests**: 583 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -510,6 +510,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py` & `cli.py`: fail-fast validated `question` (non-empty stripped string) and `objective` (string or `None`) in `compare()` / `acompare()` before constructing or calling backends, and stripped whitespace-only questions in `cli.cmd_compare()`.
   - `api.py` & `cli.py`: inherited saved `tau` and `delta_explicit` abstention thresholds across `pairsort.insert()`, `pairsort.ainsert()`, and `cli.cmd_insert()` (overridable via explicit kwargs) and coalesced `None`-valued `result.config` fields (`coupling`, `norm`, `both_orders`, `tau`, `objective`) cleanly without crashing.
   - `.github/workflows/{ci,publish}.yml`: enforced `-W error::DeprecationWarning -W error::RuntimeWarning` in CI and sdist verification, and removed a duplicated `--version` smoke-test line (`579` tests passing).
+- **Cycle 125 — Disk Cache Resilience, Diagnostic Backends Fault Isolation, Env Error Clarity & MCP Non-Finite `id` Guard**:
+  - `backends/base.py`: caught `(OSError, UnicodeDecodeError, ValueError)` in `_cache_get()` so corrupt non-UTF-8 cache files degrade cleanly to cache misses; hardened `default_cache_dir()` to strip `PAIRSORT_CACHE`/`XDG_CACHE_HOME` and skip regular files and broken symlinks in favor of the next writable cache location.
+  - `backends/{jev,providers}.py`, `tools.py` & `cli.py`: formatted resolved `resolved_model` / `self.account_id` / `self.model` values (instead of `None`) in Cloudflare/Gemini env validation errors, and isolated per-provider `ValueError` config errors in both `pairsort_backends` (`_backends_snapshot()`) and `pairsort backends` (`cmd_backends()`) so a single malformed env var surfaces cleanly instead of crashing diagnostics.
+  - `mcp.py`: rejected non-finite float JSON-RPC `id` (`NaN`/`Infinity`) with `-32600 Invalid Request` instead of silently rewriting to `null` (`583` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -517,4 +521,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 124).
+Last commit: see `git log -1` (Audit cycle 125).

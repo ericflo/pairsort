@@ -1320,7 +1320,7 @@ class GeminiJudge(_HTTPJudgeBase):
             or self.model in (".", "..")
             or ".." in self.model
         ):
-            raise ValueError(f"invalid Gemini model identifier {model!r}")
+            raise ValueError(f"invalid Gemini model identifier {self.model!r}")
         self._key = (
             (api_key or "").strip()
             or (os.environ.get("GEMINI_API_KEY") or "").strip()

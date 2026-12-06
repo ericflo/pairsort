@@ -479,7 +479,7 @@ class CloudflareClefJudge(JevWireJudge):
             or "//" in resolved_model
             or any(seg in ("", ".", "..") for seg in resolved_model.split("/"))
         ):
-            raise ValueError(f"invalid Cloudflare model identifier {model!r}")
+            raise ValueError(f"invalid Cloudflare model identifier {resolved_model!r}")
         self.account_id = (account_id or "").strip() or (os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
         if self.account_id and (
             any(ord(c) <= 32 or ord(c) == 127 for c in self.account_id)
@@ -487,7 +487,7 @@ class CloudflareClefJudge(JevWireJudge):
             or self.account_id in (".", "..")
             or ".." in self.account_id
         ):
-            raise ValueError(f"invalid Cloudflare account_id {account_id!r}")
+            raise ValueError(f"invalid Cloudflare account_id {self.account_id!r}")
         key = (
             (api_key or "").strip()
             or (os.environ.get("CLOUDFLARE_API_TOKEN") or "").strip()
