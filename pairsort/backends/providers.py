@@ -540,9 +540,12 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         if self._is_openai_reasoning():
             return False
         bare = self.model.strip().lower().split("/")[-1]
+        if any(neg in bare for neg in ("non-reasoning", "non_reasoning", "no-thinking", "no_thinking")):
+            return False
         return (
-            bare.startswith(("o1", "o3", "o4", "deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1"))
+            bare.startswith(("o1", "o3", "o4", "deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1", "grok-3-mini"))
             or (bare.startswith("gpt-5") and "chat" not in bare)
+            or bare.startswith("grok-4")
             or any(tok in bare for tok in ("-thinking", "_thinking", "-reasoning", "_reasoning", "-r1-", "-r1:"))
             or bare.endswith(("-r1", "_r1"))
         )
@@ -823,6 +826,29 @@ _LOCAL_BASE_URL_ENV: dict[str, str] = {
 }
 
 
+def _normalize_ollama_host(raw: str) -> str:
+    """Normalize documented ``OLLAMA_HOST`` forms (``0.0.0.0``, ``:11434``, ``[::]:11434``, ``host``, URLs)."""
+    from urllib.parse import urlsplit
+
+    host = raw.strip().rstrip("/")
+    if not host:
+        return PROVIDER_PRESETS["ollama"].base_url
+    had_scheme = "://" in host
+    if host.startswith(":"):
+        host = f"http://127.0.0.1{host}"
+    elif not had_scheme:
+        host = f"http://{host}"
+    host = host.replace("://0.0.0.0", "://127.0.0.1").replace("://[::]", "://127.0.0.1")
+    parts = urlsplit(host)
+    if parts.port is None and parts.scheme == "http" and (not had_scheme or parts.hostname == "127.0.0.1"):
+        netloc = f"{parts.hostname}:11434"
+        path = parts.path.rstrip("/")
+        host = f"{parts.scheme}://{netloc}{path}"
+    if host.endswith(("/v1", "/chat/completions")):
+        return host
+    return f"{host}/v1"
+
+
 def make_preset_judge(
     preset_key: str,
     model: str | None = None,
@@ -837,11 +863,7 @@ def make_preset_judge(
     url = base_url
     if url is None:
         if preset_key == "ollama" and os.environ.get("OLLAMA_HOST"):
-            host = os.environ["OLLAMA_HOST"].strip().rstrip("/")
-            if "://" not in host:
-                host = f"http://{host}"
-            host = host.replace("://0.0.0.0", "://127.0.0.1")
-            url = host if host.endswith("/v1") else f"{host}/v1"
+            url = _normalize_ollama_host(os.environ["OLLAMA_HOST"])
         elif preset_key == "openai" and os.environ.get("OPENAI_BASE_URL"):
             url = os.environ["OPENAI_BASE_URL"].strip().rstrip("/")
         elif preset_key in _LOCAL_BASE_URL_ENV and os.environ.get(_LOCAL_BASE_URL_ENV[preset_key]):

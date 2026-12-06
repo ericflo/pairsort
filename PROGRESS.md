@@ -365,6 +365,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/open_models.py`, `result.py` & `calibrate.py`: passed `enable_thinking=False` (with `TypeError` fallback) to `apply_chat_template()` in `HFCausalChoiceJudge` for Qwen3-class checkpoints, and wrapped `JSONDecodeError` in filename-annotated `ValueError` inside `SortResult.load()` and `Profile.load()` (`407` tests passing).
 - **Cycle 75 — Hybrid Qwen3 Default-Thinking Headroom & Orphan `</think>` Stripping**:
   - `backends/providers.py` & `backends/openrouter.py`: split `_is_mandatory_thinking_model()` from `_is_thinking_model()` so hybrid default-thinking models (`qwen3*` / `glm-4.5*` / `glm-5*`, excluding explicit `instruct`/`coder`/`base`) skip doomed 1-token probes and receive `max_tokens >= 1024` on Ollama/vLLM/SGLang/HF-Router instead of truncating into 50/50 coin flips, while preserving OpenRouter's `reasoning: {"enabled": False}` toggle on Qwen3; stripped prompt-injected orphan closing `</think>`/`</thought>`/`</reasoning>` prefixes in `_parse_verbal_response()` (`409` tests passing).
+- **Cycle 76 — Docker/Go `OLLAMA_HOST` Normalization & xAI Grok / `*-non-reasoning` Detection**:
+  - `backends/providers.py`: added `_normalize_ollama_host()` handling documented `OLLAMA_HOST` forms (`0.0.0.0`, `:11434`, `[::]:11434`, bare hostnames defaulting to port `11434`, explicit HTTPS/proxy URLs); added `grok-3-mini` / `grok-4` to `_is_mandatory_thinking_model()` while excluding explicit `*-non-reasoning*` / `*-no-thinking*` variants (`411` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -372,4 +374,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 75).
+Last commit: see `git log -1` (Audit cycle 76).
