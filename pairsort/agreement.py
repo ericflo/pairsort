@@ -63,12 +63,26 @@ class Vote:
 
 
 def parse_ballot(text: str) -> dict | None:
-    """Parse a ballot from raw JSON or from a markdown body with a ```json block."""
+    """Parse a ballot from raw JSON, a markdown ```json block, or JSON embedded in prose."""
     text = text.strip()
     for cand in [text] + [m.group(1) for m in _JSON_BLOCK.finditer(text)]:
         try:
             obj = json.loads(cand)
         except (ValueError, TypeError):
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("votes"), list):
+            return obj
+    decoder = json.JSONDecoder()
+    pos = 0
+    while pos < len(text):
+        brace = text.find("{", pos)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            pos = end
+        except ValueError:
+            pos = brace + 1
             continue
         if isinstance(obj, dict) and isinstance(obj.get("votes"), list):
             return obj
@@ -79,9 +93,12 @@ def ballots_from_files(patterns) -> list[dict]:
     out = []
     for pat in patterns:
         for path in sorted(glob.glob(pat)):
-            b = parse_ballot(Path(path).read_text(encoding="utf-8"))
+            p = Path(path)
+            if not p.is_file():
+                continue
+            b = parse_ballot(p.read_text(encoding="utf-8"))
             if b:
-                b.setdefault("ballot_id", Path(path).stem)
+                b.setdefault("ballot_id", p.stem)
                 out.append(b)
     return out
 
@@ -223,13 +240,17 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
                 counts[v.b] = counts.get(v.b, 0) + 1
             ids = sorted(s for s, c in counts.items() if c >= min_votes_for_rank)
             ls = j["log_strength"].get("overall" if d == "pooled" else d) or j["log_strength"].get("overall")
-            ids = [s for s in ids if ls and s in ls]
+            ids = [
+                s
+                for s in ids
+                if ls and s in ls and ls[s] is not None and math.isfinite(float(ls[s]))
+            ]
             id_set = set(ids)
             dv = [v for v in dv if v.a in id_set and v.b in id_set]
             if len(ids) < 3 or not dv:
                 continue
             c, _ = human_bt(dv, ids)
-            jl = np.array([ls[s] for s in ids])
+            jl = np.array([float(ls[s]) for s in ids], dtype=float)
             taus[d] = {"items": len(ids), "kendall_tau": kendall_tau(c.log_strength, jl),
                        "spearman": spearman(c.log_strength, jl)}
         row["rank_correlation"] = taus
@@ -320,9 +341,10 @@ def main(argv=None) -> int:
         ballots += ballots_from_github(args.github)
     ids = {s["id"] for s in site["summaries"]}
     votes = votes_from_ballots(ballots, valid_ids=ids, dims={d["name"] for d in site["dimensions"]})
+    from .result import _atomic_write_text
+
     rep = agreement_report(judges, votes)
-    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.out).write_text(json.dumps(_finite(rep), indent=1, allow_nan=False) + "\n", encoding="utf-8")
+    _atomic_write_text(Path(args.out), json.dumps(_finite(rep), indent=1, allow_nan=False) + "\n")
     if rep["n_votes"]:
         Path(args.figure).parent.mkdir(parents=True, exist_ok=True)
         plot_agreement(rep, args.figure)

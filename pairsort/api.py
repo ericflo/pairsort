@@ -614,13 +614,26 @@ def estimate(
     from .backends.providers import estimate_token_cost
     from .schedule import default_budget
 
-    k = max(0, int(n_items))
-    d = max(1, int(n_dims))
+    k = int(n_items)
+    d = int(n_dims)
+    if k < 0:
+        raise ValueError(f"n_items must be >= 0, got {n_items!r}")
+    if d < 1:
+        raise ValueError(f"n_dims must be >= 1, got {n_dims!r}")
+    if max_pairs is not None and int(max_pairs) < 0:
+        raise ValueError(f"max_pairs must be >= 0, got {max_pairs!r}")
+    if int(avg_item_chars) < 0:
+        raise ValueError(f"avg_item_chars must be >= 0, got {avg_item_chars!r}")
+    if int(context_chars) < 0:
+        raise ValueError(f"context_chars must be >= 0, got {context_chars!r}")
     total = k * (k - 1) // 2
     strat = pair_strategy.replace("-", "_")
+    valid_strats = {"auto", "round_robin", "random", "swiss", "active", "referee"}
+    if strat not in valid_strats:
+        raise ValueError(f"unknown pair_strategy {pair_strategy!r}; valid: {sorted(valid_strats)}")
     if strat == "auto":
         strat = "round_robin" if ((max_pairs is None and k <= max_round_robin) or (max_pairs is not None and max_pairs >= total)) else "active"
-    pairs_max = min(max_pairs if max_pairs is not None else default_budget(k, strat), total)
+    pairs_max = min(int(max_pairs) if max_pairs is not None else default_budget(k, strat), total)
     orders = 2 if both_orders else 1
     judgments_max = pairs_max * d * orders
 

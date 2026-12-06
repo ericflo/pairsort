@@ -748,6 +748,9 @@ class SortResult:
 
         Useful for evaluating two judges (e.g. Jev vs Claude), two prompts, or active vs round-robin.
         """
+        tk = int(top_k)
+        if tk < 1:
+            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
         idx_a = {it.id: i for i, it in enumerate(self.items)}
         idx_b = {it.id: i for i, it in enumerate(other.items)}
         shared_ids = [it.id for it in self.items if it.id in idx_b]
@@ -760,7 +763,7 @@ class SortResult:
                 "kendall_tau": None,
                 "spearman": None,
                 "rbo": None,
-                "top_k": min(top_k, n),
+                "top_k": min(tk, n),
                 "top_k_overlap": None,
                 "pairwise_agreement": None,
                 "mean_prob_diff": None,

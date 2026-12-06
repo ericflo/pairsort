@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 324 passing (`pytest`, offline, ~6.9 s).
+- **Tests**: 328 passing (`pytest`, offline, ~7.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -282,6 +282,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `docs/index.html`: updated `https://ericflo.github.io/pairsort/` for `v1.0.0` — added resolved `2026-09-24` weather eval rows (Jev 86.4% high / 68.3% rain for 2.2¢ vs 5.2–9.9¢ for others), added the "Built for production & agents (`v1.0`)" section covering 20+ judges & `/v1/decisions`, async/`insert`/DataFrames, MCP server, and `pairsort serve`, replaced the stale "Weather resolves Friday" roadmap bullet, and linked `v1.0.0` release.
   - `backends/jev.py`: normalized full endpoint suffixes (`/v1/systemone`, `/v1/decisions`, `/v1/chat/completions`, `/v1`) in `JevWireJudge`, `DecisionsJudge`, and `VLLMJudge` so full URLs never double-append path segments; hardened `_record_and_parse` against non-dict `usage` and non-numeric token counts.
   - `backends/_http.py` & `backends/providers.py`: validated finite non-negative `pricing` rates in `_HTTPJudgeBase.__init__` and `estimate_token_cost()` (plus `cached_discount ∈ [0, 1]`), and guarded OpenAI/Anthropic/Gemini usage & Anthropic content block parsers against malformed third-party proxy payloads (`324` tests passing).
+- **Cycle 50 — `estimate()`/`compare_with()`/CLI Flag Hardening, Atomic CLI/Agreement Writes & Ballot Robustness**:
+  - `api.py` & `result.py`: validated `n_items >= 0`, `n_dims >= 1`, `max_pairs >= 0`, non-negative char counts, and valid `pair_strategy` in `estimate()` (preventing negative token/cost estimates); rejected `top_k < 1` in `SortResult.compare_with()`.
+  - `cli.py`: blocked `--max-cost nan` in `_validate_run_args()`, added fail-fast validation to `cmd_eval` (`--k >= 2`, non-empty `--data`), `cmd_explain`/`cmd_diff` (`--top-k >= 1`), `cmd_merge` (finite `--weight > 0`), `cmd_serve` (`0 <= --port <= 65535`), and `cmd_backends --leaderboard` (`--limit >= 1`, finite `--max-params > 0`), and switched `--audit` and `cmd_eval --out` to atomic writes.
+  - `agreement.py`: skipped directories in `ballots_from_files()`, added `JSONDecoder.raw_decode` prose fallback in `parse_ballot()`, filtered `None`/non-finite judge `log_strength` entries in `agreement_report()`, and switched `--out` to atomic writes (`328` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -289,4 +293,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 49).
+Last commit: see `git log -1` (Audit cycle 50).

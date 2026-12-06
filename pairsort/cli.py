@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -204,24 +205,21 @@ def _validate_run_args(args) -> None:
     if ppi is not None and ppi < 1:
         raise SystemExit(f"error: --pairs-per-item must be >= 1, got {ppi}")
     max_cost = getattr(args, "max_cost", None)
-    if max_cost is not None and max_cost < 0:
-        raise SystemExit(f"error: --max-cost must be >= 0, got {max_cost}")
+    if max_cost is not None and (not math.isfinite(max_cost) or max_cost < 0):
+        raise SystemExit(f"error: --max-cost must be finite and >= 0, got {max_cost}")
     cv_folds = getattr(args, "cv_folds", None)
     if cv_folds is not None and cv_folds < 1:
         raise SystemExit(f"error: --cv-folds must be >= 1, got {cv_folds}")
 
 
 def _render_result(res, args, objective: str = "") -> int:
-    from .result import _sanitize_json
+    from .result import _atomic_write_text, _sanitize_json
 
     if getattr(args, "json", None):
         res.save(args.json)
     if getattr(args, "audit", None):
-        ap = Path(args.audit)
-        ap.parent.mkdir(parents=True, exist_ok=True)
-        with ap.open("w", encoding="utf-8") as f:
-            for row in res.audit:
-                f.write(json.dumps(_sanitize_json(row), ensure_ascii=False, allow_nan=False) + "\n")
+        lines = [json.dumps(_sanitize_json(row), ensure_ascii=False, allow_nan=False) for row in res.audit]
+        _atomic_write_text(Path(args.audit), ("\n".join(lines) + "\n") if lines else "")
     fmt = getattr(args, "format", "table")
     top = getattr(args, "top", None)
     if top is not None and top < 1:
@@ -551,12 +549,17 @@ def cmd_calibrate(args) -> int:
 def cmd_eval(args) -> int:
     from .eval import real_suite, summarize, synthetic_suite
     from .io import load_items
-    from .sorter import _sanitize_json
+    from .result import _atomic_write_text, _sanitize_json
 
+    _validate_run_args(args)
     if args.synthetic or not args.data:
+        if args.k < 2:
+            raise SystemExit(f"error: --k must be >= 2, got {args.k}")
         res = synthetic_suite(k=args.k, quick=args.quick)
     else:
         items, extra = load_items(args.data)
+        if not items:
+            raise SystemExit(f"error: no items found in {args.data}")
         backend = _backend(args)
         try:
             res = real_suite(
@@ -570,8 +573,7 @@ def cmd_eval(args) -> int:
             backend.close()
     print(summarize(res))
     if args.out:
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps(_sanitize_json(res), indent=1, allow_nan=False) + "\n", encoding="utf-8")
+        _atomic_write_text(Path(args.out), json.dumps(_sanitize_json(res), indent=1, allow_nan=False) + "\n")
         print(f"wrote {args.out}")
     return 0
 
@@ -592,6 +594,10 @@ def cmd_backends(args) -> int:
     if getattr(args, "leaderboard", False):
         from .result import _sanitize_json
 
+        if args.limit < 1:
+            raise SystemExit(f"error: --limit must be >= 1, got {args.limit}")
+        if args.max_params is not None and (not math.isfinite(args.max_params) or args.max_params <= 0):
+            raise SystemExit(f"error: --max-params must be finite and > 0, got {args.max_params}")
         rows = fetch_decision_index(limit=args.limit, max_params_b=args.max_params)
         if getattr(args, "json", False):
             print(json.dumps(_sanitize_json(rows), indent=2, allow_nan=False))
@@ -781,6 +787,8 @@ def cmd_explain(args) -> int:
     from .result import _sanitize_json
     from .sorter import SortResult
 
+    if args.top_k < 1:
+        raise SystemExit(f"error: --top-k must be >= 1 (got {args.top_k})")
     p = Path(args.result)
     if not p.exists():
         raise SystemExit(f"error: no such result file: {p}")
@@ -799,6 +807,8 @@ def cmd_explain(args) -> int:
 def cmd_diff(args) -> int:
     from .sorter import SortResult
 
+    if args.top_k < 1:
+        raise SystemExit(f"error: --top-k must be >= 1 (got {args.top_k})")
     pa, pb = Path(args.result_a), Path(args.result_b)
     for p in (pa, pb):
         if not p.exists():
@@ -816,6 +826,8 @@ def cmd_merge(args) -> int:
 
     if args.top is not None and args.top < 1:
         raise SystemExit(f"error: --top must be >= 1 (got {args.top})")
+    if not math.isfinite(args.weight) or args.weight <= 0.0:
+        raise SystemExit(f"error: --weight must be finite and > 0 (got {args.weight})")
     paths = [Path(p) for p in args.results]
     for p in paths:
         if not p.exists():
@@ -874,6 +886,8 @@ def cmd_serve(args) -> int:
     from .serve import serve
 
     _validate_run_args(args)
+    if not (0 <= args.port <= 65535):
+        raise SystemExit(f"error: --port must be in 0..65535, got {args.port}")
     backend = _backend(args)
     try:
         serve(backend, host=args.host, port=args.port, cors=bool(args.cors))
