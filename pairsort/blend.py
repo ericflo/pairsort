@@ -439,6 +439,9 @@ def _pairwise_meta_prep(objective, items, coupled, dims, pairs):
 
 
 def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: float):
+    w_meta = float(meta_weight)
+    if not math.isfinite(w_meta) or w_meta < 0.0:
+        raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
     obs: list[tuple[int, int, float]] = []
     probs: list[float] = []
     raw_rows = []
@@ -449,10 +452,37 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
         obs.append((a, b, p))
         raw_rows.append((a, b, q_ab, q_ba, p))
 
-    new_ls = _laplace_pairwise_update(fused.log_strength, obs, weight=float(meta_weight))
+    new_ls = _laplace_pairwise_update(fused.log_strength, obs, weight=w_meta)
     post = np.exp(new_ls - new_ls.max())
     post /= post.sum()
-    new = Coupled(post, fused.method + "+pairmeta", log_strength=new_ls, stderr=fused.stderr, cov=fused.cov)
+
+    # Propagate new direct pairwise evidence into the Laplace posterior covariance (Sherman–Morrison).
+    cov_post = fused.cov
+    stderr_post = fused.stderr
+    if w_meta > 0.0 and obs:
+        if fused.cov is not None and np.all(np.isfinite(fused.cov)):
+            cov_post = np.array(fused.cov, dtype=float, copy=True)
+            for a, b, _ in obs:
+                pr = float(sigmoid(new_ls[a] - new_ls[b]))
+                w_curv = w_meta * pr * (1.0 - pr)
+                if w_curv > 0.0:
+                    v = cov_post[:, a] - cov_post[:, b]
+                    denom = 1.0 + w_curv * float(v[a] - v[b])
+                    if denom > 1e-12:
+                        cov_post -= (w_curv / denom) * np.outer(v, v)
+            cov_post = 0.5 * (cov_post + cov_post.T)
+            stderr_post = np.sqrt(np.maximum(np.diag(cov_post), 0.0))
+        elif fused.stderr is not None:
+            se_arr = np.asarray(fused.stderr, dtype=float)
+            prec = np.where(np.isfinite(se_arr) & (se_arr > 0.0), 1.0 / (se_arr * se_arr), 0.0)
+            for a, b, _ in obs:
+                pr = float(sigmoid(new_ls[a] - new_ls[b]))
+                w_curv = w_meta * pr * (1.0 - pr)
+                prec[a] += w_curv
+                prec[b] += w_curv
+            stderr_post = np.where(prec > 1e-15, 1.0 / np.sqrt(np.maximum(prec, 1e-15)), np.inf)
+
+    new = Coupled(post, fused.method + "+pairmeta", log_strength=new_ls, stderr=stderr_post, cov=cov_post)
 
     old_ranks = fused.ranks
     new_ranks = new.ranks

@@ -625,8 +625,8 @@ def estimate(
     eff_model = model or DEFAULT_MODEL
     m_low = eff_model.lower()
     is_decision_model = (
-        m_low.startswith(("typesafe/", "jev", "fastino/", "vllm-sr/", "gpt-6-luna"))
-        or any(tag in m_low for tag in ("karpo", "strands-decider", "meteor", "reax"))
+        m_low.startswith(("typesafe/", "jev", "fastino/", "vllm-sr/", "gpt-6-luna", "@cf/cloudflare/clef", "cloudflare/clef"))
+        or any(tag in m_low for tag in ("karpo", "strands-decider", "meteor", "reax", "clef", "decider", "nanojev", "laya", "verdict", "nimble"))
     )
     fits_shared = (k * avg_item_chars + context_chars) <= max_shared_chars
     tok_per_item = max(10, avg_item_chars // 4)

@@ -129,8 +129,9 @@ def _active_pairs_large(
             p = _norm(i, order[pos + off])
             if p not in asked_set:
                 cands_set.add(p)
+    se_fin = np.where(np.isfinite(se), se, 100.0)
     # Also include high-uncertainty items paired with neighbors + median anchors.
-    top_se = sorted(pool, key=lambda idx: -se[idx])[: min(64, m)]
+    top_se = sorted(pool, key=lambda idx: -se_fin[idx])[: min(64, m)]
     anchors = order[:: max(1, m // 16)]
     for i in top_se:
         for j in anchors:
@@ -146,8 +147,8 @@ def _active_pairs_large(
     cj = np.array([p[1] for p in cands], dtype=int)
     pr = sigmoid(ls[ci] - ls[cj])
     w_edge = pr * (1.0 - pr)
-    var_item = se.copy() ** 2
-    r_item = _top_k_weights(ls, se, focus_top_k) if focus_top_k is not None else None
+    var_item = se_fin.copy() ** 2
+    r_item = _top_k_weights(ls, se_fin, focus_top_k) if focus_top_k is not None else None
     r_pair = (r_item[ci] * r_item[cj]) if r_item is not None else None
 
     out: list[tuple[int, int]] = []
@@ -203,8 +204,16 @@ def active_pairs(
     # Working Laplace covariance matrix (updated via Sherman–Morrison per batch pick).
     if has_full_cov:
         C = np.array(cov, dtype=float, copy=True)
+        # Unobserved items under prior=0 have pinv diagonal 0 but stderr=inf; lift their working variance
+        # so D-optimal scheduling immediately bridges them instead of treating them as zero-uncertainty.
+        unobs = ~np.isfinite(se)
+        if np.any(unobs):
+            idx_u = np.flatnonzero(unobs)
+            C[idx_u, :] = 0.0
+            C[:, idx_u] = 0.0
+            C[idx_u, idx_u] = 1e4
     else:
-        C = np.diag(np.where(np.isfinite(se), se, 1.0) ** 2)
+        C = np.diag(np.where(np.isfinite(se), se, 100.0) ** 2)
 
     P = sigmoid(ls[:, None] - ls[None, :])
     W = P * (1.0 - P)

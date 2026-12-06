@@ -84,6 +84,10 @@ class Coupled:
 
     def pair_stderr(self, i: int, j: int) -> float:
         """Laplace standard error of the log-strength difference ``ls[i] - ls[j]``."""
+        if self.stderr is not None and (
+            not math.isfinite(float(self.stderr[i])) or not math.isfinite(float(self.stderr[j]))
+        ):
+            return float("inf")
         if self.cov is not None:
             var = float(self.cov[i, i] + self.cov[j, j] - 2.0 * self.cov[i, j])
             return math.sqrt(max(var, 0.0))
@@ -370,7 +374,7 @@ def bradley_terry(
         if prior > 0.0:
             p0 = sigmoid(theta)
             info = info + 2.0 * prior * p0 * (1.0 - p0)
-        stderr = 1.0 / np.sqrt(np.maximum(info, 1e-12))
+        stderr = np.where(info > 1e-15, 1.0 / np.sqrt(np.maximum(info, 1e-15)), np.inf)
         cov = None
 
     ls = theta - theta.mean()

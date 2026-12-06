@@ -134,16 +134,23 @@ def spearman(a, b) -> float:
 
 
 def pairwise_accuracy(P, truth) -> float:
-    """Fraction of strictly-ordered true pairs where P[i, j] > 0.5 agrees."""
+    """Fraction of strictly-ordered true pairs where P[i, j] agrees (exact 0.5 ties earn 0.5 credit)."""
     P = np.asarray(P, dtype=float)
-    truth = np.asarray(truth, dtype=float)
-    hit = tot = 0
-    for i, j in itertools.combinations(range(len(truth)), 2):
-        if not (np.isfinite(truth[i]) and np.isfinite(truth[j])) or truth[i] == truth[j] or np.isnan(P[i, j]):
-            continue
-        tot += 1
-        hit += (P[i, j] > 0.5) == (truth[i] > truth[j])
-    return hit / tot if tot else float("nan")
+    truth = np.asarray(truth, dtype=float).ravel()
+    n = len(truth)
+    if n < 2:
+        return float("nan")
+    iu, ju = np.triu_indices(n, k=1)
+    ti, tj = truth[iu], truth[ju]
+    pij = P[iu, ju]
+    valid = np.isfinite(ti) & np.isfinite(tj) & (ti != tj) & np.isfinite(pij)
+    if not np.any(valid):
+        return float("nan")
+    p_v = pij[valid]
+    t_gt = ti[valid] > tj[valid]
+    is_tie = np.abs(p_v - 0.5) <= 1e-12
+    credit = np.where(is_tie, 0.5, ((p_v > 0.5) == t_gt).astype(float))
+    return float(np.mean(credit))
 
 
 def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:

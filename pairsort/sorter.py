@@ -102,7 +102,7 @@ class PairSorter:
         state_mode: str = "auto",
         max_shared_chars: int = 80_000,
         profile: Profile | None = None,
-        norm: str = "z",
+        norm: str | None = None,
         fusion: str = "linear",
         meta_top_m: int = 5,
         meta_alpha: float = 0.5,
@@ -150,6 +150,13 @@ class PairSorter:
             raise ValueError(f"max_shared_chars must be > 0, got {max_shared_chars!r}")
         self.max_shared_chars = int(max_shared_chars)
         self.profile = profile or Profile()
+        if norm is None:
+            prof_norm = (
+                self.profile.meta.get("norm")
+                if (self.profile.blend_weights and isinstance(self.profile.meta, dict))
+                else None
+            )
+            norm = prof_norm if prof_norm in B.NORMALIZERS else "z"
         if norm not in B.NORMALIZERS:
             raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(B.NORMALIZERS)}")
         self.norm = norm
@@ -415,8 +422,15 @@ class PairSorter:
         usage_before,
     ) -> SortResult:
         K = len(items)
+        w_by_dim = {d: float(x) for d, x in zip(self.dims, w)}
         prio = [d for d in self.tie_break if d in per_dim]
-        keys = [tuple([-round(float(fused.posterior[i]), 9)] + [-float(per_dim[d].posterior[i]) for d in prio]) for i in range(K)]
+        keys = [
+            tuple(
+                [-round(float(fused.posterior[i]), 9)]
+                + [(1.0 if w_by_dim.get(d, 1.0) < 0 else -1.0) * float(per_dim[d].posterior[i]) for d in prio]
+            )
+            for i in range(K)
+        ]
         order = sorted(range(K), key=lambda i: keys[i])
 
         usage_after = self.backend.usage.as_dict()

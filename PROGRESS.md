@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 194 passing (`pytest`, offline, ~5.5 s).
+- **Tests**: 201 passing (`pytest`, offline, ~5.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -183,6 +183,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/jev.py` & `backends/providers.py`: removed duplicate `@property def cache_id` on `FastinoJudge` that was silently overwriting `fastino:{model}` with `jev-wire:{model}`; hardened `OpenAICompatJudge`, `AnthropicJudge`, `GeminiJudge`, and `JevWireJudge` against non-JSON/HTML 4xx/5xx error pages (eliminating 63s retry storms on permanent 413/400 errors, preserving `mode="auto"` logprobs fallback on plain-text 400/422, validating dict 2xx JSON, and adding transient gateway codes `520`/`522`/`524`/`529`).
   - `backends/jev.py`, `backends/open_models.py`, `backends/__init__.py`, `api.py`, `tools.py`, `cli.py`, `docs/`: added native Cloudflare Workers AI **Clef** System One decision-model support (`CloudflareClefJudge`, `--judge cloudflare[:MODEL]` / `clef[:MODEL]` for `@cf/cloudflare/clef-omni`, `clef`, `clef-flash`, Cloudflare `{"result": ...}` envelope unwrapping, `resolve_default_judge()` auto-detection ahead of generic LLMs, `REGISTRY` entries, `pairsort backends`, `pairsort_backends`, and docs).
   - `serve.py`: added bounded `_read_request_body()` supporting `Transfer-Encoding: chunked` alongside `Content-Length` with strict `max_body_bytes` enforcement (`194` tests passing).
+- **Cycle 25 — Exact-Tie Metric Symmetry, Unobserved Laplace Active Design, Option-C Covariance Tightening & Calibrated Norm Fidelity**:
+  - `metrics.py`: vectorized `pairwise_accuracy()` over `triu_indices` and fixed an asymmetric exact-tie (`P == 0.5`) grading bug that scored all-tie matrices `1.0` on ascending ground truth and `0.0` on descending ground truth instead of `0.5`.
+  - `couple.py` & `schedule.py`: fixed `Coupled.pair_stderr(i, j)` returning small finite covariance instead of `inf` for unobserved items under `bradley_terry(..., prior=0.0, compute_cov=True)` (due to `pinv(H)` nullspace zeros); aligned the `K > 2048` MM fallback to emit `stderr = inf` on unobserved items; updated `active_pairs()` and `_active_pairs_large()` so non-finite `stderr` items get high working variance and are immediately bridged instead of ignored or producing `NaN`.
+  - `blend.py`: validated finite non-negative `meta_weight` in Option C `pairwise_meta` and propagated new direct pairwise evidence into the Laplace posterior `cov`/`stderr` via exact sequential Sherman–Morrison rank-1 updates (monotonically tightening CIs on refined close pairs).
+  - `calibrate.py`, `sorter.py`, `io.py`, `api.py`, `docs/quickstart.md`: validated positive finite temperatures in `Profile.load()` and label lengths in `calibrate_profile()`; auto-inherited `profile.meta["norm"]` when `PairSorter(..., norm=None)` loads calibrated blend weights; fixed negative-weight tie-breaking direction in `PairSorter._build_result`; added `{id: text}` JSON file loading and null-`labels` safety in `io.py`; recognized Cloudflare Clef & open decision models in `estimate()` and refreshed `docs/quickstart.md` (`201` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -191,4 +196,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 24).
+Last commit: see `git log -1` (Audit cycle 25).

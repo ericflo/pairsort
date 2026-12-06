@@ -69,10 +69,19 @@ def load_items(path) -> tuple[list[Item], dict]:
     elif suffix == ".json":
         data = json.loads(p.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
-            rows = data.get("items", [])
-            extra = {k: v for k, v in data.items() if k != "items"}
-        else:
+            if "items" in data:
+                rows = data["items"]
+                if not isinstance(rows, list):
+                    raise ValueError(f"{p}: 'items' must be a JSON list, got {type(rows).__name__}")
+                extra = {k: v for k, v in data.items() if k != "items"}
+            elif data and all(isinstance(v, str) for v in data.values()):
+                rows = [{"id": str(k), "text": v} for k, v in data.items()]
+            else:
+                raise ValueError(f"{p}: JSON object must contain an 'items' list or map item ids to strings")
+        elif isinstance(data, list):
             rows = data
+        else:
+            raise ValueError(f"{p}: expected JSON array or object, got {type(data).__name__}")
     else:  # plain text: one item per non-empty line
         rows = [{"text": line.strip()} for line in p.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
     items = [_item_from(r, n) if isinstance(r, dict) else Item(f"item{n + 1}", str(r)) for n, r in enumerate(rows)]
@@ -94,7 +103,8 @@ def labels_of(items: list[Item], key: str) -> Any:
 
     out = []
     for it in items:
-        lab = it.meta.get("labels", {})
+        raw_lab = it.meta.get("labels")
+        lab = raw_lab if isinstance(raw_lab, dict) else {}
         if key == "overall" and "overall" not in lab:
             vals = [float(v) for v in lab.values() if v is not None]
             out.append(float(np.mean(vals)) if vals else float("nan"))

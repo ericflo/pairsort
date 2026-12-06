@@ -286,9 +286,16 @@ class Profile:
     @classmethod
     def load(cls, path) -> "Profile":
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"profile JSON must be an object, got {type(data).__name__}")
         known = {f.name for f in fields(cls)}
         filtered = {k: v for k, v in data.items() if k in known}
-        return cls(**filtered)
+        prof = cls(**filtered)
+        if not isinstance(prof.temperatures, dict):
+            raise ValueError("profile 'temperatures' must be a JSON object")
+        for dim, val in list(prof.temperatures.items()):
+            prof.temperatures[dim] = _check_temperature(val)
+        return prof
 
 
 def calibrate_profile(
@@ -329,7 +336,7 @@ def calibrate_profile(
     report: dict[str, Any] = {"cv_folds": n_folds, "per_dim": {}, "blend_weights": {}}
     coupled = {}
 
-    def _to_label_array(raw) -> np.ndarray:
+    def _to_label_array(raw, *, name: str = "labels") -> np.ndarray:
         if raw is None:
             return np.full(K, np.nan, dtype=float)
         if isinstance(raw, dict):
@@ -338,7 +345,10 @@ def calibrate_profile(
                 if item_id in idx_map and val is not None:
                     arr[idx_map[item_id]] = float(val)
             return arr
-        return np.asarray(raw, dtype=float)
+        arr = np.asarray(raw, dtype=float).ravel()
+        if len(arr) != K:
+            raise ValueError(f"{name} length {len(arr)} does not match number of items {K}")
+        return arr
 
     for d in result.dims:
         # Prefer raw symmetrized probabilities from audit log, falling back to matrix P.
@@ -352,7 +362,7 @@ def calibrate_profile(
             for i, j in zip(iu.tolist(), ju.tolist()):
                 recs.append((i, j, float(m_orig.P[i, j])))
 
-        t = _to_label_array(labels_by_dim.get(d))
+        t = _to_label_array(labels_by_dim.get(d), name=f"labels[{d!r}]")
         raw_valid = [(i, j, p) for i, j, p in recs if np.isfinite(t[i]) and np.isfinite(t[j]) and t[i] != t[j]]
         # Alternate pair orientation so class balance is ~50/50 even when input items are pre-sorted.
         valid_recs = [
@@ -410,7 +420,7 @@ def calibrate_profile(
         coupled[d] = couple(m_cal, "bt")
 
     if overall is not None:
-        ov = _to_label_array(overall)
+        ov = _to_label_array(overall, name="overall")
         if int(np.isfinite(ov).sum()) >= 2:
             norm = str(result.config.get("norm", "z"))
             from .blend import NORMALIZERS
