@@ -418,6 +418,8 @@ def dispatch_tool(
     if name == "pairsort_sort":
         if args.get("items") is None or args.get("questions") is None:
             raise ValueError("pairsort_sort requires 'items' and 'questions'")
+        if not isinstance(args["items"], list):
+            raise ValueError("pairsort_sort 'items' must be a JSON array (file paths are not allowed)")
         top_arg = args.get("top")
         if top_arg is not None and int(top_arg) < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
@@ -470,6 +472,8 @@ async def adispatch_tool(
     if name == "pairsort_sort":
         if args.get("items") is None or args.get("questions") is None:
             raise ValueError("pairsort_sort requires 'items' and 'questions'")
+        if not isinstance(args["items"], list):
+            raise ValueError("pairsort_sort 'items' must be a JSON array (file paths are not allowed)")
         top_arg = args.get("top")
         if top_arg is not None and int(top_arg) < 1:
             raise ValueError(f"top must be >= 1, got {top_arg!r}")

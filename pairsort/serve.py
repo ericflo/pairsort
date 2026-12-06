@@ -330,8 +330,8 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError("request body must be a JSON object")
     items = body.get("items")
     questions = body.get("questions") if "questions" in body else body.get("by")
-    if not items or questions is None:
-        raise ValueError("'items' and 'questions' (or 'by') are required")
+    if not isinstance(items, (list, dict)) or not items or questions is None:
+        raise ValueError("'items' (non-empty JSON array or object) and 'questions' (or 'by') are required")
     max_cost, max_req = _per_request_caps(backend, body)
     extra_kw = {}
     for opt in (
@@ -371,8 +371,8 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
     raw_res = body.get("result")
     new_items = body.get("new_items")
     questions = body.get("questions") if "questions" in body else body.get("by")
-    if not isinstance(raw_res, dict) or not new_items:
-        raise ValueError("'result' (SortResult dict) and 'new_items' are required")
+    if not isinstance(raw_res, dict) or not isinstance(new_items, (list, dict)) or not new_items:
+        raise ValueError("'result' (SortResult dict) and 'new_items' (non-empty JSON array or object) are required")
     max_cost, max_req = _per_request_caps(backend, body)
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
@@ -398,7 +398,7 @@ def handle_compare(backend: JudgeBackend, body: dict) -> dict:
 
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
-    if "a" not in body or "b" not in body:
+    if body.get("a") is None or body.get("b") is None:
         raise ValueError("'a' and 'b' are required")
     max_cost, max_req = _per_request_caps(backend, body)
     q = str(body.get("question") or "Which is better?")

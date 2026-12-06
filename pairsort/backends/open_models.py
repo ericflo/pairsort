@@ -17,6 +17,7 @@ rankings from ``https://huggingface.co/spaces/multimodalart/jev-decision-index``
 from __future__ import annotations
 
 import sys
+import threading
 from dataclasses import dataclass
 
 import httpx
@@ -139,16 +140,19 @@ class InProcessSystemOne(JudgeBackend):
         self._fn = fn
         self.name = name
         self._label_masses: list[float] = []
+        self._infer_lock = threading.Lock()
 
     @property
     def mean_label_mass(self) -> float | None:
-        if not self._label_masses:
-            return None
-        return float(sum(self._label_masses) / len(self._label_masses))
+        with self._infer_lock:
+            if not self._label_masses:
+                return None
+            return float(sum(self._label_masses) / len(self._label_masses))
 
     def _answer(self, state, questions):
         wire = {k: q.to_wire() for k, q in questions.items()}
-        res = self._fn(state, wire)
+        with self._infer_lock:
+            res = self._fn(state, wire)
         self.usage.add(requests=1)
         if isinstance(res, dict):
             diag = res.get("diagnostics")
@@ -156,7 +160,8 @@ class InProcessSystemOne(JudgeBackend):
                 try:
                     lm = float(diag["label_mass"])
                     if lm == lm and abs(lm) != float("inf"):
-                        self._label_masses.append(min(max(lm, 0.0), 1.0))
+                        with self._infer_lock:
+                            self._label_masses.append(min(max(lm, 0.0), 1.0))
                 except (TypeError, ValueError):
                     pass
             raw_answers = None
@@ -333,6 +338,7 @@ class VerdictJudge(JudgeBackend):
         super().__init__(cache_dir=cache_dir)
         self._rlcd = _need("rlcd", "git clone Heman10x-NGU/Verdict-open-jev && pip install -e .")
         self._engine = self._rlcd.DecisionEngine()
+        self._infer_lock = threading.Lock()
 
     def _answer(self, state, questions):
         import json
@@ -343,7 +349,8 @@ class VerdictJudge(JudgeBackend):
             instr = q.instructions if isinstance(q.instructions, str) else json.dumps(q.instructions)
             opts = [self._rlcd.Option(id=k, description=str(v if v is not None else k)) for k, v in q.options.items()]
             queries.append(self._rlcd.Choice(question=instr, options=opts))
-        result = self._engine.evaluate(context=ctx, queries=queries)
+        with self._infer_lock:
+            result = self._engine.evaluate(context=ctx, queries=queries)
         self.usage.add(requests=1)
         if len(result.results) != len(questions):
             raise RuntimeError(f"verdict: expected {len(questions)} results, got {len(result.results)}")
@@ -383,6 +390,7 @@ class HFCausalChoiceJudge(JudgeBackend):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
         self._label_masses: list[float] = []
+        self._infer_lock = threading.Lock()
         self._letter_id_groups: list[list[int]] = []
         for L in LETTERS:
             ids: list[int] = []
@@ -403,9 +411,10 @@ class HFCausalChoiceJudge(JudgeBackend):
 
     @property
     def mean_label_mass(self) -> float | None:
-        if not self._label_masses:
-            return None
-        return float(sum(self._label_masses) / len(self._label_masses))
+        with self._infer_lock:
+            if not self._label_masses:
+                return None
+            return float(sum(self._label_masses) / len(self._label_masses))
 
     def _answer(self, state, questions):
         from .openrouter import SYSTEM, render_prompt
@@ -418,17 +427,18 @@ class HFCausalChoiceJudge(JudgeBackend):
                 text = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
             else:
                 text = f"{SYSTEM}\n\n{prompt}\n"
-            ids = self.tok(text, return_tensors="pt").to(self.device)
-            with self._torch.no_grad():
-                logits = self.model(**ids).logits[0, -1].float()
-            # Aggregate probability mass across single-token variants (e.g. "A", " A", "a", " a").
-            group_logits = self._torch.stack([
-                self._torch.logsumexp(logits[grp], dim=0) for grp in self._letter_id_groups[: len(keys)]
-            ])
-            lm = float(self._torch.exp(self._torch.logsumexp(group_logits, dim=0) - self._torch.logsumexp(logits, dim=0)).item())
-            if lm == lm:  # finite check without extra import
-                self._label_masses.append(min(max(lm, 0.0), 1.0))
-            sel = group_logits.softmax(-1).tolist()
+            with self._infer_lock:
+                ids = self.tok(text, return_tensors="pt").to(self.device)
+                with self._torch.no_grad():
+                    logits = self.model(**ids).logits[0, -1].float()
+                # Aggregate probability mass across single-token variants (e.g. "A", " A", "a", " a").
+                group_logits = self._torch.stack([
+                    self._torch.logsumexp(logits[grp], dim=0) for grp in self._letter_id_groups[: len(keys)]
+                ])
+                lm = float(self._torch.exp(self._torch.logsumexp(group_logits, dim=0) - self._torch.logsumexp(logits, dim=0)).item())
+                if lm == lm:  # finite check without extra import
+                    self._label_masses.append(min(max(lm, 0.0), 1.0))
+                sel = group_logits.softmax(-1).tolist()
             out[k] = dict(zip(keys, sel))
             self.usage.add(requests=1)
         return out

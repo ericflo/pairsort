@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 
 import numpy as np
 
@@ -62,6 +63,7 @@ class SyntheticJudge(JudgeBackend):
         self.seed = seed
         self.overall = overall
         self._rng = np.random.default_rng(seed)
+        self._rng_lock = threading.Lock()
 
     @property
     def cache_id(self) -> str:
@@ -124,12 +126,15 @@ class SyntheticJudge(JudgeBackend):
             vals = np.array([self._value(it, dim) for it in items])
             scale = self.beta * self.overconfidence
             if len(items) == 2:
-                z = scale * (vals[0] - vals[1]) + self.position_bias + self._opinion(items[0], items[1], dim)
-                z += self._rng.normal(0, self.call_noise)
+                with self._rng_lock:
+                    noise = float(self._rng.normal(0, self.call_noise))
+                z = scale * (vals[0] - vals[1]) + self.position_bias + self._opinion(items[0], items[1], dim) + noise
                 p = float(sigmoid(z))
                 probs = [p, 1 - p]
             else:
-                z = scale * vals + self._rng.normal(0, self.call_noise, len(vals))
+                with self._rng_lock:
+                    noise_vec = self._rng.normal(0, self.call_noise, len(vals))
+                z = scale * vals + noise_vec
                 z[0] += self.position_bias
                 z = np.exp(z - z.max())
                 probs = z / z.sum()

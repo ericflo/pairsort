@@ -84,10 +84,12 @@ def test_verdict_judge_raises_on_truncated_results():
         Choice = staticmethod(lambda question, options: (question, options))
 
     vj = object.__new__(VerdictJudge)
+    import threading
     from pairsort.backends.base import Usage
 
     vj.usage = Usage()
     vj._rlcd = _FakeRLCD()
     vj._engine = _FakeEngine()
+    vj._infer_lock = threading.Lock()
     with pytest.raises(RuntimeError, match="expected 1 results, got 0"):
         vj._answer("ctx", {"q1": Choice("Which?", {"A": "a", "B": "b"})})
