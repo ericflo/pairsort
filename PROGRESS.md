@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 201 passing (`pytest`, offline, ~5.4 s).
+- **Tests**: 207 passing (`pytest`, offline, ~5.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -188,6 +188,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `couple.py` & `schedule.py`: fixed `Coupled.pair_stderr(i, j)` returning small finite covariance instead of `inf` for unobserved items under `bradley_terry(..., prior=0.0, compute_cov=True)` (due to `pinv(H)` nullspace zeros); aligned the `K > 2048` MM fallback to emit `stderr = inf` on unobserved items; updated `active_pairs()` and `_active_pairs_large()` so non-finite `stderr` items get high working variance and are immediately bridged instead of ignored or producing `NaN`.
   - `blend.py`: validated finite non-negative `meta_weight` in Option C `pairwise_meta` and propagated new direct pairwise evidence into the Laplace posterior `cov`/`stderr` via exact sequential Sherman–Morrison rank-1 updates (monotonically tightening CIs on refined close pairs).
   - `calibrate.py`, `sorter.py`, `io.py`, `api.py`, `docs/quickstart.md`: validated positive finite temperatures in `Profile.load()` and label lengths in `calibrate_profile()`; auto-inherited `profile.meta["norm"]` when `PairSorter(..., norm=None)` loads calibrated blend weights; fixed negative-weight tie-breaking direction in `PairSorter._build_result`; added `{id: text}` JSON file loading and null-`labels` safety in `io.py`; recognized Cloudflare Clef & open decision models in `estimate()` and refreshed `docs/quickstart.md` (`201` tests passing).
+- **Cycle 26 — Refinement Budget Recovery, PKPD-Safe Insert, Live `BudgetedJudge` Forwarding & Degraded-Jury Cache Protection**:
+  - `sorter.py`: guarded `_apply_meta()` and `refine_rounds` inside `BudgetExceededError` handlers across `sort()`, `asort()`, `insert()`, and `ainsert()` so hitting a spend/request cap during post-sort meta refinement preserves the paid ranking as `exc.partial_result`; added `_couple_all_safe()` so explicit `coupling="pkpd"` falls back cleanly to Bradley–Terry on sparse matrices during `insert()`/`ainsert()` and mid-sort partial recovery instead of crashing with `ValueError`.
+  - `backends/base.py`: incremented `usage.questions` per completed chunk in `system_one()` and `asystem_one()` so interrupted batches report accurate question counts; turned `BudgetedJudge.prefers_shared_state`, `max_questions_per_request`, and `max_concurrency` into live forwarding properties for dynamic wrappers (`FallbackJudge`, `VLLMJudge`); added concurrency-safe `ContextVar` cache skipping (`_SKIP_CACHE_CUR`) for degraded partial responses.
+  - `backends/jury.py` & `docs/guide.md`: prevented fault-tolerant degraded `JuryJudge` answers (`len(successes) < len(judges)`) from poisoning the full-jury disk/memory cache; unpacked shared-state placeholders for pair-only jury members when `state_mode="shared"`; forwarded `mean_label_mass` across jury members into `SortResult.diagnostics()`; updated `docs/guide.md` (`207` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -196,4 +200,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 25).
+Last commit: see `git log -1` (Audit cycle 26).

@@ -19,6 +19,7 @@ circuit breakers, call accounting and bounded thread-pool fan-out.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import math
@@ -39,6 +40,7 @@ import numpy as np
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _MEM_CACHE_MAX = 8192
+_SKIP_CACHE_CUR: contextvars.ContextVar[bool] = contextvars.ContextVar("_pairsort_skip_cache", default=False)
 
 
 class BackendUnavailable(RuntimeError):
@@ -271,18 +273,27 @@ class JudgeBackend(ABC):
             n = max(1, self.max_questions_per_request)
             chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
 
-            def _cache_chunk(res: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+            def _cache_chunk(res: dict[str, dict[str, float]], *, persist: bool = True) -> dict[str, dict[str, float]]:
                 normalized: dict[str, dict[str, float]] = {}
                 for k, dist in res.items():
                     norm = _normalize(dist, todo[k].options)
-                    self._cache_put(keys[k], norm)
+                    if persist:
+                        self._cache_put(keys[k], norm)
                     normalized[k] = norm
                 return normalized
 
             def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 self._check_budget()
+                tok = _SKIP_CACHE_CUR.set(False)
+                try:
+                    raw = self._answer(state, chunk)
+                    skip_cache = _SKIP_CACHE_CUR.get()
+                finally:
+                    _SKIP_CACHE_CUR.reset(tok)
                 # Persist each chunk immediately so paid answers survive mid-batch errors/budget limits.
-                return _cache_chunk(self._answer(state, chunk))
+                normalized = _cache_chunk(raw, persist=not skip_cache)
+                self.usage.add(questions=len(normalized))
+                return normalized
 
             if len(chunks) == 1 or not _allow_pool or self.max_concurrency <= 1:
                 results = [_run_chunk(c) for c in chunks]
@@ -298,7 +309,6 @@ class JudgeBackend(ABC):
                     for alias_k in ck_aliases.get(ck, ()):
                         out[alias_k] = dict(norm)
                         self.usage.add(cache_hits=1)
-            self.usage.add(questions=len(todo))
         return {k: out[k] for k in questions}
 
     def system_one_many(self, requests: list[tuple[Any, dict[str, Choice]]]) -> list[dict[str, dict[str, float]]]:
@@ -355,12 +365,19 @@ class JudgeBackend(ABC):
             async def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 async with sem:
                     self._check_budget()
-                    res = await self._aanswer(state, chunk)
+                    tok = _SKIP_CACHE_CUR.set(False)
+                    try:
+                        res = await self._aanswer(state, chunk)
+                        skip_cache = _SKIP_CACHE_CUR.get()
+                    finally:
+                        _SKIP_CACHE_CUR.reset(tok)
                     normalized: dict[str, dict[str, float]] = {}
                     for k, dist in res.items():
                         norm = _normalize(dist, todo[k].options)
-                        self._cache_put(keys[k], norm)
+                        if not skip_cache:
+                            self._cache_put(keys[k], norm)
                         normalized[k] = norm
+                    self.usage.add(questions=len(normalized))
                     return normalized
 
             if len(chunks) == 1:
@@ -375,7 +392,6 @@ class JudgeBackend(ABC):
                     for alias_k in ck_aliases.get(ck, ()):
                         out[alias_k] = dict(norm)
                         self.usage.add(cache_hits=1)
-            self.usage.add(questions=len(todo))
         return {k: out[k] for k in questions}
 
     async def asystem_one_many(
@@ -502,11 +518,20 @@ class BudgetedJudge(JudgeBackend):
         super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
         self._inner = inner
         self.name = inner.name
-        self.prefers_shared_state = inner.prefers_shared_state
-        self.max_questions_per_request = inner.max_questions_per_request
-        self.max_concurrency = inner.max_concurrency
         self._sync_lock = threading.Lock()
         self._synced = inner.usage.as_dict()
+
+    @property
+    def prefers_shared_state(self) -> bool:
+        return bool(self._inner.prefers_shared_state)
+
+    @property
+    def max_questions_per_request(self) -> int:
+        return int(self._inner.max_questions_per_request)
+
+    @property
+    def max_concurrency(self) -> int:
+        return int(self._inner.max_concurrency)
 
     @property
     def cache_id(self) -> str:

@@ -319,6 +319,15 @@ class PairSorter:
     def _couple_all(self, mats) -> dict[str, Coupled]:
         return {d: couple(mats[d], self.coupling, eps=self.eps, max_pkpd_k=self.max_round_robin) for d in self.dims}
 
+    def _couple_all_safe(self, mats) -> dict[str, Coupled]:
+        """Couple all dimensions, falling back from PKPD to BT on incomplete matrices (e.g. insert or partial recovery)."""
+        out: dict[str, Coupled] = {}
+        for d in self.dims:
+            m = mats[d]
+            meth = "bt" if (self.coupling == "pkpd" and not m.complete) else self.coupling
+            out[d] = couple(m, meth, eps=self.eps, max_pkpd_k=self.max_round_robin)
+        return out
+
     def _fuse(self, per_dim):
         rel = {d.name: float(d.weight) for d in self.dimensions}
         has_custom_rel = len(set(rel.values())) > 1 or any(v != 1.0 for v in rel.values())
@@ -755,7 +764,7 @@ class PairSorter:
                     break
         except BudgetExceededError as exc:
             if asked:
-                per_dim_p = self._couple_all(mats)
+                per_dim_p = self._couple_all_safe(mats)
                 fused_p, Z_p, w_p = self._fuse(per_dim_p)
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached: {exc}"
@@ -777,33 +786,47 @@ class PairSorter:
         per_dim = self._couple_all(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
-        fused = self._apply_meta(items, per_dim, fused, audit, metas)
+        try:
+            fused = self._apply_meta(items, per_dim, fused, audit, metas)
 
-        abstained, reason = self._abstain(fused)
-        rounds = 0
-        root_backend = getattr(self.backend, "_inner", self.backend)
-        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
-        while abstained and rounds < self.refine_rounds:
-            rounds += 1
-            fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
-            if fresh:
-                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
-                run(fresh)
-                per_dim = self._couple_all(mats)
-                fused, Z, w = self._fuse(per_dim)
-                fused = self._apply_meta(items, per_dim, fused, audit, metas)
-            elif can_pair_meta:
-                self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
-                fused, mres, rows = B.pairwise_meta(
-                    self.backend, self.objective, items, per_dim, self.dims, fused,
-                    [(int(fused.order[0]), int(fused.order[1]))],
-                )
-                metas.append(mres)
-                audit.extend(rows)
-            else:
-                break
-            audit.append({"stage": "refine", "round": rounds, "reason": reason})
             abstained, reason = self._abstain(fused)
+            rounds = 0
+            root_backend = getattr(self.backend, "_inner", self.backend)
+            can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
+            while abstained and rounds < self.refine_rounds:
+                rounds += 1
+                fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
+                if fresh:
+                    self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
+                    run(fresh)
+                    per_dim = self._couple_all(mats)
+                    fused, Z, w = self._fuse(per_dim)
+                    fused = self._apply_meta(items, per_dim, fused, audit, metas)
+                elif can_pair_meta:
+                    self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
+                    fused, mres, rows = B.pairwise_meta(
+                        self.backend, self.objective, items, per_dim, self.dims, fused,
+                        [(int(fused.order[0]), int(fused.order[1]))],
+                    )
+                    metas.append(mres)
+                    audit.extend(rows)
+                else:
+                    break
+                audit.append({"stage": "refine", "round": rounds, "reason": reason})
+                abstained, reason = self._abstain(fused)
+        except BudgetExceededError as exc:
+            per_dim_p = self._couple_all_safe(mats)
+            if not metas:
+                fused, Z, w = self._fuse(per_dim_p)
+            ab_p, reas_p = self._abstain(fused)
+            sr_p = f"budget limit reached during refinement: {exc}"
+            exc.partial_result = self._build_result(
+                items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused, Z=Z, w=w,
+                abstained=ab_p, reason=reas_p, audit=audit, metas=metas, asked=asked, total=total,
+                strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=sr_p,
+                history=history, usage_before=usage_before,
+            )
+            raise
 
         return self._build_result(
             items=items, originals=originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
@@ -885,7 +908,7 @@ class PairSorter:
                     break
         except BudgetExceededError as exc:
             if asked:
-                per_dim_p = self._couple_all(mats)
+                per_dim_p = self._couple_all_safe(mats)
                 fused_p, Z_p, w_p = self._fuse(per_dim_p)
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached: {exc}"
@@ -907,33 +930,47 @@ class PairSorter:
         per_dim = self._couple_all(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
-        fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
+        try:
+            fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
 
-        abstained, reason = self._abstain(fused)
-        rounds = 0
-        root_backend = getattr(self.backend, "_inner", self.backend)
-        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
-        while abstained and rounds < self.refine_rounds:
-            rounds += 1
-            fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
-            if fresh:
-                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
-                await arun(fresh)
-                per_dim = self._couple_all(mats)
-                fused, Z, w = self._fuse(per_dim)
-                fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
-            elif can_pair_meta:
-                self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
-                fused, mres, rows = await B.apairwise_meta(
-                    self.backend, self.objective, items, per_dim, self.dims, fused,
-                    [(int(fused.order[0]), int(fused.order[1]))],
-                )
-                metas.append(mres)
-                audit.extend(rows)
-            else:
-                break
-            audit.append({"stage": "refine", "round": rounds, "reason": reason})
             abstained, reason = self._abstain(fused)
+            rounds = 0
+            root_backend = getattr(self.backend, "_inner", self.backend)
+            can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
+            while abstained and rounds < self.refine_rounds:
+                rounds += 1
+                fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
+                if fresh:
+                    self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
+                    await arun(fresh)
+                    per_dim = self._couple_all(mats)
+                    fused, Z, w = self._fuse(per_dim)
+                    fused = await self._aapply_meta(items, per_dim, fused, audit, metas)
+                elif can_pair_meta:
+                    self.progress(f"abstain ({reason}); running pairwise meta on the top-2")
+                    fused, mres, rows = await B.apairwise_meta(
+                        self.backend, self.objective, items, per_dim, self.dims, fused,
+                        [(int(fused.order[0]), int(fused.order[1]))],
+                    )
+                    metas.append(mres)
+                    audit.extend(rows)
+                else:
+                    break
+                audit.append({"stage": "refine", "round": rounds, "reason": reason})
+                abstained, reason = self._abstain(fused)
+        except BudgetExceededError as exc:
+            per_dim_p = self._couple_all_safe(mats)
+            if not metas:
+                fused, Z, w = self._fuse(per_dim_p)
+            ab_p, reas_p = self._abstain(fused)
+            sr_p = f"budget limit reached during refinement: {exc}"
+            exc.partial_result = self._build_result(
+                items=items, originals=originals, mats=mats, per_dim=per_dim_p, fused=fused, Z=Z, w=w,
+                abstained=ab_p, reason=reas_p, audit=audit, metas=metas, asked=asked, total=total,
+                strategy=strategy, budget=budget, adaptive=adaptive, stop_reason=sr_p,
+                history=history, usage_before=usage_before,
+            )
+            raise
 
         return self._build_result(
             items=items, originals=originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
@@ -1148,7 +1185,7 @@ class PairSorter:
                 self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
-                per_dim_p = self._couple_all(mats)
+                per_dim_p = self._couple_all_safe(mats)
                 fused_p, Z_p, w_p = self._fuse(per_dim_p)
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
@@ -1168,10 +1205,23 @@ class PairSorter:
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
         self.progress(stop_reason)
-        per_dim = self._couple_all(mats)
+        per_dim = self._couple_all_safe(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
-        fused = self._apply_meta(all_items, per_dim, fused, audit, metas)
+        try:
+            fused = self._apply_meta(all_items, per_dim, fused, audit, metas)
+        except BudgetExceededError as exc:
+            ab_p, reas_p = self._abstain(fused)
+            sr_p = f"budget limit reached during insert meta ({new_asked} new pairs): {exc}"
+            partial = self._build_result(
+                items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+                abstained=ab_p, reason=reas_p, audit=audit, metas=metas, asked=asked, total=total,
+                strategy="insert", budget=len(asked), adaptive=False, stop_reason=sr_p,
+                history=[], usage_before=usage_before,
+            )
+            partial.usage["new_pairs"] = new_asked
+            exc.partial_result = partial
+            raise
         abstained, reason = self._abstain(fused)
         res = self._build_result(
             items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
@@ -1222,7 +1272,7 @@ class PairSorter:
                 self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
-                per_dim_p = self._couple_all(mats)
+                per_dim_p = self._couple_all_safe(mats)
                 fused_p, Z_p, w_p = self._fuse(per_dim_p)
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
@@ -1242,10 +1292,23 @@ class PairSorter:
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
         self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
         self.progress(stop_reason)
-        per_dim = self._couple_all(mats)
+        per_dim = self._couple_all_safe(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
-        fused = await self._aapply_meta(all_items, per_dim, fused, audit, metas)
+        try:
+            fused = await self._aapply_meta(all_items, per_dim, fused, audit, metas)
+        except BudgetExceededError as exc:
+            ab_p, reas_p = self._abstain(fused)
+            sr_p = f"budget limit reached during insert meta ({new_asked} new pairs): {exc}"
+            partial = self._build_result(
+                items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,
+                abstained=ab_p, reason=reas_p, audit=audit, metas=metas, asked=asked, total=total,
+                strategy="insert", budget=len(asked), adaptive=False, stop_reason=sr_p,
+                history=[], usage_before=usage_before,
+            )
+            partial.usage["new_pairs"] = new_asked
+            exc.partial_result = partial
+            raise
         abstained, reason = self._abstain(fused)
         res = self._build_result(
             items=all_items, originals=all_originals, mats=mats, per_dim=per_dim, fused=fused, Z=Z, w=w,

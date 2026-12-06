@@ -18,7 +18,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .base import BudgetExceededError, Choice, JudgeBackend
+from .base import _SKIP_CACHE_CUR, BudgetExceededError, Choice, JudgeBackend
 
 
 def _entropy(p: np.ndarray) -> float:
@@ -117,6 +117,16 @@ class JuryJudge(JudgeBackend):
         return sum(1 for j in self.judges if j.available()) >= self.min_judges
 
     @property
+    def mean_label_mass(self) -> float | None:
+        """Mean label mass across jury members that report Structured Decisions diagnostics."""
+        vals = []
+        for j in self.judges:
+            lm = getattr(j, "mean_label_mass", None)
+            if lm is not None and math.isfinite(float(lm)):
+                vals.append(float(lm))
+        return float(sum(vals) / len(vals)) if vals else None
+
+    @property
     def mean_disagreement(self) -> float:
         """Mean normalized Jensen–Shannon divergence across answered questions (0 = consensus, 1 = max split)."""
         with self._disagree_lock:
@@ -212,11 +222,21 @@ class JuryJudge(JudgeBackend):
         if d_req or d_hits or d_in or d_out or d_cost:
             self.usage.add(requests=d_req, cache_hits=d_hits, input_tokens=d_in, output_tokens=d_out, cost_usd=d_cost)
 
+    def _prepare_member_inputs(self, j: JudgeBackend, state, questions: dict[str, Choice]):
+        if not j.prefers_shared_state:
+            from .openrouter import _unpack_shared_for_pair_backend
+
+            unpacked = _unpack_shared_for_pair_backend(state, questions)
+            if unpacked is not None:
+                return unpacked
+        return state, questions
+
     def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         def _call(idx_and_judge):
             idx, j = idx_and_judge
+            s, qs = self._prepare_member_inputs(j, state, questions)
             try:
-                res = j.system_one(state, questions, _allow_pool=False)
+                res = j.system_one(s, qs, _allow_pool=False)
             finally:
                 self._sync_member_usage(idx)
             return idx, res
@@ -243,13 +263,16 @@ class JuryJudge(JudgeBackend):
 
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
+        if len(successes) < len(self.judges):
+            _SKIP_CACHE_CUR.set(True)  # avoid caching degraded partial-jury answers under full-jury key
         successes.sort(key=lambda pair: pair[0])
         return self._pool_answers(questions, successes)
 
     async def _aanswer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         async def _call(idx: int, j: JudgeBackend):
+            s, qs = self._prepare_member_inputs(j, state, questions)
             try:
-                res = await j.asystem_one(state, questions)
+                res = await j.asystem_one(s, qs)
             finally:
                 self._sync_member_usage(idx)
             return idx, res
@@ -266,5 +289,7 @@ class JuryJudge(JudgeBackend):
                 successes.append(item)
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
+        if len(successes) < len(self.judges):
+            _SKIP_CACHE_CUR.set(True)
         successes.sort(key=lambda pair: pair[0])
         return self._pool_answers(questions, successes)
