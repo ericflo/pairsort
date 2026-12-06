@@ -47,10 +47,13 @@ def sigmoid(x) -> np.ndarray | float:
 def _check_temperature(T: float) -> float:
     if isinstance(T, bool):
         raise ValueError(f"temperature T must be finite and positive, got {T!r}")
-    T = float(T)
-    if not math.isfinite(T) or T <= 0.0:
+    try:
+        t = float(T)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"temperature T must be finite and positive, got {T!r}") from exc
+    if not math.isfinite(t) or t <= 0.0:
         raise ValueError(f"temperature T must be finite and positive, got {T!r}")
-    return T
+    return t
 
 
 def apply_temperature(p, T: float) -> np.ndarray | float:
@@ -246,6 +249,9 @@ def reliability(p, y, n_bins: int = 10, strategy: str = "uniform") -> Reliabilit
         raise ValueError(f"n_bins must be an integer >= 1, got {n_bins!r}")
     n_bins = int(n_bins)
 
+    if not isinstance(strategy, str):
+        raise ValueError(f"unknown binning strategy {strategy!r}; use 'uniform' or 'quantile'")
+    strategy = strategy.strip().lower()
     if strategy == "uniform":
         edges = np.linspace(0.0, 1.0, n_bins + 1)
     elif strategy == "quantile":
@@ -328,13 +334,19 @@ class Profile:
         for dim, val in list(self.blend_weights.items()):
             if isinstance(val, bool):
                 raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
-            w = float(val)
+            try:
+                w = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}") from exc
             if not math.isfinite(w):
                 raise ValueError(f"profile blend_weight for {dim!r} must be finite, got {val!r}")
             self.blend_weights[dim] = w
         if isinstance(self.blend_bias, bool):
             raise ValueError(f"profile 'blend_bias' must be finite, got {self.blend_bias!r}")
-        bias = float(self.blend_bias)
+        try:
+            bias = float(self.blend_bias)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"profile 'blend_bias' must be finite, got {self.blend_bias!r}") from exc
         if not math.isfinite(bias):
             raise ValueError(f"profile 'blend_bias' must be finite, got {self.blend_bias!r}")
         self.blend_bias = bias
@@ -422,6 +434,8 @@ def calibrate_profile(
     def _to_label_array(raw, *, name: str = "labels") -> np.ndarray:
         if raw is None:
             return np.full(K, np.nan, dtype=float)
+        if isinstance(raw, (str, bytes)):
+            raise ValueError(f"{name} must be a 1D sequence or dict, got {type(raw).__name__}")
         if isinstance(raw, dict):
             arr = np.full(K, np.nan, dtype=float)
             for item_id, val in raw.items():
@@ -435,15 +449,24 @@ def calibrate_profile(
                     if math.isfinite(fv):
                         arr[idx_map[item_id]] = fv
             return arr
-        raw_arr = np.asarray(raw)
+        raw_arr = np.asarray(raw, dtype=object)
         if raw_arr.ndim != 1:
             raise ValueError(f"{name} must be 1D, got shape {raw_arr.shape}")
-        if raw_arr.dtype == bool or any(isinstance(v, bool) for v in raw_arr.tolist()):
-            raise ValueError(f"{name} must be numeric, not booleans")
-        arr = raw_arr.astype(float)
-        if len(arr) != K:
-            raise ValueError(f"{name} length {len(arr)} does not match number of items {K}")
-        return arr
+        if len(raw_arr) != K:
+            raise ValueError(f"{name} length {len(raw_arr)} does not match number of items {K}")
+        vals: list[float] = []
+        for v in raw_arr.tolist():
+            if isinstance(v, (bool, np.bool_)):
+                raise ValueError(f"{name} must be numeric, not booleans")
+            if v is None or (isinstance(v, str) and not v.strip()):
+                vals.append(float("nan"))
+            else:
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{name} contains non-numeric value {v!r}") from exc
+                vals.append(fv if math.isfinite(fv) else float("nan"))
+        return np.array(vals, dtype=float)
 
     for d in result.dims:
         # Prefer raw symmetrized probabilities from audit log, falling back to matrix P.

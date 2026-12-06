@@ -54,8 +54,11 @@ class Coupled:
         if self.posterior.ndim != 1:
             raise ValueError(f"posterior must be 1D, got shape {self.posterior.shape}")
         if self.log_strength is None:
-            ls = np.log(np.maximum(self.posterior, 1e-300))
-            self.log_strength = ls - ls.mean()
+            if len(self.posterior) == 0:
+                self.log_strength = np.empty(0, dtype=float)
+            else:
+                ls = np.log(np.maximum(self.posterior, 1e-300))
+                self.log_strength = ls - ls.mean()
         else:
             self.log_strength = np.asarray(self.log_strength, dtype=float)
             if self.log_strength.ndim != 1 or len(self.log_strength) != len(self.posterior):
@@ -208,6 +211,134 @@ def _psd_pinv(H: np.ndarray, rcond: float = 1e-10) -> np.ndarray:
     inv_ev = np.where(eigvals > cutoff, 1.0 / np.maximum(eigvals, cutoff), 0.0)
     cov = (eigvecs * inv_ev[None, :]) @ eigvecs.T
     return 0.5 * (cov + cov.T)
+
+
+def _jacobi_spd_inv(
+    H: np.ndarray,
+    rcond: float = 1e-13,
+    *,
+    edges: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+    prior_diag: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Jacobi-preconditioned inverse of a symmetric positive-(semi)definite matrix.
+
+    Scaling ``S = D^{-1/2} H D^{-1/2}`` eliminates diagonal scale disparities
+    (e.g. heavily voted pairs alongside unobserved items under small ``prior > 0``).
+    When ``edges`` and ``prior_diag`` are supplied, tiny eigenvalues are polished via
+    the cancellation-free sum-of-squares Rayleigh quotient
+    ``sum w_u (u_a - u_b)^2 + sum prior_diag u_i^2``, preserving accuracy even at
+    condition numbers exceeding ``1e18``. Returns ``(inv, collapsed_mask)``.
+    """
+    k = H.shape[0]
+    if k == 0:
+        return np.zeros((0, 0), dtype=float), np.zeros(0, dtype=bool)
+    H_sym = 0.5 * (H + H.T)
+    d = np.diag(H_sym)
+    pos_d = np.isfinite(d) & (d > 0.0)
+    if not np.any(pos_d):
+        return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+    H_sub = H_sym[np.ix_(pos_d, pos_d)]
+    inv_sqrt_d = 1.0 / np.sqrt(d[pos_d])
+    S = (H_sub * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
+    S = 0.5 * (S + S.T)
+    eigvals, eigvecs = np.linalg.eigh(S)
+    max_ev = float(eigvals[-1]) if eigvals.size else 0.0
+    if max_ev <= 0.0:
+        return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+    ev = eigvals.copy()
+    if edges is not None and prior_diag is not None and bool(np.all(pos_d)):
+        u_r, u_c, w_u = edges
+        for m in range(len(ev)):
+            if ev[m] <= 1e-8 * max_ev:
+                u = eigvecs[:, m] * inv_sqrt_d
+                val = float(np.dot(prior_diag, u * u))
+                if w_u.size:
+                    diff = u[u_r] - u[u_c]
+                    val += float(np.dot(w_u, diff * diff))
+                ev[m] = val
+        ok_ev = ev > 1e-300
+    else:
+        cutoff = rcond * max_ev
+        ok_ev = ev > cutoff
+    inv_ev = np.where(ok_ev, 1.0 / np.where(ok_ev, ev, 1.0), 0.0)
+    S_pinv = (eigvecs * inv_ev[None, :]) @ eigvecs.T
+    inv_sub = (S_pinv * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
+    out = np.zeros((k, k), dtype=float)
+    out[np.ix_(pos_d, pos_d)] = 0.5 * (inv_sub + inv_sub.T)
+    collapsed = ~pos_d
+    if not np.all(ok_ev):
+        collapsed[pos_d] = np.any(np.abs(eigvecs[:, ~ok_ev]) > 1e-8, axis=1)
+    return out, collapsed
+
+
+def _jacobi_laplacian_pinv(
+    A: np.ndarray,
+    rcond: float = 1e-13,
+    *,
+    edges: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Jacobi-preconditioned Moore–Penrose pseudoinverse on a single connected Laplacian block.
+
+    Uses the exact identity ``A^+ = P D^{-1/2} L^+ D^{-1/2} P`` where
+    ``L = D^{-1/2} A D^{-1/2}`` has analytical gauge nullvector ``v0 = d^{1/2} / ||d^{1/2}||``.
+    Deflating ``v0`` upward before ``eigh`` prevents it from ever mixing with tiny
+    non-gauge cut modes; when ``edges`` are supplied, tiny non-gauge eigenvalues are
+    polished via the cancellation-free Rayleigh sum ``sum w_u (u_a - u_b)^2``.
+    """
+    k = A.shape[0]
+    if k <= 1:
+        return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+    A_sym = 0.5 * (A + A.T)
+    d = np.diag(A_sym)
+    pos_d = np.isfinite(d) & (d > 0.0)
+    if not np.all(pos_d):
+        if int(pos_d.sum()) <= 1:
+            return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+        sub_inv, sub_bad = _jacobi_laplacian_pinv(A_sym[np.ix_(pos_d, pos_d)], rcond=rcond)
+        out = np.zeros((k, k), dtype=float)
+        out[np.ix_(pos_d, pos_d)] = sub_inv
+        bad = np.ones(k, dtype=bool)
+        bad[pos_d] = sub_bad
+        return out, bad
+    sqrt_d = np.sqrt(d)
+    inv_sqrt_d = 1.0 / sqrt_d
+    L = (A_sym * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
+    L = 0.5 * (L + L.T)
+    v0 = sqrt_d / float(np.linalg.norm(sqrt_d))
+    # Shift exact gauge nullmode strictly above L's spectrum so it never mixes with tiny cuts.
+    shift = max(3.0, 2.0 * float(np.max(np.sum(np.abs(L), axis=1))))
+    L_shifted = L + shift * np.outer(v0, v0)
+    eigvals, eigvecs = np.linalg.eigh(L_shifted)
+    gauge_idx = int(np.argmax(np.abs(eigvecs.T @ v0)))
+    non_gauge = np.arange(k) != gauge_idx
+    if not np.any(non_gauge):
+        return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+    max_ev = float(np.max(eigvals[non_gauge]))
+    if max_ev <= 0.0:
+        return np.zeros((k, k), dtype=float), np.ones(k, dtype=bool)
+    ev = eigvals.copy()
+    if edges is not None:
+        u_r, u_c, w_u = edges
+        for m in range(k):
+            if m == gauge_idx:
+                continue
+            if ev[m] <= 1e-8 * max_ev:
+                u = eigvecs[:, m] * inv_sqrt_d
+                ev[m] = float(np.dot(w_u, (u[u_r] - u[u_c]) ** 2)) if w_u.size else 0.0
+        ok_ng = ev[non_gauge] > 1e-300
+    else:
+        cutoff = rcond * max_ev
+        ok_ng = ev[non_gauge] > cutoff
+    inv_ev = np.zeros(k, dtype=float)
+    ng_idx = np.flatnonzero(non_gauge)
+    inv_ev[ng_idx] = np.where(ok_ng, 1.0 / np.where(ok_ng, ev[ng_idx], 1.0), 0.0)
+    L_pinv = (eigvecs * inv_ev[None, :]) @ eigvecs.T
+    G = (L_pinv * inv_sqrt_d[:, None]) * inv_sqrt_d[None, :]
+    out = _center_cov(G)
+    bad = np.zeros(k, dtype=bool)
+    if not np.all(ok_ng):
+        bad = np.any(np.abs(eigvecs[:, ng_idx[~ok_ng]]) > 1e-8, axis=1)
+    return out, bad
 
 
 def _bt_loglik_edges(
@@ -592,16 +723,34 @@ def bradley_terry(
             break
 
     # Laplace uncertainty at the MAP optimum (O(K + |E|) when compute_cov=False; single dense assembly when True).
-    _, w_u, _, h_diag = _bt_grad_diag_edges(theta, w_r, w_c, w_v, u_r, u_c, u_v, prior)
+    _, w_u, prior_diag, h_diag = _bt_grad_diag_edges(theta, w_r, w_c, w_v, u_r, u_c, u_v, prior)
     if want_cov:
         H_final = _assemble_bt_hess(K, u_r, u_c, w_u, h_diag)
         if prior > 0.0:
-            cov_raw = _psd_pinv(H_final, rcond=1e-12)
+            cov_raw, collapsed = _jacobi_spd_inv(
+                H_final, rcond=1e-13, edges=(u_r, u_c, w_u), prior_diag=prior_diag
+            )
             cov = _center_cov(cov_raw)
-            stderr = np.sqrt(np.maximum(np.diag(cov), 1e-12))
+            stderr = np.where(collapsed, np.inf, np.sqrt(np.maximum(np.diag(cov), 1e-12)))
         else:
-            cov = _psd_pinv(H_final, rcond=1e-10)
-            stderr = np.where(h_diag > 1e-15, np.sqrt(np.maximum(np.diag(cov), 1e-12)), np.inf)
+            cov = np.zeros((K, K), dtype=float)
+            stderr = np.full(K, np.inf, dtype=float)
+            cids_cov = comp_ids_out if comp_ids_out is not None else np.zeros(K, dtype=int)
+            n_comp_cov = int(cids_cov.max()) + 1
+            for cid in range(n_comp_cov):
+                idx = np.flatnonzero(cids_cov == cid)
+                if len(idx) < 2:
+                    continue
+                if n_comp_cov == 1:
+                    sub_edges = (u_r, u_c, w_u)
+                else:
+                    local = np.full(K, -1, dtype=int)
+                    local[idx] = np.arange(len(idx), dtype=int)
+                    em = (cids_cov[u_r] == cid) if u_r.size else np.zeros(0, dtype=bool)
+                    sub_edges = (local[u_r[em]], local[u_c[em]], w_u[em])
+                cov_c, collapsed_c = _jacobi_laplacian_pinv(H_final[np.ix_(idx, idx)], rcond=1e-13, edges=sub_edges)
+                cov[np.ix_(idx, idx)] = cov_c
+                stderr[idx] = np.where(collapsed_c, np.inf, np.sqrt(np.maximum(np.diag(cov_c), 1e-12)))
     else:
         cov = None
         stderr = np.where(h_diag > 1e-15, 1.0 / np.sqrt(np.maximum(h_diag, 1e-15)), np.inf)
@@ -851,6 +1000,9 @@ def couple(m, method: str = "auto", eps: float = EPS, max_pkpd_k: int = 12, **kw
     Bradley–Terry otherwise (sparse schedules, large K, or hard votes, where
     Eq.7 saturates).
     """
+    if not isinstance(method, str):
+        raise ValueError(f"unknown coupling method {method!r}")
+    method = method.strip().lower()
     if isinstance(max_pkpd_k, (bool, float)) or int(max_pkpd_k) < 0:
         raise ValueError(f"max_pkpd_k must be a non-negative integer, got {max_pkpd_k!r}")
     max_pkpd_k = int(max_pkpd_k)

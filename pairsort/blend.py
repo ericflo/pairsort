@@ -35,7 +35,7 @@ from statistics import NormalDist
 import numpy as np
 
 from .backends.base import Choice
-from .couple import Coupled
+from .couple import Coupled, _center_cov, _jacobi_laplacian_pinv, _jacobi_spd_inv
 from .metrics import _rankdata
 from .pairwise import clip, symmetrize
 
@@ -69,9 +69,12 @@ def dimension_features(coupled: dict[str, Coupled], dims: list[str], norm: str =
     """K x D matrix of normalized per-dimension log-strengths (= logit/log P_i^(d))."""
     if not dims:
         raise ValueError("dims must be non-empty")
-    if norm not in NORMALIZERS:
+    if not isinstance(norm, str):
         raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(NORMALIZERS)}")
-    f = NORMALIZERS[norm]
+    norm_key = norm.strip().lower()
+    if norm_key not in NORMALIZERS:
+        raise ValueError(f"unknown normalizer {norm!r}; valid: {sorted(NORMALIZERS)}")
+    f = NORMALIZERS[norm_key]
     return np.column_stack([f(coupled[d].log_strength) for d in dims])
 
 
@@ -245,8 +248,12 @@ class LinearBlend:
     fitted: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.norm, str) or self.norm not in NORMALIZERS:
+        if not isinstance(self.norm, str):
             raise ValueError(f"unknown normalizer {self.norm!r}; valid: {sorted(NORMALIZERS)}")
+        norm_key = self.norm.strip().lower()
+        if norm_key not in NORMALIZERS:
+            raise ValueError(f"unknown normalizer {self.norm!r}; valid: {sorted(NORMALIZERS)}")
+        self.norm = norm_key
         if isinstance(self.bias, bool) or not math.isfinite(float(self.bias)):
             raise ValueError(f"bias must be finite, got {self.bias!r}")
         self.bias = float(self.bias)
@@ -303,28 +310,27 @@ class LinearBlend:
         post = np.exp(ls - ls.max())
         post /= post.sum()
 
-        # Propagate Laplace covariance / standard errors across dimensions cleanly,
-        # skipping zero-multiplier dimensions so 0.0 * inf never yields NaN.
+        # Propagate Laplace covariance / standard errors across active (non-zero weight)
+        # dimensions cleanly, so zero-weighted non-BT dimensions never discard active BT
+        # covariance and 0.0 * inf never yields NaN.
         mult = self._effective_multipliers(coupled, dims, w)
         cov = None
         stderr = None
-        if dims and all(coupled[d].cov is not None for d in dims):
+        active = [(float(c), d) for c, d in zip(mult, dims) if float(c) != 0.0]
+        check_dims = [d for _, d in active] if active else list(dims)
+        if check_dims and all(coupled[d].cov is not None for d in check_dims):
             cov = np.zeros((K, K), dtype=float)
             unobs = np.zeros(K, dtype=bool)
-            for c, d in zip(mult, dims):
-                cf = float(c)
-                if cf != 0.0:
-                    cov = cov + (cf * cf) * coupled[d].cov
-                    if coupled[d].stderr is not None:
-                        unobs |= ~np.isfinite(np.asarray(coupled[d].stderr, dtype=float))
+            for cf, d in active:
+                cov = cov + (cf * cf) * coupled[d].cov
+                if coupled[d].stderr is not None:
+                    unobs |= ~np.isfinite(np.asarray(coupled[d].stderr, dtype=float))
             cov = 0.5 * (cov + cov.T)
             stderr = np.where(unobs, np.inf, np.sqrt(np.maximum(np.diag(cov), 0.0)))
-        elif dims and all(coupled[d].stderr is not None for d in dims):
+        elif check_dims and all(coupled[d].stderr is not None for d in check_dims):
             var = np.zeros(K, dtype=float)
-            for c, d in zip(mult, dims):
-                cf = float(c)
-                if cf != 0.0:
-                    var = var + (cf * cf) * (coupled[d].stderr ** 2)
+            for cf, d in active:
+                var = var + (cf * cf) * (coupled[d].stderr ** 2)
             stderr = np.sqrt(np.maximum(var, 0.0))
 
         comp_ids = _fuse_component_ids(coupled, dims, mult, K)
@@ -616,6 +622,91 @@ def _pairwise_meta_prep(objective, items, coupled, dims, pairs):
     return reqs
 
 
+def _update_meta_cov_precision(
+    fused_cov: np.ndarray,
+    prev_unobs: np.ndarray,
+    fused_cids: np.ndarray | None,
+    obs_curv: list[tuple[int, int, float]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Exact precision-space Laplace covariance update when ``fused`` has unobserved or disconnected modes."""
+    K = fused_cov.shape[0]
+    H_post = np.zeros((K, K), dtype=float)
+    parent = list(range(K))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _invert_prior_block(idx: np.ndarray) -> None:
+        if len(idx) == 1:
+            i0 = int(idx[0])
+            v0 = float(fused_cov[i0, i0])
+            if v0 > 0.0:
+                H_post[i0, i0] = 1.0 / v0
+            return
+        blk = 0.5 * (fused_cov[np.ix_(idx, idx)] + fused_cov[np.ix_(idx, idx)].T)
+        scale = max(float(np.max(np.abs(blk))), 1e-30)
+        if float(np.max(np.abs(blk.sum(axis=1)))) <= 1e-7 * scale:
+            H_blk, _ = _jacobi_laplacian_pinv(blk, rcond=1e-13)
+        else:
+            H_blk, _ = _jacobi_spd_inv(blk, rcond=1e-13)
+        H_post[np.ix_(idx, idx)] = H_blk
+
+    if fused_cids is None:
+        obs_idx = np.flatnonzero(~prev_unobs)
+        if len(obs_idx) >= 1:
+            _invert_prior_block(obs_idx)
+            r0 = _find(int(obs_idx[0]))
+            for u in obs_idx[1:].tolist():
+                parent[_find(int(u))] = r0
+    else:
+        for cid in np.unique(fused_cids).tolist():
+            idx = np.flatnonzero((fused_cids == cid) & (~prev_unobs))
+            if len(idx) >= 1:
+                _invert_prior_block(idx)
+                r0 = _find(int(idx[0]))
+                for u in idx[1:].tolist():
+                    parent[_find(int(u))] = r0
+
+    for a, b, w_curv in obs_curv:
+        if w_curv > 0.0:
+            H_post[a, a] += w_curv
+            H_post[b, b] += w_curv
+            H_post[a, b] -= w_curv
+            H_post[b, a] -= w_curv
+            ra, rb = _find(a), _find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+    groups: dict[int, list[int]] = {}
+    for i in range(K):
+        groups.setdefault(_find(i), []).append(i)
+
+    cov_post = np.zeros((K, K), dtype=float)
+    stderr_post = np.full(K, np.inf, dtype=float)
+    for nodes in groups.values():
+        idx = np.array(nodes, dtype=int)
+        if len(idx) == 1:
+            i0 = int(idx[0])
+            if not prev_unobs[i0] and H_post[i0, i0] > 0.0:
+                v0 = 1.0 / float(H_post[i0, i0])
+                cov_post[i0, i0] = v0
+                stderr_post[i0] = math.sqrt(v0)
+            continue
+        H_c = 0.5 * (H_post[np.ix_(idx, idx)] + H_post[np.ix_(idx, idx)].T)
+        scale = max(float(np.max(np.abs(H_c))), 1e-30)
+        if float(np.max(np.abs(H_c.sum(axis=1)))) <= 1e-7 * scale:
+            cov_c, bad_c = _jacobi_laplacian_pinv(H_c, rcond=1e-13)
+        else:
+            cov_raw_c, bad_c = _jacobi_spd_inv(H_c, rcond=1e-13)
+            cov_c = _center_cov(cov_raw_c)
+        cov_post[np.ix_(idx, idx)] = cov_c
+        stderr_post[idx] = np.where(bad_c, np.inf, np.sqrt(np.maximum(np.diag(cov_c), 1e-12)))
+    return cov_post, stderr_post
+
+
 def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: float):
     w_meta = _check_meta_weight(meta_weight)
     obs: list[tuple[int, int, float]] = []
@@ -632,45 +723,41 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
     post = np.exp(new_ls - new_ls.max())
     post /= post.sum()
 
-    # Propagate new direct pairwise evidence into the Laplace posterior covariance (Sherman–Morrison).
+    # Propagate new direct pairwise evidence into the Laplace posterior covariance.
     cov_post = fused.cov
     stderr_post = fused.stderr
     if w_meta > 0.0 and obs:
+        obs_curv: list[tuple[int, int, float]] = []
+        for a, b, _ in obs:
+            e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
+            obs_curv.append((a, b, w_meta * (e / ((1.0 + e) ** 2))))
         if fused.cov is not None and np.all(np.isfinite(fused.cov)):
-            cov_post = np.array(fused.cov, dtype=float, copy=True)
-            meta_prec = np.zeros(len(cov_post), dtype=float)
-            for a, b, _ in obs:
-                e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
-                w_curv = w_meta * (e / ((1.0 + e) ** 2))
-                if w_curv > 0.0:
-                    meta_prec[a] += w_curv
-                    meta_prec[b] += w_curv
-                    v = cov_post[:, a] - cov_post[:, b]
-                    denom = 1.0 + w_curv * float(v[a] - v[b])
-                    if denom > 1e-12:
-                        cov_post -= (w_curv / denom) * np.outer(v, v)
-            cov_post = 0.5 * (cov_post + cov_post.T)
-            stderr_post = np.sqrt(np.maximum(np.diag(cov_post), 0.0))
-            if fused.stderr is not None:
-                prev_unobs = ~np.isfinite(np.asarray(fused.stderr, dtype=float))
-                if np.any(prev_unobs):
-                    for u in np.flatnonzero(prev_unobs).tolist():
-                        if meta_prec[u] > 1e-15:
-                            var_u = 1.0 / float(meta_prec[u])
-                            cov_post[u, :] = 0.0
-                            cov_post[:, u] = 0.0
-                            cov_post[u, u] = var_u
-                            stderr_post[u] = math.sqrt(var_u)
-                        else:
-                            stderr_post[u] = np.inf
+            prev_unobs = (
+                ~np.isfinite(np.asarray(fused.stderr, dtype=float))
+                if fused.stderr is not None
+                else np.zeros(len(fused.cov), dtype=bool)
+            )
+            fused_cids = getattr(fused, "component_ids", None)
+            if fused_cids is not None or bool(np.any(prev_unobs)):
+                # Exact precision-space update avoids pinning unobserved items or disconnected
+                # component means to zero variance (which Sherman-Morrison on singular cov would do).
+                cov_post, stderr_post = _update_meta_cov_precision(fused.cov, prev_unobs, fused_cids, obs_curv)
+            else:
+                cov_post = np.array(fused.cov, dtype=float, copy=True)
+                for a, b, w_curv in obs_curv:
+                    if w_curv > 0.0:
+                        v = cov_post[:, a] - cov_post[:, b]
+                        denom = 1.0 + w_curv * float(v[a] - v[b])
+                        if denom > 1e-12:
+                            cov_post -= (w_curv / denom) * np.outer(v, v)
+                cov_post = 0.5 * (cov_post + cov_post.T)
+                stderr_post = np.sqrt(np.maximum(np.diag(cov_post), 0.0))
         elif fused.stderr is not None:
             se_arr = np.asarray(fused.stderr, dtype=float)
             valid_se = np.isfinite(se_arr) & (se_arr > 0.0)
             safe_var = np.where(valid_se, se_arr * se_arr, 1.0)
             prec = np.where(valid_se, 1.0 / safe_var, 0.0)
-            for a, b, _ in obs:
-                e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
-                w_curv = w_meta * (e / ((1.0 + e) ** 2))
+            for a, b, w_curv in obs_curv:
                 prec[a] += w_curv
                 prec[b] += w_curv
             stderr_post = np.where(prec > 1e-15, 1.0 / np.sqrt(np.maximum(prec, 1e-15)), np.inf)

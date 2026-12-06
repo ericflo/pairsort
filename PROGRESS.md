@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 602 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.8 s).
+- **Tests**: 633 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -556,6 +556,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 140 — Unidentifiable Cross-Component Prior Curvature (`0.25`) & Bridge Relevance Across Active Schedulers, `PairSorter` Enum Normalization & Non-Cascading Insert IDs**:
   - `schedule.py` & `sorter.py`: replaced arbitrary-offset cross-component Fisher curvature $w_{ij}$ and damped `focus_top_k` weights with the exact unidentifiable prior Fisher curvature (`0.25`) and unit bridge relevance (`1.0`) tracked dynamically via `comp_cur` across `active_pairs()` (dense & shortlist), `_active_pairs_large()`, and `PairSorter._insert_active_pairs()` — guaranteeing $C$ disconnected components bridge in exact $C - 1$ picks regardless of gauge offsets or `focus_top_k`.
   - `sorter.py`: normalized `.strip().lower()` on `coupling`, `pair_strategy`, `state_mode`, and `norm` in `PairSorter.__init__()`, and reserved incoming new-item IDs (plus guarded empty `SortResult`) in `_prepare_insert()` so colliding `itemN` auto-renumbering never cascades onto non-colliding incoming IDs (`630` tests passing).
+- **Cycle 141 — Jacobi-Scaled Bradley–Terry Covariance with Cancellation-Free Rayleigh Polish, Exact Precision-Space `pairwise_meta` Covariance & Enum/Label Hardening**:
+  - `couple.py`: added `_jacobi_spd_inv()` and `_jacobi_laplacian_pinv()` with exact gauge-mode deflation and cancellation-free sum-of-squares Rayleigh polish, wiring them into `bradley_terry(..., compute_cov=True)` (per-component for `prior == 0.0`, full Jacobi-scaled for `prior > 0.0`) so Laplace `cov`/`stderr`/`pair_stderr` stay accurate on hard-win graphs (`K=30`) and `10^{18}+` weight ratios instead of collapsing to `1e-6`; fixed `Coupled.__post_init__()` `RuntimeWarning` on empty `posterior` and normalized `method` in `couple()`.
+  - `blend.py` & `calibrate.py`: added exact precision-space covariance recovery (`_update_meta_cov_precision()`) in `_pairwise_meta_post()` for unobserved/disconnected `fused` states (eliminating Sherman–Morrison zero-variance anchor shrinkage on untouched pairs and cross-component bridges); preserved active-dimension covariance in `LinearBlend.fuse()`; normalized `norm`/`strategy` casing across `LinearBlend`, `dimension_features()`, and `reliability()`; aligned `_to_label_array()` sequence `None`/blank-string parsing and `Profile` `None`-value `ValueError` handling (`633` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -563,4 +566,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 140).
+Last commit: see `git log -1` (Audit cycle 141).
