@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 458 passing (`pytest`, offline, ~10.2 s).
+- **Tests**: 463 passing (`pytest`, offline, ~10.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -402,6 +402,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 89 — `PairSorter` Lifecycle & Guard Parity, Clean CLI Errors/Audit Recovery & Whitespace-Only Key Hardening**:
   - `sorter.py`: emitted balanced `"start"`/`"stop"`/`"done"` `on_event` lifecycles on `K == 1` and mid-loop `BudgetExceededError` recovery in `sort()`/`asort()`; reported `"fixed pairs (N) judged"` for explicit `pairs=` instead of `"max_pairs budget (N) reached"`; validated `seed`, `both_orders`, `adaptive`, `progress`, `on_round`, and `on_event` at construction time.
   - `cli.py`, `backends/{jev,openrouter,providers}.py`, `examples/sort_papers.py` & `docs/usage.md`: caught `(ValueError, OSError)` cleanly in `cli.main()` (exit code 1 without tracebacks); expanded `_validate_run_args()` to validate all numeric/fusion flags before `--dry-run` or backend init; saved `--audit` JSONL alongside `--json`/`--out` on mid-run `BudgetExceededError`; accepted both `round-robin` and `round_robin` across `sort`/`estimate`/`demo` (plus `--budget` and strategy validation on `demo`); stripped whitespace-only API keys & `OPENROUTER_BASE_URL` across all network backends so `available()`, `pairsort backends`, and `pairsort demo` never hang on blank keys or shadow fallback env vars; synced `--pairs-per-item` help text and test count in `docs/usage.md` (`458` tests passing).
+- **Cycle 90 — Float-Tie-Safe `intransitivity_rate()`, Fail-Fast `JuryJudge` Cancellation, `__main__` Import Safety & Strict Int Guards**:
+  - `pairwise.py`: fixed `PairwiseMatrix.intransitivity_rate()` to orient edges from the exact antisymmetric margin `|W - W.T| > 1e-12 * N` so IEEE-754 tie drift can never break `U` symmetry or report `1.0` intransitivity on exact 50/50 ties; rejected non-integer float indices/sizes and 2D/boolean `probs` in `PairwiseMatrix`, `add()`, `add_choice()`, and `add_ranking()`.
+  - `backends/jury.py`, `backends/_http.py` & `__main__.py`: upgraded `JuryJudge._aanswer()` to Python 3.10-compatible `create_task`/`FIRST_COMPLETED` with `finally` cancellation & draining (and sync `_answer()` to `as_completed` + future cancellation) so slow sibling judges are cancelled immediately on `BudgetExceededError` or unreachable `min_judges`; rejected float `min_judges`/`max_concurrency`/`max_retries` and bool probabilities/`mean_label_mass`; guarded `pairsort/__main__.py` with `if __name__ == "__main__":` for safe package walking (`463` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -409,4 +412,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 89).
+Last commit: see `git log -1` (Audit cycle 90).

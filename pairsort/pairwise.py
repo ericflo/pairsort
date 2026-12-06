@@ -60,7 +60,7 @@ class PairwiseMatrix:
     """
 
     def __init__(self, k: int):
-        if isinstance(k, bool):
+        if isinstance(k, (bool, float)):
             raise ValueError(f"k must be a non-negative integer, got {k!r}")
         k = int(k)
         if k < 0:
@@ -127,7 +127,7 @@ class PairwiseMatrix:
 
     def add(self, i: int, j: int, p_ij: float, weight: float = 1.0) -> None:
         """Record one judgment that i beats j with probability ``p_ij``."""
-        if isinstance(i, bool) or isinstance(j, bool):
+        if isinstance(i, (bool, float)) or isinstance(j, (bool, float)):
             raise ValueError(f"pair indices must be integers, got ({i!r}, {j!r})")
         if isinstance(p_ij, bool):
             raise ValueError(f"p_ij must be finite and in [0, 1], got {p_ij!r}")
@@ -176,10 +176,15 @@ class PairwiseMatrix:
           recovers ``sigmoid(theta_a - theta_b)`` identically.
         """
         raw_idxs = list(indices)
-        if any(isinstance(i, bool) for i in raw_idxs):
-            raise ValueError("add_choice indices must be integers, not booleans")
+        if any(isinstance(i, (bool, float)) for i in raw_idxs):
+            raise ValueError("add_choice indices must be integers, not booleans or floats")
         idxs = [int(i) for i in raw_idxs]
-        q = np.asarray(probs, dtype=float).ravel()
+        q_raw = np.asarray(probs)
+        if q_raw.ndim != 1:
+            raise ValueError(f"probs must be 1D, got shape {q_raw.shape}")
+        if q_raw.dtype == bool or any(isinstance(v, bool) for v in q_raw.tolist()):
+            raise ValueError("probs must be finite non-negative numbers, not booleans")
+        q = q_raw.astype(float)
         if len(idxs) != len(q):
             raise ValueError(f"indices length {len(idxs)} != probs length {len(q)}")
         if len(idxs) < 2:
@@ -218,8 +223,8 @@ class PairwiseMatrix:
     def add_ranking(self, order, weight: float = 1.0) -> None:
         """Record a (full or partial) strict ranking ``order`` (best-first) via pairwise rank-breaking."""
         raw_order = list(order)
-        if any(isinstance(i, bool) for i in raw_order):
-            raise ValueError("add_ranking indices must be integers, not booleans")
+        if any(isinstance(i, (bool, float)) for i in raw_order):
+            raise ValueError("add_ranking indices must be integers, not booleans or floats")
         idxs = [int(i) for i in raw_order]
         if len(idxs) < 2:
             raise ValueError("add_ranking requires at least 2 items")
@@ -307,10 +312,11 @@ class PairwiseMatrix:
             N = self.n
         obs = N > 0
         np.fill_diagonal(obs, False)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            P = np.where(obs, W / np.where(obs, N, 1.0), np.nan)
-        decisive = obs & (P != 0.5)
-        A = (decisive & (P > 0.5)).astype(float)
+        # Use exact antisymmetric margin (W - W.T) with relative tolerance so IEEE-754 drift
+        # on 50/50 ties never breaks U-symmetry or fabricates phantom 3-cycles.
+        margin = W - W.T
+        decisive = obs & (np.abs(margin) > 1e-12 * N)
+        A = (decisive & (margin > 0.0)).astype(float)
         U = decisive.astype(float)
         # tr(M^3) = sum((M @ M) * M.T) — O(K^3) without forming M^3 explicitly.
         triangles = float(np.sum((U @ U) * U)) / 6.0

@@ -28,10 +28,10 @@ class _HTTPJudgeBase(JudgeBackend):
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        if isinstance(max_concurrency, bool) or int(max_concurrency) < 1:
-            raise ValueError(f"max_concurrency must be >= 1, got {max_concurrency!r}")
-        if isinstance(max_retries, bool) or int(max_retries) < 1:
-            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        if isinstance(max_concurrency, (bool, float)) or int(max_concurrency) < 1:
+            raise ValueError(f"max_concurrency must be an integer >= 1, got {max_concurrency!r}")
+        if isinstance(max_retries, (bool, float)) or int(max_retries) < 1:
+            raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}")
         if isinstance(timeout, bool):
             raise ValueError(f"timeout must be finite and positive, got {timeout!r}")
         tf = float(timeout)

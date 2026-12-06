@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import math
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Sequence
 
 import numpy as np
@@ -99,7 +99,7 @@ class JuryJudge(JudgeBackend):
                 raise ValueError("temperatures must be positive finite numbers matching the number of judges")
             self.temperatures = temps
 
-        if min_judges is not None and isinstance(min_judges, bool):
+        if min_judges is not None and isinstance(min_judges, (bool, float)):
             raise ValueError(f"min_judges must be an integer in [1, {len(self.judges)}], got {min_judges!r}")
         self.min_judges = len(self.judges) if min_judges is None else int(min_judges)
         if not (1 <= self.min_judges <= len(self.judges)):
@@ -133,7 +133,7 @@ class JuryJudge(JudgeBackend):
         vals = []
         for j in self.judges:
             lm = getattr(j, "mean_label_mass", None)
-            if lm is not None and math.isfinite(float(lm)):
+            if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
                 vals.append(float(lm))
         return float(sum(vals) / len(vals)) if vals else None
 
@@ -211,10 +211,14 @@ class JuryJudge(JudgeBackend):
                 dist = ans_map[key]
                 raw_vals = []
                 for o in opts:
-                    try:
-                        fv = float(dist.get(o, 0.0))
-                    except (TypeError, ValueError):
+                    raw_val = dist.get(o, 0.0)
+                    if isinstance(raw_val, bool):
                         fv = 0.0
+                    else:
+                        try:
+                            fv = float(raw_val)
+                        except (TypeError, ValueError):
+                            fv = 0.0
                     raw_vals.append(fv if (math.isfinite(fv) and fv > 1e-6) else 1e-6)
                 v = np.array(raw_vals, dtype=float)
                 v = v / v.sum()
@@ -275,6 +279,7 @@ class JuryJudge(JudgeBackend):
 
         successes: list[tuple[int, dict[str, dict[str, float]]]] = []
         errors: list[Exception] = []
+        max_failures = len(self.judges) - self.min_judges
         if len(self.judges) == 1:
             try:
                 successes.append(_call((0, self.judges[0])))
@@ -285,13 +290,24 @@ class JuryJudge(JudgeBackend):
         else:
             with ThreadPoolExecutor(max_workers=len(self.judges)) as ex:
                 futs = [ex.submit(_call, (i, j)) for i, j in enumerate(self.judges)]
-                for fut in futs:
-                    try:
-                        successes.append(fut.result())
-                    except BudgetExceededError:
-                        raise
-                    except Exception as e:  # noqa: BLE001
-                        errors.append(e)
+                try:
+                    for fut in as_completed(futs):
+                        try:
+                            successes.append(fut.result())
+                        except BudgetExceededError:
+                            for other in futs:
+                                other.cancel()
+                            raise
+                        except Exception as e:  # noqa: BLE001
+                            errors.append(e)
+                            if len(errors) > max_failures:
+                                for other in futs:
+                                    other.cancel()
+                                break
+                except BaseException:
+                    for other in futs:
+                        other.cancel()
+                    raise
 
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
@@ -309,18 +325,33 @@ class JuryJudge(JudgeBackend):
                 self._sync_member_usage(idx)
             return idx, res
 
-        results = await asyncio.gather(*(_call(i, j) for i, j in enumerate(self.judges)), return_exceptions=True)
+        max_failures = len(self.judges) - self.min_judges
+        tasks = [asyncio.create_task(_call(i, j)) for i, j in enumerate(self.judges)]
+        pending = set(tasks)
         successes: list[tuple[int, dict[str, dict[str, float]]]] = []
-        errors: list[BaseException] = []
-        for item in results:
-            if isinstance(item, BudgetExceededError):
-                raise item
-            if isinstance(item, BaseException) and not isinstance(item, Exception):
-                raise item
-            if isinstance(item, Exception):
-                errors.append(item)
-            else:
-                successes.append(item)
+        errors: list[Exception] = []
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                fatal: BaseException | None = None
+                for t in done:
+                    exc = t.exception()
+                    if exc is None:
+                        successes.append(t.result())
+                    elif isinstance(exc, BudgetExceededError) or not isinstance(exc, Exception):
+                        if fatal is None:
+                            fatal = exc
+                    else:
+                        errors.append(exc)
+                if fatal is not None:
+                    raise fatal
+                if len(errors) > max_failures:
+                    raise errors[0]
+        finally:
+            if pending:
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
         if len(successes) < self.min_judges:
             raise errors[0] if errors else RuntimeError("jury failed to reach min_judges")
         if len(successes) < len(self.judges):
