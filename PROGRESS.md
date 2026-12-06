@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 583 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~15.4 s).
+- **Tests**: 586 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -514,6 +514,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`: caught `(OSError, UnicodeDecodeError, ValueError)` in `_cache_get()` so corrupt non-UTF-8 cache files degrade cleanly to cache misses; hardened `default_cache_dir()` to strip `PAIRSORT_CACHE`/`XDG_CACHE_HOME` and skip regular files and broken symlinks in favor of the next writable cache location.
   - `backends/{jev,providers}.py`, `tools.py` & `cli.py`: formatted resolved `resolved_model` / `self.account_id` / `self.model` values (instead of `None`) in Cloudflare/Gemini env validation errors, and isolated per-provider `ValueError` config errors in both `pairsort_backends` (`_backends_snapshot()`) and `pairsort backends` (`cmd_backends()`) so a single malformed env var surfaces cleanly instead of crashing diagnostics.
   - `mcp.py`: rejected non-finite float JSON-RPC `id` (`NaN`/`Infinity`) with `-32600 Invalid Request` instead of silently rewriting to `null` (`583` tests passing).
+- **Cycle 126 — `SortResult.merge()` `None`-Config & BOM/Binary `load()`, `OpenRouterJudge` Pricing/URL Parity & `open_models` Stripping**:
+  - `result.py` & `calibrate.py`: safely coalesced `None`-valued `config["tau"]` / `config["delta"]` / `coupling` / `norm` and non-dict `config`/`usage` in `SortResult.merge()`; read `SortResult.load()` and `Profile.load()` with `utf-8-sig` (UTF-8 BOM tolerance) and translated `UnicodeDecodeError` into actionable file-named `ValueError`s.
+  - `backends/openrouter.py`: added caller-supplied `pricing=(in_per_1m, out_per_1m)` forwarding to `OpenRouterJudge` (matching all other HTTP judges) and normalized Jev-endpoint `OPENROUTER_BASE_URL` suffixes (`/alpha/decisions`, `/v1/systemone`) via `_strip_v1_suffix` before appending `/v1/chat/completions`.
+  - `backends/open_models.py`: passed stripped `self.repo` to `AutoTokenizer` / `AutoModelForCausalLM` in `HFCausalChoiceJudge`, coalesced whitespace-only `variant` to `"ultra"` in `d3_judge()`, and validated/stripped `repo` in `karpo_judge()`, `strands_judge()`, and `decider_judge()` (`586` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -521,4 +525,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 125).
+Last commit: see `git log -1` (Audit cycle 126).

@@ -356,7 +356,11 @@ class Profile:
     def load(cls, path) -> "Profile":
         p = Path(path)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            raw = p.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{p}: not valid UTF-8 ({exc.reason})") from exc
+        try:
+            data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
         if not isinstance(data, dict):

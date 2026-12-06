@@ -57,6 +57,7 @@ class OpenRouterJudge(OpenAICompatJudge):
         cache_dir=None,
         provider: dict | None = None,
         *,
+        pricing: tuple[float, float] | None = None,
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
@@ -67,10 +68,8 @@ class OpenRouterJudge(OpenAICompatJudge):
         if raw_or_base:
             if raw_or_base.endswith("/chat/completions"):
                 chat_url = raw_or_base
-            elif raw_or_base.endswith("/v1"):
-                chat_url = f"{raw_or_base}/chat/completions"
             else:
-                chat_url = f"{raw_or_base}/v1/chat/completions"
+                chat_url = f"{_strip_v1_suffix(raw_or_base)}/v1/chat/completions"
         else:
             chat_url = API_URL
         super().__init__(
@@ -84,6 +83,7 @@ class OpenRouterJudge(OpenAICompatJudge):
             timeout=timeout,
             max_retries=max_retries,
             cache_dir=cache_dir,
+            pricing=pricing,
             extra_headers={
                 "HTTP-Referer": "https://github.com/ericflo/pairsort",
                 "X-Title": "pairsort",

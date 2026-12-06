@@ -1021,7 +1021,9 @@ class SortResult:
         other_map = [id_to_idx[it.id] for it in other.items]
         matrices: dict[str, PairwiseMatrix] = {}
         per_dim: dict[str, Coupled] = {}
-        coupling_method = str(self.config.get("coupling", "auto"))
+        cfg_in = self.config if isinstance(self.config, dict) else {}
+        other_cfg = other.config if isinstance(other.config, dict) else {}
+        coupling_method = str(cfg_in.get("coupling") or "auto")
         if coupling_method not in VALID_COUPLINGS:
             coupling_method = "auto"
 
@@ -1041,7 +1043,7 @@ class SortResult:
             eff_coupling = "bt" if (coupling_method == "pkpd" and not m.complete) else coupling_method
             per_dim[d] = couple(m, eff_coupling)
 
-        norm = str(self.config.get("norm", "z"))
+        norm = str(cfg_in.get("norm") or "z")
         if norm not in B.NORMALIZERS:
             norm = "z"
         use_weights = {d: self.weights[d] for d in shared_dims if d in self.weights}
@@ -1049,9 +1051,15 @@ class SortResult:
         fused, Z, w_arr = blend.fuse(per_dim, shared_dims)
         order = [int(i) for i in fused.order]
 
-        tau = float(self.config.get("tau", 0.0))
-        delta_explicit = self.config.get("delta_explicit")
-        delta = _effective_delta(delta_explicit, K) if "delta_explicit" in self.config else float(self.config.get("delta", _effective_delta(None, K)))
+        raw_tau = cfg_in.get("tau")
+        tau = 0.0 if raw_tau is None else float(raw_tau)
+        delta_explicit = cfg_in.get("delta_explicit")
+        raw_delta = cfg_in.get("delta")
+        delta = (
+            _effective_delta(delta_explicit, K)
+            if "delta_explicit" in cfg_in
+            else (_effective_delta(None, K) if raw_delta is None else float(raw_delta))
+        )
         top_p = float(fused.posterior.max()) if K else 0.0
         g = B.gap(fused.posterior) if K >= 2 else 1.0
         if K == 1:
@@ -1070,19 +1078,21 @@ class SortResult:
         n_pairs_obs = int(np.triu(obs_any, 1).sum())
 
         usage_keys = ("requests", "questions", "cache_hits", "input_tokens", "output_tokens", "cost_usd", "judgments")
+        u_self = self.usage if isinstance(self.usage, dict) else {}
+        u_other = other.usage if isinstance(other.usage, dict) else {}
         merged_usage: dict[str, Any] = {
-            k: (self.usage.get(k, 0) or 0) + (other.usage.get(k, 0) or 0) for k in usage_keys
+            k: (u_self.get(k, 0) or 0) + (u_other.get(k, 0) or 0) for k in usage_keys
         }
         merged_usage["pairs"] = n_pairs_obs
         merged_usage["pairs_possible"] = total_pairs
 
-        cfg = dict(self.config)
+        cfg = dict(cfg_in)
         if isinstance(cfg.get("dimension_specs"), list):
             shared_set = set(shared_dims)
             cfg["dimension_specs"] = [s for s in cfg["dimension_specs"] if isinstance(s, dict) and s.get("name") in shared_set]
         cfg["delta"] = delta
         cfg["fusion"] = "linear"
-        cfg["merged_from"] = [self.config.get("backend"), other.config.get("backend")]
+        cfg["merged_from"] = [cfg_in.get("backend"), other_cfg.get("backend")]
         cfg["merge_weight"] = w
         cfg["stop_reason"] = f"merged ({n_pairs_obs}/{total_pairs} unique pairs observed)"
 
@@ -1497,7 +1507,11 @@ class SortResult:
         """Load a :class:`SortResult` saved by :meth:`save`."""
         p = Path(path)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            raw = p.read_text(encoding="utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{p}: not valid UTF-8 ({exc.reason})") from exc
+        try:
+            data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise ValueError(f"{p}: invalid JSON ({exc.msg})") from exc
         return cls.from_dict(data)

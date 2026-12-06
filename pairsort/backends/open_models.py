@@ -285,7 +285,7 @@ def d3_judge(
     **model_kw,
 ) -> InProcessSystemOne:
     """vLLM Semantic Router Decision 3.0 models (``ultra`` | ``turbo`` | ``base`` | ``nano`` or full repo)."""
-    key = (variant or "ultra").strip()
+    key = (variant or "").strip() or "ultra"
     repo = D3_VARIANTS.get(key.lower(), key)
     return hf_systemone_judge(
         repo,
@@ -332,6 +332,9 @@ def karpo_judge(
     """MachinePulse karpo-decision-31B (Decision Index #3, Apache-2.0) in process."""
     from pathlib import Path
 
+    if not isinstance(repo, str) or not repo.strip():
+        raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    repo = repo.strip()
     mod = _need(
         "karpo_decision.decider",
         'pip install "karpo-decision @ git+https://github.com/machinepulse-ai/karpo-decision"',
@@ -363,6 +366,9 @@ def strands_judge(
     max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """Strands Agents Decider v2 (Decision Index #9) via ``pip install strands-decider``."""
+    if not isinstance(repo, str) or not repo.strip():
+        raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    repo = repo.strip()
     core = _need("strands_decider.core", "pip install strands-decider")
     decision = _need("strands_decider.decision", "pip install strands-decider")
     engine = decision.load_decision_engine(repo, device=device)
@@ -413,6 +419,9 @@ def decider_judge(
     max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """Mapika/decider-* (decider-2b, decider-31b) via `decider.infer.Decider(...).system_one`."""
+    if not isinstance(repo, str) or not repo.strip():
+        raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    repo = repo.strip()
     infer = _need("decider.infer", "install decider-ai (`pip install decider-ai`) or add Mapika/decider to PYTHONPATH")
     d = infer.Decider(repo)
     return InProcessSystemOne(
@@ -546,11 +555,11 @@ class HFCausalChoiceJudge(JudgeBackend):
         tf = _need("transformers", "pip install 'pairsort[hf]'")
         torch = _need("torch", "pip install torch")
         self._torch = torch
-        self.tok = tf.AutoTokenizer.from_pretrained(repo)
+        self.tok = tf.AutoTokenizer.from_pretrained(self.repo)
         try:
-            self.model = tf.AutoModelForCausalLM.from_pretrained(repo, dtype="auto")
+            self.model = tf.AutoModelForCausalLM.from_pretrained(self.repo, dtype="auto")
         except TypeError:
-            self.model = tf.AutoModelForCausalLM.from_pretrained(repo, torch_dtype="auto")
+            self.model = tf.AutoModelForCausalLM.from_pretrained(self.repo, torch_dtype="auto")
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model.to(self.device).eval()
         self._label_mass_sum: float = 0.0
