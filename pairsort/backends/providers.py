@@ -218,15 +218,15 @@ def _extract_logprob_mass(content: list[dict], letters: str) -> tuple[dict[str, 
 
 
 _THINK_BLOCK_RE = re.compile(
-    r"<(?:think|thought|reasoning)>.*?</(?:think|thought|reasoning)>",
+    r"<(?:think|thinking|thought|reasoning)>.*?</(?:think|thinking|thought|reasoning)>",
     re.I | re.S,
 )
 _ORPHAN_CLOSE_THINK_RE = re.compile(
-    r"^.*</(?:think|thought|reasoning)>",
+    r"^.*</(?:think|thinking|thought|reasoning)>",
     re.I | re.S,
 )
 _UNCLOSED_THINK_RE = re.compile(
-    r"<(?:think|thought|reasoning)>.*$",
+    r"<(?:think|thinking|thought|reasoning)>.*$",
     re.I | re.S,
 )
 
@@ -336,6 +336,16 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                         rest = (1.0 - cf) / max(1, len(letters) - 1)
                         parsed = {L: (cf if L == ch else rest) for L in letters}
             if parsed and any(v > 0.0 for v in parsed.values()):
+                # If the model reported valid sub-unit probabilities for a proper subset of options
+                # (e.g. {"A": 0.75} on binary A/B), assign the complementary mass (1 - sum) to omitted
+                # options instead of collapsing P(A) to 0.9999 via the 1e-4 floor.
+                if 0 < len(parsed) < len(letters):
+                    spec_sum = sum(parsed.values())
+                    if 0.0 < spec_sum < 1.0:
+                        missing = [L for L in letters if L not in parsed]
+                        rem = (1.0 - spec_sum) / len(missing)
+                        for L in missing:
+                            parsed[L] = rem
                 best_dist = parsed
 
     if not best_dist:

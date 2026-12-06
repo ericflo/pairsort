@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 536 passing (`pytest`, offline, ~12.6 s).
+- **Tests**: 540 passing (`pytest`, offline, ~13.7 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -467,6 +467,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 111 — `serve.py` Short-Read Framing & Compact/Compare Validation, CLI `BrokenPipeError` & Leaderboard Resilience**:
   - `serve.py`: added `_read_exact()` for short-read-safe `Content-Length` and chunked request body reads; rejected boolean `a`/`b` and non-string `question`/`objective` in `handle_compare()`, validated `objective` and optional `compact` boolean in `handle_sort()`/`handle_insert()` (passing `compact` through to `to_dict()`), and validated non-empty string `host` in `serve()`.
   - `cli.py`: caught `BrokenPipeError` before `OSError` across all subcommands (returning exit code `0` cleanly for Unix pipes like `pairsort sort ... | head -n 5`) and hardened `pairsort backends --leaderboard` table formatting against `None`, `NaN`, bool, and non-numeric upstream Hugging Face dataset fields (`536` tests passing).
+- **Cycle 112 — `<thinking>` Stripping & Partial-JSON Complement Mass, Collision-Free `as_dimensions()` & Async-Lambda `FunctionJudge`**:
+  - `backends/providers.py`: added `<thinking>...</thinking>` (Claude/Hermes/CoT models) to all three reasoning-trace stripping regexes in `_parse_verbal_response()`, and distributed complementary probability mass `1 - sum(parsed)` across omitted options when partial JSON gives valid sub-unit probabilities (e.g. `{"A": 0.75}` → `0.75 / 0.25` instead of collapsing to `0.9999`).
+  - `api.py`: fixed `as_dimensions()` name-deduplication collision (`["q", "q_2", "q"]` now produces `["q", "q_2", "q_3"]`), rejected empty question lists/dicts and blank `Dimension.name` / `Item.id` (preserving lossless `save()`/`load()` round-trips), validated `callable(fn)` and actionable `None`-return errors in `FunctionJudge`, and supported awaitable-returning lambdas seamlessly inside `FunctionJudge._aanswer()` (`540` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -474,4 +477,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 111).
+Last commit: see `git log -1` (Audit cycle 112).

@@ -18,6 +18,7 @@ Nothing here hides power: every keyword of :class:`~pairsort.sorter.PairSorter` 
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import inspect
 import math
@@ -100,14 +101,23 @@ def as_dimensions(by) -> list[Dimension]:
             out.append(dim)
         else:
             raise TypeError(f"can't turn {d!r} into a question")
-    seen: dict[str, int] = {}
+    if not out:
+        raise ValueError('at least one question is required, e.g. pairsort.sort(items, "Which is clearer?")')
+    used: set[str] = set()
     deduped: list[Dimension] = []
     for d in out:  # unique names without mutating caller's Dimension objects
-        if d.name in seen:
-            seen[d.name] += 1
-            deduped.append(dataclasses.replace(d, name=f"{d.name}_{seen[d.name]}"))
+        if not isinstance(d.name, str) or not d.name.strip():
+            raise ValueError(f"dimension name must be a non-empty string, got {d.name!r}")
+        if d.name in used:
+            n = 2
+            cand = f"{d.name}_{n}"
+            while cand in used:
+                n += 1
+                cand = f"{d.name}_{n}"
+            used.add(cand)
+            deduped.append(dataclasses.replace(d, name=cand))
         else:
-            seen[d.name] = 1
+            used.add(d.name)
             deduped.append(d)
     return deduped
 
@@ -206,6 +216,8 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
     else:
         for n, it in enumerate(originals):
             if isinstance(it, Item):
+                if not isinstance(it.id, str) or not it.id.strip():
+                    raise ValueError(f"Item.id must be a non-empty string, got {it.id!r}")
                 out.append(it)
             elif isinstance(it, dict):
                 out.append(_item_from(it, n))
@@ -248,6 +260,8 @@ class FunctionJudge(JudgeBackend):
 
     def __init__(self, fn: Callable, name: str | None = None, cache_dir=None, **kw):
         super().__init__(cache_dir=cache_dir, **kw)
+        if not callable(fn):
+            raise TypeError(f"FunctionJudge requires a callable judge function, got {type(fn).__name__}")
         self.fn = fn
         self.name = name or f"function:{getattr(fn, '__name__', 'judge')}"
         self._is_async = inspect.iscoroutinefunction(fn) or inspect.iscoroutinefunction(getattr(fn, "__call__", None))
@@ -282,6 +296,8 @@ class FunctionJudge(JudgeBackend):
                 )
         elif isinstance(r, (bool, np.bool_)):
             p = 1.0 if r else 0.0
+        elif r is None:
+            raise ValueError("function judge returned None; return a float in [0, 1], bool, 'A', 'B', or 'tie'")
         else:
             p = float(r)
             if not math.isfinite(p):
@@ -305,12 +321,15 @@ class FunctionJudge(JudgeBackend):
         return out
 
     async def _aanswer(self, state, questions):
-        if not self._is_async:
-            return await super()._aanswer(state, questions)
         out = {}
         for key, q in questions.items():
             opts, question, a, b = self._prep_pair(q)
-            r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
+            if self._is_async:
+                r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
+            else:
+                r = await asyncio.to_thread(
+                    (lambda: self.fn(question, a, b, context=state)) if self._ctx else (lambda: self.fn(question, a, b))
+                )
             if inspect.isawaitable(r):
                 r = await r
             p = self._coerce_return(r)
