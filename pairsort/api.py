@@ -66,6 +66,26 @@ def _slug(question: str) -> str:
     return "_".join(words[:2]) or "quality"
 
 
+_DIM_SPEC_KEYS = frozenset({"name", "question", "q", "guidance", "context", "weight"})
+
+
+def _is_dim_spec_dict(d: dict) -> bool:
+    """Return True if ``d`` is a single Dimension-spec dict rather than a ``{dim_name: question}`` mapping."""
+    if not isinstance(d, dict) or "question" not in d:
+        return False
+    if not isinstance(d["question"], str):
+        return False
+    if not set(d).issubset(_DIM_SPEC_KEYS):
+        return False
+    if "weight" in d and d["weight"] is not None and (isinstance(d["weight"], bool) or not isinstance(d["weight"], (int, float))):
+        return False
+    if "name" in d and d["name"] is not None and not isinstance(d["name"], str):
+        return False
+    if "guidance" in d and d["guidance"] is not None and not isinstance(d["guidance"], str):
+        return False
+    return True
+
+
 def as_dimensions(by) -> list[Dimension]:
     """Anything question-like -> a list of Dimension (names auto-generated and de-duplicated without mutating inputs)."""
     if by is None:
@@ -78,7 +98,7 @@ def as_dimensions(by) -> list[Dimension]:
         if by in PRESETS:
             return [dataclasses.replace(d) for d in PRESETS[by]]
         by = [by]
-    elif isinstance(by, dict) and not {"question"} <= set(by):
+    elif isinstance(by, dict) and not _is_dim_spec_dict(by):
         by = [_dim_from_value(name, q) for name, q in by.items()]
     elif isinstance(by, dict):
         by = [by]
@@ -127,9 +147,14 @@ def _dim_from_dict(d: dict) -> Dimension:
     if not isinstance(q, str) or not q.strip():
         raise ValueError(f"dimension dict needs a non-empty string 'question': {d!r}")
     raw_w = d.get("weight", 1.0)
+    if raw_w is None:
+        raw_w = 1.0
     if isinstance(raw_w, bool):
         raise ValueError(f"dimension weight must be a finite number, got {raw_w!r}")
-    return Dimension(d.get("name") or _slug(q), q, d.get("guidance", ""), d.get("context"), float(raw_w))
+    raw_g = d.get("guidance")
+    if raw_g is not None and not isinstance(raw_g, str):
+        raise ValueError(f"dimension guidance must be a string, got {type(raw_g).__name__}")
+    return Dimension(d.get("name") or _slug(q), q, raw_g or "", d.get("context"), float(raw_w))
 
 
 def _dim_from_value(name: str, q) -> Dimension:

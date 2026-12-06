@@ -20,7 +20,7 @@ import math
 import os
 from typing import Any
 
-from .api import acompare, asort, compare, estimate, resolve_default_judge, sort
+from .api import _is_dim_spec_dict, acompare, asort, compare, estimate, resolve_default_judge, sort
 from .backends import (
     PROVIDER_PRESETS,
     AnthropicJudge,
@@ -232,7 +232,7 @@ def anthropic_tools() -> list[dict[str, Any]]:
 def _to_gemini_schema(node: Any) -> Any:
     """Convert JSON Schema draft-07 constructs into Google Gemini's OpenAPI 3.0 subset."""
     if not isinstance(node, dict):
-        return node
+        return copy.deepcopy(node)
     out: dict[str, Any] = {}
     for k, v in node.items():
         if k == "exclusiveMinimum":
@@ -247,7 +247,7 @@ def _to_gemini_schema(node: Any) -> Any:
                 child["type"] = "string"
             out["items"] = child
         else:
-            out[k] = _to_gemini_schema(v) if isinstance(v, dict) else v
+            out[k] = _to_gemini_schema(v) if isinstance(v, dict) else copy.deepcopy(v)
     # Gemini FunctionDeclaration requires an explicit 'type' on parameter schemas.
     if "type" not in out and ("description" in out or "properties" in out):
         out["type"] = "object" if "properties" in out else "string"
@@ -270,7 +270,8 @@ def _parse_args(arguments: dict[str, Any] | str | None) -> dict[str, Any]:
     if arguments is None:
         return {}
     if isinstance(arguments, str):
-        parsed = json.loads(arguments) if arguments.strip() else {}
+        cleaned = arguments.lstrip("\ufeff").strip()
+        parsed = json.loads(cleaned) if cleaned else {}
         if not isinstance(parsed, dict):
             raise ValueError("tool arguments JSON must be an object")
         return parsed
@@ -281,7 +282,7 @@ def _parse_args(arguments: dict[str, Any] | str | None) -> dict[str, Any]:
 
 def _normalize_questions_arg(q):
     # JSON arrays of [question, weight] inside a dict become (question, weight) tuples for as_dimensions.
-    if isinstance(q, dict) and "question" not in q:
+    if isinstance(q, dict) and not _is_dim_spec_dict(q):
         out = {}
         for k, v in q.items():
             if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and isinstance(v[1], (int, float)) and not isinstance(v[1], bool):
@@ -478,7 +479,7 @@ def _resolve_judge_arg(arg_val: Any, default_judge: Any) -> Any:
 def _format_sort_output(res, top: int | None) -> dict[str, Any]:
     rows = res.rows()
     if top is not None:
-        n_top = int(top)
+        n_top = _reject_bool_int(top, "top")
         if n_top < 1:
             raise ValueError(f"top must be >= 1, got {top!r}")
         rows = rows[:n_top]

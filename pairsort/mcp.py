@@ -172,6 +172,10 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
         stripped = line.strip()
         if not stripped:
             continue
+        if stripped.startswith(b"\xef\xbb\xbf"):
+            stripped = stripped[3:].lstrip()
+            if not stripped:
+                continue
         if stripped.startswith((b"{", b"[")):
             return json.loads(stripped.decode("utf-8")), "line"
         if b":" not in line:
@@ -213,7 +217,7 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
         if payload is None:
             return None, "framed"
         try:
-            return json.loads(payload.decode("utf-8")), "framed"
+            return json.loads(payload.decode("utf-8-sig")), "framed"
         except (ValueError, json.JSONDecodeError) as exc:
             raise _FrameParseError(str(exc), framing="framed") from exc
 
@@ -250,7 +254,7 @@ def serve_stdio(
                     {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
                     err_framing,
                 )
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError):
                 return 0
             continue
         if msg is None:
@@ -290,5 +294,5 @@ def serve_stdio(
         if resp is not None:
             try:
                 _write_message(out_stream, resp, framing)
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError):
                 return 0
