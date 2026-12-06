@@ -447,6 +447,7 @@ def cmd_backends(args) -> int:
         AnthropicJudge,
         FastinoJudge,
         GeminiJudge,
+        OpenAIDecisionsJudge,
         OpenRouterJevJudge,
         TypeSafeJevJudge,
         fetch_decision_index,
@@ -481,7 +482,10 @@ def cmd_backends(args) -> int:
     print(f"{'fastino[:MODEL]':<34}{('ready' if fst.available() else 'no key'):<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
     ts = TypeSafeJevJudge()
     print(f"{'typesafe[:MODEL]':<34}{('ready' if ts.available() else 'no key'):<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
-    print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: REAX, karpo, decider, Meteor, pairsort serve")
+    oad = OpenAIDecisionsJudge()
+    print(f"{'openai-decisions[:MODEL]':<34}{('ready' if oad.available() else 'no key'):<14}OpenAI Decisions API {oad.DEFAULT_MODEL} via /v1/decisions (OPENAI_API_KEY)")
+    print(f"{'decisions:URL[#MODEL]':<34}{'-':<14}any Structured Decisions /v1/decisions server (vLLM, LiteLLM, pairsort serve)")
+    print(f"{'jev-wire:URL[#MODEL]':<34}{'-':<14}any /v1/systemone server: vLLM, REAX, karpo, decider, Meteor, pairsort serve")
     print()
     print(f"{'direct provider':<34}{'status':<14}default model & notes")
     ant = AnthropicJudge()
@@ -915,7 +919,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(aud_p)
     aud_p.set_defaults(fn=cmd_audit)
 
-    v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/sort, /v1/compare)", formatter_class=_Fmt)
+    v = sub.add_parser("serve", help="expose any backend over HTTP (/v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare)", formatter_class=_Fmt)
     v.add_argument("--host", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--cors", action="store_true", help="enable Access-Control-Allow-Origin: * for browser clients")

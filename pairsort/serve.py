@@ -1,8 +1,10 @@
-"""``pairsort serve`` — zero-dependency HTTP server for Jev-wire AND polyglot ranking.
+"""``pairsort serve`` — zero-dependency HTTP server for Structured Decisions AND polyglot ranking.
 
 Exposes:
 * ``POST /v1/systemone`` and ``POST /alpha/decisions`` — TypeSafe's System One
   wire API (Choice / Noul / Score) over any pairsort backend.
+* ``POST /v1/decisions`` — vLLM / OpenAI / LiteLLM Structured Decisions API
+  (accepts both dict-shaped and list-shaped ``questions`` over ``input``/``state``).
 * ``POST /v1/sort`` — full pairwise sorting for non-Python clients (JS/TS/Go/Rust).
 * ``POST /v1/insert`` — O(M log K) incremental insertion into an existing SortResult JSON.
 * ``POST /v1/compare`` — debiased head-to-head comparison.
@@ -16,6 +18,8 @@ from __future__ import annotations
 
 import json
 import math
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .backends.base import BudgetExceededError, Choice, JudgeBackend
@@ -23,6 +27,7 @@ from .sorter import _sanitize_json
 
 DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
 _SYSTEMONE_PATHS = frozenset({"/v1/systemone", "/api/v1/systemone", "/alpha/decisions", "/api/alpha/decisions"})
+_DECISIONS_PATHS = frozenset({"/v1/decisions", "/api/v1/decisions"})
 
 
 def _confidence(probs: dict) -> float:
@@ -97,6 +102,139 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         "usage": {
             "input_tokens": int(u1["input_tokens"] - u0["input_tokens"]),
             "output_tokens": int(u1["output_tokens"] - u0["output_tokens"]),
+            "cost": float(u1["cost_usd"] - u0["cost_usd"]),
+        },
+    }
+    if errors:
+        out["errors"] = errors
+    return out
+
+
+def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
+    """Handle ``POST /v1/decisions`` (vLLM / OpenAI / LiteLLM Structured Decisions API)."""
+    if not isinstance(body, dict):
+        raise ValueError("request body must be a JSON object")
+    state = body["input"] if "input" in body else body.get("state", "")
+    raw_questions = body.get("questions")
+    if raw_questions is None:
+        raw_questions = {}
+
+    is_list = isinstance(raw_questions, list)
+    if is_list:
+        q_items: list[tuple[str, dict]] = []
+        for idx, entry in enumerate(raw_questions):
+            if not isinstance(entry, dict):
+                raise ValueError(f"questions[{idx}] must be a JSON object")
+            qname = str(entry.get("name") or entry.get("id") or f"q{idx}")
+            q_items.append((qname, entry))
+    elif isinstance(raw_questions, dict):
+        q_items = [(str(k), v) for k, v in raw_questions.items()]
+    else:
+        raise ValueError("'questions' must be a JSON object or array")
+
+    choices: dict[str, Choice] = {}
+    q_meta: dict[str, tuple[str, list[str] | None]] = {}
+    errors: dict[str, str] = {}
+    for key, q in q_items:
+        if not isinstance(q, dict):
+            errors[key] = "question must be a JSON object"
+            continue
+        qtype = str(q.get("type", "choice")).lower()
+        instr = q.get("instructions", "")
+        if qtype == "choice":
+            crit = q.get("criteria") if q.get("criteria") is not None else (q.get("choices") or q.get("options") or {})
+            if isinstance(crit, list):
+                crit = {str(c): None for c in crit}
+            if not isinstance(crit, dict) or not crit:
+                errors[key] = "choice question requires non-empty criteria or choices"
+                continue
+            choices[key] = Choice(instr, crit)
+            q_meta[key] = ("choice", None)
+        elif qtype in ("noul", "predicate"):
+            crit = q.get("criteria") if isinstance(q.get("criteria"), dict) else {}
+            choices[key] = Choice(instr, {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
+            q_meta[key] = (qtype, None)
+        elif qtype == "score":
+            levels = q.get("criteria") or []
+            if isinstance(levels, list) and levels:
+                choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(levels)})
+                q_meta[key] = ("score", [str(lv) for lv in levels])
+            else:
+                # Continuous min/max score rubric (OpenAI/LiteLLM format) -> 5-level ordinal grid
+                lo = float(q.get("min", 0.0))
+                hi = float(q.get("max", 1.0))
+                grid = [f"{lo + (hi - lo) * i / 4.0:.4g}" for i in range(5)]
+                choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(grid)})
+                q_meta[key] = ("score_range", grid)
+        else:
+            errors[key] = f"unsupported question type {qtype!r}"
+
+    u0 = backend.usage.as_dict()
+    ans = backend.system_one(state, choices) if choices else {}
+    u1 = backend.usage.as_dict()
+
+    results_map: dict[str, dict] = {}
+    answers_list: list[dict] = []
+    for key, probs in ans.items():
+        qtype, legend = q_meta[key]
+        if qtype in ("noul", "predicate"):
+            p_true = float(probs["true"])
+            entry = {
+                "type": qtype,
+                "noul": p_true,
+                "probability": p_true,
+                "probabilities": {"true": p_true, "false": float(probs["false"])},
+                "confidence": _confidence(probs),
+            }
+        elif qtype == "score":
+            n = len(probs)
+            exp_idx = sum(int(k) * p for k, p in probs.items())
+            entry = {
+                "type": "score",
+                "score": round(exp_idx, 6),
+                "legend": legend,
+                "probabilities": {str(i): float(probs[str(i)]) for i in range(n)},
+                "confidence": _confidence(probs),
+            }
+        elif qtype == "score_range":
+            n = len(probs)
+            vals = [float(x) for x in (legend or ["0", "1"])]
+            val = sum(vals[int(k)] * p for k, p in probs.items())
+            entry = {
+                "type": "score",
+                "value": float(val),
+                "score": float(val),
+                "probabilities": {str(i): float(probs[str(i)]) for i in range(n)},
+                "confidence": _confidence(probs),
+            }
+        else:
+            best_opt = max(probs, key=probs.get)
+            entry = {
+                "type": "choice",
+                "choice": best_opt,
+                "selected": best_opt,
+                "confidence": _confidence(probs),
+                "probabilities": probs,
+            }
+        results_map[key] = entry
+        if is_list:
+            answers_list.append({"name": key, **entry})
+
+    in_tok = int(u1["input_tokens"] - u0["input_tokens"])
+    out_tok = int(u1["output_tokens"] - u0["output_tokens"])
+    out: dict = {
+        "id": f"dec-{uuid.uuid4().hex[:12]}",
+        "object": "decision.completion",
+        "created": int(time.time()),
+        "model": backend.describe(),
+        "results": results_map,
+        "answers": answers_list if is_list else results_map,
+        "usage": {
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "prompt_tokens": in_tok,
+            "completion_tokens": out_tok,
+            "total_tokens": in_tok + out_tok,
             "cost": float(u1["cost_usd"] - u0["cost_usd"]),
         },
     }
@@ -232,7 +370,15 @@ def serve(
                     {
                         "ok": True,
                         "backend": backend.describe(),
-                        "endpoints": ["/v1/systemone", "/alpha/decisions", "/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate"],
+                        "endpoints": [
+                            "/v1/systemone",
+                            "/v1/decisions",
+                            "/alpha/decisions",
+                            "/v1/sort",
+                            "/v1/insert",
+                            "/v1/compare",
+                            "/v1/estimate",
+                        ],
                     },
                 )
             else:
@@ -240,8 +386,9 @@ def serve(
 
         def do_POST(self):  # noqa: N802
             path = self.path.rstrip("/")
-            if path not in _SYSTEMONE_PATHS and path not in ("/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate"):
-                return self._send(404, {"error": "POST /v1/systemone, /v1/sort, /v1/insert, /v1/compare, or /v1/estimate"})
+            valid_paths = ("/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate")
+            if path not in _SYSTEMONE_PATHS and path not in _DECISIONS_PATHS and path not in valid_paths:
+                return self._send(404, {"error": "POST /v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, or /v1/estimate"})
             raw_len = self.headers.get("Content-Length")
             try:
                 length = int(raw_len) if raw_len is not None else 0
@@ -258,6 +405,8 @@ def serve(
             try:
                 if path in _SYSTEMONE_PATHS:
                     self._send(200, handle_systemone(backend, body))
+                elif path in _DECISIONS_PATHS:
+                    self._send(200, handle_decisions(backend, body))
                 elif path == "/v1/sort":
                     self._send(200, handle_sort(backend, body))
                 elif path == "/v1/insert":
@@ -283,7 +432,7 @@ def serve(
     httpd = ThreadingHTTPServer((host, port), Handler)
     print(
         f"pairsort: serving {backend.describe()} on http://{host}:{port} "
-        f"(/v1/systemone, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)"
+        f"(/v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)"
     )
     try:
         httpd.serve_forever()

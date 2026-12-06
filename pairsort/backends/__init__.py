@@ -26,7 +26,12 @@
 ``perplexity[:MODEL]``             Perplexity API (PERPLEXITY_API_KEY)
 ``ollama[:MODEL]``                 Local Ollama server (free, no key)
 ``lmstudio[:MODEL]``               Local LM Studio server (free, no key)
-``vllm[:URL[#MODEL]]``             vLLM OpenAI server (logprobs + APC)
+``vllm[:URL[#MODEL]]``             vLLM server (native /v1/systemone & /v1/decisions, auto chat fallback)
+``vllm-decisions[:URL[#MODEL]]``   vLLM native Structured Decisions (POST /v1/decisions)
+``vllm-systemone[:URL[#MODEL]]``   vLLM native System One (POST /v1/systemone)
+``vllm-chat[:URL[#MODEL]]``        vLLM chat completions with logprobs (legacy)
+``decisions:URL[#MODEL]``          Any Structured Decisions server (POST /v1/decisions)
+``openai-decisions[:MODEL]``       OpenAI Structured Decisions API (gpt-6-luna, OPENAI_API_KEY)
 ``sglang[:URL[#MODEL]]``           SGLang OpenAI server (RadixAttention)
 ``litellm[:URL[#MODEL]]``          LiteLLM proxy server
 ``openai-compat:URL[#MODEL]``      Any custom OpenAI-compatible server
@@ -49,7 +54,7 @@ from __future__ import annotations
 import os
 
 from .base import LETTERS, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, Usage
-from .jev import FastinoJudge, JevWireJudge, TypeSafeJevJudge
+from .jev import DecisionsJudge, FastinoJudge, JevWireJudge, OpenAIDecisionsJudge, TypeSafeJevJudge, VLLMJudge
 from .jury import JuryJudge
 from .mock import SyntheticJudge
 from .open_models import (
@@ -85,6 +90,9 @@ __all__ = [
     "JudgeBackend",
     "Usage",
     "JevWireJudge",
+    "DecisionsJudge",
+    "OpenAIDecisionsJudge",
+    "VLLMJudge",
     "TypeSafeJevJudge",
     "FastinoJudge",
     "JuryJudge",
@@ -168,6 +176,18 @@ def make_backend(
             raise ValueError("jev-wire needs a URL: --backend jev-wire:http://127.0.0.1:8000[#model]")
         url, _, mod = arg.partition("#")
         return JevWireJudge(base_url=url, model=model or mod or "jev-latest", cache_dir=cache_dir, **budget_kw)
+    if kind == "decisions":
+        if not arg:
+            raise ValueError("decisions needs a URL: --backend decisions:http://127.0.0.1:8000[#model]")
+        url, _, mod = arg.partition("#")
+        key = os.environ.get("DECISIONS_API_KEY") or os.environ.get("OPENAI_API_KEY")
+        return DecisionsJudge(base_url=url, model=model or mod or "default", api_key=key, cache_dir=cache_dir, **budget_kw)
+    if kind in ("openai-decisions", "openai_decisions"):
+        return OpenAIDecisionsJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
+    if kind in ("vllm", "vllm-systemone", "vllm-decisions", "vllm-chat"):
+        proto = "auto" if kind == "vllm" else kind.split("-", 1)[1]
+        url, parsed_model = _split_url_model(arg)
+        return VLLMJudge(model=model or parsed_model, base_url=url, protocol=proto, cache_dir=cache_dir, **budget_kw)
 
     # Direct frontier & local providers (zero extra dependencies)
     if kind in ("anthropic", "claude"):

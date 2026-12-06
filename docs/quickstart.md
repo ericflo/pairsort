@@ -5,7 +5,7 @@ Rank anything in one line; reach every knob when you need it. This page is
 (uncached) run against the real judges takes about 4 seconds.
 
 ```bash
-pip install pairsort       # PyPI name; the package is still `import pairsort`
+pip install pairsort
 export OPENROUTER_API_KEY=sk-or-...
 python examples/quickstart.py
 ```
@@ -60,9 +60,9 @@ print(result.ids, result.usage["pairs"], "pairs")
 
 | argument | accepts |
 |---|---|
-| items | a list of strings, a list of dicts (`id`/`text`, or `title`/`abstract`/`body`), a `{id: text}` dict, or a path to a `.txt` / `.csv` / `.jsonl` / `.json` file |
+| items | a list of strings, a list of dicts (`id`/`text`, or `title`/`abstract`/`body`), a `{id: text}` dict, arbitrary Python objects with `key=lambda x: ...` (just like built-in `sorted`), or a path to a `.txt` / `.csv` / `.tsv` / `.jsonl` / `.json` file |
 | questions | named keywords, `useful="Which is more useful?"`, or as the `by` argument: a string, a list of strings, `{name: question}`, dicts with `question`/`guidance`, `(name, question)` tuples, `Dimension` objects, or a preset (`"papers"`). Keywords that are option names (`judge`, `budget`, `objective`, ...: `pairsort.reserved_names()`) are always options, and a misspelled option raises an error rather than becoming a question; to name a question `judge`, use `by={"judge": "..."}`. |
-| `judge` | nothing (Jev via OpenRouter, falling back to an LLM judge with a warning), a spec string (`"fastino"`, `"openai"`, `"anthropic"`, `"gemini"`, `"groq"`, `"ollama:MODEL"`, `"llm:MODEL"`, `"jury:openai+anthropic"`, `"karpo"`, `"strands"`, `"d3"`, `"typesafe"`, `"jev-wire:URL"`, `"hf:REPO"`...), a list of judges (`["openai", "anthropic"]` → `JuryJudge`), a backend object, or a function `f(question, a, b)` returning a probability, `"A"`/`"B"`, `"tie"`, or a bool (add a `context` parameter to receive the objective) |
+| `judge` | nothing (Jev via OpenRouter, falling back to an LLM judge with a warning), a spec string (`"fastino"`, `"vllm"`, `"openai-decisions"`, `"openai"`, `"anthropic"`, `"gemini"`, `"groq"`, `"ollama:MODEL"`, `"llm:MODEL"`, `"jury:openai+anthropic"`, `"karpo"`, `"strands"`, `"d3"`, `"typesafe"`, `"decisions:URL"`, `"jev-wire:URL"`, `"hf:REPO"`...), a list of judges (`["openai", "anthropic"]` → `JuryJudge`), a backend object, or a function `f(question, a, b)` returning a probability, `"A"`/`"B"`, `"tie"`, or a bool (add a `context` parameter to receive the objective) |
 | `objective` | context every judgment sees |
 | `budget` | the most pairs to compare (default: every pair up to 12 items; beyond that about K·log₂K, stopping early once the ranking is stable) |
 | anything else | every `PairSorter` option: `pair_strategy`, `fusion`, `coupling`, `profile`, `both_orders`, `tau_threshold`, `seed`, ... |
@@ -77,20 +77,23 @@ print(result.ids, result.usage["pairs"], "pairs")
 | `result.ids`, `result.scores` | ids best first; `{id: probability of being best}` |
 | `print(result)` | a table with the overall score and each question |
 | `result.per_dim[name]` | per-question posteriors, strengths, uncertainties (`stderr`, `cov`, `ci()`) |
-| `result.win_prob(a, b, ci=True)`, `result.rank_intervals()` | head-to-head probability + 95% Laplace CI; correlated Bayesian rank intervals |
-| `result.explain(id)`, `result.explain_text(id)`, `result.diagnostics()` | wins, losses, neighbors, upsets, position bias, intransitivity, connectivity |
+| `result.win_prob(a, b, ci=True)`, `result.rank_intervals()`, `result.tiers()` | head-to-head probability + 95% Laplace CI; correlated Bayesian rank intervals; statistically-separated tiers |
+| `result.explain(id)`, `result.explain_text(id)`, `result.diagnostics()` | wins, losses, neighbors, upsets, position bias, order-flip rate, intransitivity, coupling agreement |
+| `result.compare_with(other)`, `result.merge(other)` | diff two rankings (τ, ρ, RBO, shifts) or pool observations across shards/judges |
+| `result.to_records(include_ci=True)`, `result.to_dataframe()` | tidy dict rows or Pandas/Polars DataFrame with zero extra runtime dependencies |
 | `result.save(path)`, `SortResult.load(path)`, `result.markdown()` | lossless JSON persistence (ready for `pairsort.insert()`) and GFM tables |
-| `result.audit`, `result.to_json()` | every judgment in both orders, for auditing |
+| `result.audit`, `result.to_json()` | every judgment in both orders, strict RFC-8259 JSON |
 
 ## The builder
 
 ```python
 pairsort.sorter().by("Which is clearer?", depth="Which goes deeper?").objective("...") \
-    .judge("llm:MODEL").budget(60).strategy("referee").adaptive(tau_threshold=0.97) \
-    .meta(pairwise=True).calibrated("profile.json").verbose().sort(items)
+    .key(lambda doc: doc.summary).judge("vllm").budget(60).max_cost(0.25) \
+    .focus_top_k(5).stop_confidence(0.95).meta(pairwise=True) \
+    .calibrated("profile.json").on_event(log_event).verbose().sort(items)
 ```
 
-Any option without a named step: `.option(name=value)`.
+Also supports `.asort(items)`, `.insert(result, new_items)`, `.ainsert(result, new_items)`, and any other option via `.option(name=value)`. Run `pairsort.audit_judge("vllm")` (or `pairsort audit --judge vllm`) to sanity-check any judge's accuracy, bias, and latency in 12 calls before a big sort.
 
 ---
 

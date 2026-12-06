@@ -14,7 +14,10 @@ re-runs and re-analyses are free.
 | `openai[:MODEL]`, `deepseek`, `groq`, `cerebras`, `together`, `fireworks`, `xai`, `mistral`, `hf-router`, `deepinfra`, `nebius`, `perplexity` | **direct OpenAI-compatible REST providers** | Zero extra deps (`httpx` only); reads each provider's standard `*_API_KEY` / `HF_TOKEN` env var; logprob extraction + automatic verbal fallback. |
 | `anthropic[:MODEL]` | **Claude Messages API** (`claude-haiku-4-5-20251001`) | `ANTHROPIC_API_KEY`; ephemeral prompt caching + forced tool-use probability extraction. |
 | `gemini[:MODEL]` | **Google Gemini API** (`gemini-2.5-flash-lite`) | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`); native `responseLogprobs` with schema-constrained JSON fallback. |
-| `ollama[:MODEL]`, `lmstudio`, `vllm`, `sglang`, `litellm`, `openai-compat:URL#MODEL` | **local & self-hosted OpenAI-compatible servers** | Zero API keys needed for local inference servers (`ollama:qwen3:8b`, `vllm:MODEL`, etc.). |
+| `vllm[:URL[#MODEL]]` | **vLLM native Structured Decisions** (with chat fallback) | Auto-negotiates vLLM v0.32+ `POST /v1/systemone` (shared-state batched, works for both pure decision models like `vllm-sr/d3` / `Clef-Omni` and generative models with `--logprobs-mode raw_logprobs`), falling back to `POST /v1/decisions` and `/v1/chat/completions` + logprobs on older vLLM servers. Use `vllm-systemone`, `vllm-decisions`, or `vllm-chat` to force a specific wire protocol. |
+| `openai-decisions[:MODEL]` | **OpenAI Structured Decisions API** (`gpt-6-luna`) | Native `POST /v1/decisions` (`OPENAI_API_KEY`); shared-state decision batching with zero decode loop. |
+| `decisions:URL[#MODEL]` | **any `/v1/decisions` server** | vLLM, LiteLLM proxy, OpenAI-compatible decision gateways, or `pairsort serve`. |
+| `ollama[:MODEL]`, `lmstudio`, `sglang`, `litellm`, `openai-compat:URL#MODEL` | **local & self-hosted OpenAI-compatible servers** | Zero API keys needed for local inference servers (`ollama:qwen3:8b`, `sglang:MODEL`, etc.). |
 | `jury:SPEC1+SPEC2[+...]` | **parallel multi-judge ensemble** | Calibrated log-odds (`logit`) or linear (`mean`) pooling across heterogeneous judges with fault tolerance (`min_judges`) and JSD disagreement tracking. In Python: `judge=["openai", "anthropic", "gemini"]`. |
 | `typesafe[:MODEL]` | TypeSafe's hosted Jev directly | `TYPESAFE_API_KEY`, `TYPESAFE_BASE_URL` |
 | `jev-wire:URL[#MODEL]` | any `/v1/systemone` server | REAX Engine, karpo, decider, Meteor, Decision-1.0 endpoints, `pairsort serve` |
@@ -40,9 +43,27 @@ The in-process adapters wrap each project's own published Python API (lazy impor
 `numpy` and `httpx`). Run `pairsort backends` to see what's configured locally, or `pairsort backends --leaderboard --max-params 10`
 to browse the top compact open judges live.
 
-**Serve shim + polyglot HTTP API.** `pairsort serve --judge openrouter --cors` exposes *any* backend both as a
-TypeSafe-compatible `POST /v1/systemone` (and `/alpha/decisions`) endpoint AND as high-level `POST /v1/sort`,
-`POST /v1/compare`, and `POST /v1/estimate` JSON endpoints for JS/TS, Go, Rust, or browser clients.
+**Serve shim + polyglot HTTP API.** `pairsort serve --judge openrouter --cors` exposes *any* backend as BOTH
+`POST /v1/systemone` (TypeSafe / Jev / vLLM System One wire protocol, plus `/alpha/decisions`) AND `POST /v1/decisions`
+(vLLM / OpenAI / LiteLLM Structured Decisions API, supporting both dict- and list-shaped `questions`), plus high-level
+`POST /v1/sort`, `POST /v1/insert`, `POST /v1/compare`, and `POST /v1/estimate` JSON endpoints for JS/TS, Go, Rust, or
+browser clients.
+
+### Structured Decisions APIs (vLLM, OpenAI, LiteLLM)
+
+vLLM (v0.32+), OpenAI (`gpt-6-luna`), and LiteLLM now expose Structured Decisions natively via `POST /v1/systemone` and
+`POST /v1/decisions`. Instead of decoding free-form tokens, the server evaluates a shared state/input against typed
+questions (`choice`, `noul`/`predicate`, `score`) in one prefix-cached pass and returns exact label probabilities
+(plus vLLM's `diagnostics.label_mass` — tracked on `backend.mean_label_mass`).
+
+```bash
+# Self-hosted vLLM (auto-detects /v1/systemone -> /v1/decisions -> /v1/chat/completions):
+pairsort sort items.txt "Which is clearer?" --judge vllm:http://127.0.0.1:8000#vllm-sr/d3
+
+# Force vLLM's /v1/decisions or OpenAI's native Decisions API directly:
+pairsort sort items.txt "Which is clearer?" --judge vllm-decisions:http://127.0.0.1:8000#Qwen/Qwen3-8B
+pairsort sort items.txt "Which is clearer?" --judge openai-decisions:gpt-6-luna
+```
 
 ### Jev via OpenRouter
 

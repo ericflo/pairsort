@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 157 passing (`pytest`, offline, ~5.1 s).
+- **Tests**: 162 passing (`pytest`, offline, ~5.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -153,6 +153,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `couple.py`: marked unobserved isolated items with `stderr = inf` under `bradley_terry(..., prior=0.0)` instead of false `1e-6`, and warm-started the `K > 2048` MM fallback with `init`.
   - `pairwise.py`: added `PairwiseMatrix.add_choice(indices, probs, weight=1.0)` (exact Luce / Plackett–Luce pairwise projection reducing to `add()` at $m=2$ and zero-phantom rank-breaking on top-1 picks) and `PairwiseMatrix.add_ranking(order, weight=1.0)`.
   - `calibrate.py`, `docs/usage.md`, `README.md`: balanced pair orientation and matched `result.config["norm"]` in `calibrate_profile()`, hardened `Profile.save()` (`mkdir`, strict RFC-8259 JSON), and refreshed `README.md` & `docs/usage.md` (`157` tests passing).
+- **Cycle 17 — Native vLLM / OpenAI / LiteLLM Structured Decisions Protocol & Deep Documentation Audit**:
+  - `backends/jev.py`, `backends/__init__.py`, `__init__.py`, `cli.py`, `tools.py`: upgraded `JevWireJudge` & `parse_answer()` to support `prompt_tokens`/`completion_tokens`, list-and-dict answer envelopes, `"selected"`/`"probability"` fields, and vLLM's `diagnostics.label_mass` (`mean_label_mass`); added `DecisionsJudge` (`POST /v1/decisions`, dict & list question schemas), `OpenAIDecisionsJudge` (`--judge openai-decisions[:MODEL]`, default `gpt-6-luna`), and auto-negotiating `VLLMJudge` (`--judge vllm[:URL[#MODEL]]`: prefers vLLM v0.32+ native `POST /v1/systemone` → `POST /v1/decisions` → `/v1/chat/completions` + logprobs fallback with shared-state unpacking; explicit `vllm-systemone`, `vllm-decisions`, `vllm-chat`, `decisions:URL#MODEL`).
+  - `serve.py`: added `POST /v1/decisions` (`handle_decisions`) accepting both vLLM dict-shaped and OpenAI/LiteLLM list-shaped decision requests (`choice`, `noul`/`predicate`, `score` with ordinal `legend` or `min`/`max`).
+  - **Documentation Lens pass**: updated all 5 stale algorithm descriptions in `docs/how-it-works.md` (Newton/PCG BT + Laplace cov, `wlw` & hard-vote `auto`, Bayesian Option B/C, D-optimal Sherman–Morrison `active` + `focus_top_k` + `stop_confidence`, Newton CV calibration), added Structured Decisions guide to `docs/judges.md`, and refreshed `docs/quickstart.md` & `docs/usage.md` (`162` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -161,4 +165,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 16).
+Last commit: see `git log -1` (Audit cycle 17).

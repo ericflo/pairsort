@@ -270,7 +270,7 @@ PROVIDER_PRESETS: dict[str, ProviderPreset] = {
     ),
     "vllm": ProviderPreset(
         "vllm", "http://127.0.0.1:8000/v1", "VLLM_API_KEY", "default",
-        True, True, "Local / self-hosted vLLM OpenAI server (logprobs + APC)",
+        True, True, "Local / self-hosted vLLM server (native /v1/systemone & /v1/decisions + chat logprobs fallback)",
     ),
     "sglang": ProviderPreset(
         "sglang", "http://127.0.0.1:30000/v1", "SGLANG_API_KEY", "default",

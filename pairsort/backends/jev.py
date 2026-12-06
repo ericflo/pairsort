@@ -21,15 +21,30 @@ All questions sharing a state go out in ONE request (chunked to
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
+import threading
 
 import httpx
 
 from ._http import _HTTPJudgeBase
-from .base import BackendUnavailable, parse_retry_after
+from .base import BackendUnavailable, Choice, JudgeBackend, parse_retry_after
 
 TYPESAFE_URL = "https://api.typesafe.ai"
+
+
+class _EndpointUnsupported(BackendUnavailable):
+    """Raised on HTTP 404/405/501 when a server does not implement a Structured Decisions route."""
+
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _strip_v1_suffix(url: str) -> str:
+    u = url.rstrip("/")
+    return u[:-3] if u.endswith("/v1") else u
 
 
 class JevWireJudge(_HTTPJudgeBase):
@@ -66,6 +81,16 @@ class JevWireJudge(_HTTPJudgeBase):
         self.model = model
         self._key = api_key
         self.max_questions_per_request = max_questions_per_request
+        self._diag_lock = threading.Lock()
+        self._label_masses: list[float] = []
+
+    @property
+    def mean_label_mass(self) -> float | None:
+        """Mean cumulative probability mass on valid label tokens (when reported by vLLM/Decisions servers)."""
+        with self._diag_lock:
+            if not self._label_masses:
+                return None
+            return float(sum(self._label_masses) / len(self._label_masses))
 
     @property
     def cache_id(self) -> str:
@@ -87,20 +112,54 @@ class JevWireJudge(_HTTPJudgeBase):
                 msg = err["message"] if isinstance(err, dict) and "message" in err else str(err or msg)
             except Exception:  # noqa: BLE001
                 pass
+            if r.status_code in (404, 405, 501):
+                raise _EndpointUnsupported(f"{self.name} HTTP {r.status_code}: {msg}", r.status_code)
             raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
         return r.json(), None, None
 
-    def _record_and_parse(self, data: dict, questions) -> dict[str, dict[str, float]]:
+    def _build_body(self, state, questions: dict[str, Choice]) -> dict:
+        return {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
+
+    def _record_and_parse(self, data: dict, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         self.usage.add(requests=1)
         u = data.get("usage") or {}
+        in_tok = int(u.get("input_tokens") if u.get("input_tokens") is not None else (u.get("prompt_tokens") or 0))
+        out_tok = int(u.get("output_tokens") if u.get("output_tokens") is not None else (u.get("completion_tokens") or 0))
         self.usage.add(
-            input_tokens=int(u.get("input_tokens") or 0),
-            output_tokens=int(u.get("output_tokens") or 0),
+            input_tokens=in_tok,
+            output_tokens=out_tok,
             cost_usd=float(u.get("cost") or 0.0),
         )
-        answers = data.get("answers") or data.get("decisions") or data.get("results") or {}
-        if not isinstance(answers, dict):
-            raise RuntimeError(f"{self.name}: unexpected response answers type {type(answers).__name__}")
+        diag = data.get("diagnostics")
+        if isinstance(diag, dict) and diag.get("label_mass") is not None:
+            lm = _safe_float(diag.get("label_mass"), default=float("nan"))
+            if math.isfinite(lm):
+                with self._diag_lock:
+                    self._label_masses.append(lm)
+
+        raw_answers = None
+        for envelope_key in ("answers", "results", "decisions"):
+            if envelope_key in data and data[envelope_key] is not None:
+                raw_answers = data[envelope_key]
+                break
+        if raw_answers is None:
+            raw_answers = {}
+
+        if isinstance(raw_answers, list):
+            # OpenAI / LiteLLM /v1/decisions list-shaped response: [{"name": k, ...}, ...]
+            answers: dict = {}
+            q_keys = list(questions.keys())
+            for idx, entry in enumerate(raw_answers):
+                if not isinstance(entry, dict):
+                    continue
+                ename = entry.get("name") or entry.get("id") or (q_keys[idx] if idx < len(q_keys) else None)
+                if ename is not None:
+                    answers[str(ename)] = entry
+        elif isinstance(raw_answers, dict):
+            answers = raw_answers
+        else:
+            raise RuntimeError(f"{self.name}: unexpected response answers type {type(raw_answers).__name__}")
+
         errors = data.get("errors") if isinstance(data.get("errors"), dict) else {}
         out: dict[str, dict[str, float]] = {}
         for k, q in questions.items():
@@ -111,12 +170,12 @@ class JevWireJudge(_HTTPJudgeBase):
         return out
 
     def _answer(self, state, questions):
-        body = {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
+        body = self._build_body(state, questions)
         data = self._post_with_retry(f"{self.base_url}{self.path}", body, self.name, self._handle_jev_response)
         return self._record_and_parse(data, questions)
 
     async def _aanswer(self, state, questions):
-        body = {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
+        body = self._build_body(state, questions)
         data = await self._apost_with_retry(f"{self.base_url}{self.path}", body, self.name, self._handle_jev_response)
         return self._record_and_parse(data, questions)
 
@@ -138,9 +197,10 @@ def parse_answer(ans: dict, options) -> dict[str, float]:
         return {k: _safe_float(probs.get(k, 0.0)) for k in options}
     if isinstance(probs, list):  # list aligned with option order
         return {k: _safe_float(p) for k, p in zip(options, probs)}
-    if "choice" in ans:
-        choice = ans.get("choice")
-        conf = min(max(_safe_float(ans.get("confidence"), 1.0), 0.0), 1.0)
+    if "choice" in ans or "selected" in ans:
+        choice = ans.get("choice") if "choice" in ans else ans.get("selected")
+        raw_conf = ans.get("confidence") if "confidence" in ans else ans.get("probability", 1.0)
+        conf = min(max(_safe_float(raw_conf, 1.0), 0.0), 1.0)
         rest = (1.0 - conf) / max(1, len(options) - 1)
         return {k: (conf if k == choice else rest) for k in options}
     # Direct {option: probability} mapping returned by several open SystemOne engines.
@@ -230,3 +290,371 @@ class FastinoJudge(JevWireJudge):
         if not self._key:
             raise BackendUnavailable("FASTINO_API_KEY is not set — get a key at https://agent.fastino.ai")
         return await super()._aanswer(state, questions)
+
+
+OPENAI_DECISIONS_URL = "https://api.openai.com"
+
+
+class DecisionsJudge(JevWireJudge):
+    """Client for the emerging industry-standard Structured Decisions API (``POST /v1/decisions``).
+
+    Spoken natively by vLLM (v0.32+), OpenAI Decisions API (``gpt-6-luna``),
+    LiteLLM proxy, and ``pairsort serve``.
+
+    Parameters
+    ----------
+    base_url: Server root URL (trailing ``/v1`` is normalized automatically).
+    model: Model identifier.
+    question_format: ``"dict"`` (vLLM/OpenAI map of named questions, default) or
+        ``"list"`` (OpenAI/LiteLLM list of question objects with ``"name"``).
+    """
+
+    name = "decisions"
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str = "default",
+        api_key: str | None = None,
+        *,
+        question_format: str = "dict",
+        path: str = "/v1/decisions",
+        **kw,
+    ):
+        if question_format not in ("dict", "list"):
+            raise ValueError(f"question_format must be 'dict' or 'list', got {question_format!r}")
+        super().__init__(
+            base_url=_strip_v1_suffix(base_url),
+            model=model,
+            api_key=api_key,
+            path=path,
+            **kw,
+        )
+        self.question_format = question_format
+
+    @property
+    def cache_id(self) -> str:
+        return f"decisions:{self.base_url}:{self.model}"
+
+    def describe(self) -> str:
+        return f"Decisions {self.model} ({self.base_url}{self.path})"
+
+    def _build_body(self, state, questions: dict[str, Choice]) -> dict:
+        if self.question_format == "list":
+            q_list = []
+            for k, q in questions.items():
+                entry: dict = {"name": k, "type": "choice", "instructions": q.instructions}
+                if any(v is not None for v in q.options.values()):
+                    entry["criteria"] = dict(q.options)
+                else:
+                    entry["choices"] = list(q.options.keys())
+                q_list.append(entry)
+            return {"model": self.model, "input": state, "questions": q_list}
+        return {"model": self.model, "input": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
+
+
+class OpenAIDecisionsJudge(DecisionsJudge):
+    """OpenAI's native Structured Decisions API (``POST https://api.openai.com/v1/decisions``).
+
+    Env: ``OPENAI_API_KEY`` (required), ``OPENAI_DECISIONS_MODEL`` (default ``gpt-6-luna``),
+    ``OPENAI_BASE_URL`` (optional).
+    """
+
+    name = "openai-decisions"
+    DEFAULT_MODEL = "gpt-6-luna"
+
+    def __init__(
+        self,
+        model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        *,
+        question_format: str = "dict",
+        **kw,
+    ):
+        key = api_key or os.environ.get("OPENAI_API_KEY")
+        super().__init__(
+            base_url=base_url or os.environ.get("OPENAI_BASE_URL") or OPENAI_DECISIONS_URL,
+            model=model or os.environ.get("OPENAI_DECISIONS_MODEL") or self.DEFAULT_MODEL,
+            api_key=key,
+            question_format=question_format,
+            **kw,
+        )
+
+    @property
+    def cache_id(self) -> str:
+        return f"openai-decisions:{self.model}"
+
+    def describe(self) -> str:
+        return f"OpenAI Decisions ({self.model})"
+
+    def available(self) -> bool:
+        return bool(self._key)
+
+    def _answer(self, state, questions):
+        if not self._key:
+            raise BackendUnavailable("OPENAI_API_KEY is not set")
+        return super()._answer(state, questions)
+
+    async def _aanswer(self, state, questions):
+        if not self._key:
+            raise BackendUnavailable("OPENAI_API_KEY is not set")
+        return await super()._aanswer(state, questions)
+
+
+class VLLMJudge(JudgeBackend):
+    """First-class vLLM judge with native Structured Decisions auto-negotiation.
+
+    In ``protocol="auto"`` (the default for ``--judge vllm``):
+
+    1. Tries vLLM's native Structured Decisions API (``POST /v1/systemone``, shared-state
+       batched, supporting both pure decision models like ``vllm-sr/d3`` / ``Clef-Omni``
+       and generative models with ``--logprobs-mode raw_logprobs``).
+    2. If the server responds 404/405/501, tries ``POST /v1/decisions``.
+    3. If neither structured-decisions endpoint is exposed (e.g. older vLLM), seamlessly
+       falls back to ``/v1/chat/completions`` with token logprobs and automatic
+       shared-state unpacking.
+
+    Pass ``protocol="systemone"``, ``"decisions"``, or ``"chat"`` to lock a specific wire protocol.
+    """
+
+    name = "vllm"
+
+    def __init__(
+        self,
+        model: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        *,
+        protocol: str = "auto",  # auto | systemone | decisions | chat
+        max_questions_per_request: int = 64,
+        max_concurrency: int = 16,
+        timeout: float = 120.0,
+        max_retries: int = 6,
+        cache_dir=None,
+        pricing: tuple[float, float] | None = None,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        if protocol not in ("auto", "systemone", "decisions", "chat"):
+            raise ValueError(f"vllm protocol must be 'auto', 'systemone', 'decisions', or 'chat', got {protocol!r}")
+        super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        raw_url = (base_url or os.environ.get("VLLM_BASE_URL") or "http://127.0.0.1:8000/v1").rstrip("/")
+        self.base_url = raw_url
+        self._root_url = _strip_v1_suffix(raw_url)
+        self._chat_url = raw_url if raw_url.endswith("/v1") else f"{raw_url}/v1"
+        self.model = model or os.environ.get("VLLM_MODEL") or "default"
+        self._key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")
+        self.protocol = protocol
+        self.active_protocol: str | None = None if protocol == "auto" else protocol
+        self._proto_lock = threading.Lock()
+        self._aproto_lock: asyncio.Lock | None = None
+        self._aproto_loop = None
+        self._sync_lock = threading.Lock()
+
+        from .providers import OpenAICompatJudge
+
+        common_kw = {
+            "max_concurrency": max_concurrency,
+            "timeout": timeout,
+            "max_retries": max_retries,
+            "cache_dir": cache_dir,
+            "max_cost_usd": max_cost_usd,
+            "max_requests": max_requests,
+        }
+        self._sys1 = JevWireJudge(
+            base_url=self._root_url,
+            model=self.model,
+            api_key=self._key,
+            path="/v1/systemone",
+            max_questions_per_request=max_questions_per_request,
+            **common_kw,
+        )
+        self._dec = DecisionsJudge(
+            base_url=self._root_url,
+            model=self.model,
+            api_key=self._key,
+            question_format="dict",
+            max_questions_per_request=max_questions_per_request,
+            **common_kw,
+        )
+        self._chat = OpenAICompatJudge(
+            model=self.model,
+            base_url=self._chat_url,
+            api_key=self._key,
+            provider_name="vllm",
+            require_api_key=False,
+            is_local=self._root_url.startswith(("http://127.0.0.1", "http://localhost", "http://0.0.0.0")),
+            pricing=pricing,
+            **common_kw,
+        )
+        self._delegates: dict[str, JudgeBackend] = {
+            "systemone": self._sys1,
+            "decisions": self._dec,
+            "chat": self._chat,
+        }
+        self._synced: dict[str, dict] = {k: d.usage.as_dict() for k, d in self._delegates.items()}
+        self._refresh_caps()
+
+    def _refresh_caps(self) -> None:
+        if self.active_protocol == "chat":
+            self.prefers_shared_state = False
+            self.max_questions_per_request = 1
+            self.max_concurrency = self._chat.max_concurrency
+        else:
+            self.prefers_shared_state = True
+            self.max_questions_per_request = self._sys1.max_questions_per_request
+            self.max_concurrency = self._sys1.max_concurrency
+
+    @property
+    def _active_delegate(self) -> JudgeBackend:
+        return self._delegates[self.active_protocol or "systemone"]
+
+    @property
+    def cache_id(self) -> str:
+        return self._active_delegate.cache_id
+
+    @property
+    def mean_label_mass(self) -> float | None:
+        proto = self.active_protocol
+        if proto == "systemone":
+            return self._sys1.mean_label_mass
+        if proto == "decisions":
+            return self._dec.mean_label_mass
+        return None
+
+    def describe(self) -> str:
+        proto = self.active_protocol or "auto"
+        return f"vLLM {self.model} [{proto}] ({self.base_url})"
+
+    def available(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        for d in self._delegates.values():
+            d.close()
+
+    async def aclose(self) -> None:
+        for d in self._delegates.values():
+            await d.aclose()
+
+    def _sync_usage(self, proto: str) -> None:
+        with self._sync_lock:
+            cur = self._delegates[proto].usage.as_dict()
+            prev = self._synced[proto]
+            d_req = int(cur["requests"] - prev["requests"])
+            d_q = int(cur["questions"] - prev["questions"])
+            d_hits = int(cur["cache_hits"] - prev["cache_hits"])
+            d_in = int(cur["input_tokens"] - prev["input_tokens"])
+            d_out = int(cur["output_tokens"] - prev["output_tokens"])
+            d_cost = float(cur["cost_usd"] - prev["cost_usd"])
+            self._synced[proto] = cur
+        if d_req or d_q or d_hits or d_in or d_out or d_cost:
+            self.usage.add(
+                requests=d_req,
+                questions=d_q,
+                cache_hits=d_hits,
+                input_tokens=d_in,
+                output_tokens=d_out,
+                cost_usd=d_cost,
+            )
+
+    def _prepare_for_chat(self, state, questions: dict[str, Choice]) -> tuple[object, dict[str, Choice]]:
+        from .openrouter import _unpack_shared_for_pair_backend
+
+        unpacked = _unpack_shared_for_pair_backend(state, questions)
+        return unpacked if unpacked is not None else (state, questions)
+
+    def _call_proto_sync(self, proto: str, state, questions: dict[str, Choice], _allow_pool: bool) -> dict[str, dict[str, float]]:
+        delegate = self._delegates[proto]
+        s, qs = self._prepare_for_chat(state, questions) if proto == "chat" else (state, questions)
+        try:
+            return delegate.system_one(s, qs, _allow_pool=_allow_pool)
+        finally:
+            self._sync_usage(proto)
+
+    async def _call_proto_async(self, proto: str, state, questions: dict[str, Choice], _sem) -> dict[str, dict[str, float]]:
+        delegate = self._delegates[proto]
+        s, qs = self._prepare_for_chat(state, questions) if proto == "chat" else (state, questions)
+        try:
+            return await delegate.asystem_one(s, qs, _sem=_sem)
+        finally:
+            self._sync_usage(proto)
+
+    def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
+        self._check_budget()
+        proto = self.active_protocol
+        if proto is not None:
+            return self._call_proto_sync(proto, state, questions, _allow_pool)
+        # Auto-negotiate once: /v1/systemone -> /v1/decisions -> /v1/chat/completions
+        with self._proto_lock:
+            if self.active_protocol is not None:
+                return self._call_proto_sync(self.active_protocol, state, questions, _allow_pool)
+            for cand in ("systemone", "decisions", "chat"):
+                try:
+                    res = self._call_proto_sync(cand, state, questions, _allow_pool)
+                    self.active_protocol = cand
+                    self._refresh_caps()
+                    return res
+                except _EndpointUnsupported:
+                    if cand == "chat":
+                        raise
+            raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+
+    def system_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
+        if len(requests) <= 1:
+            return [self.system_one(s, q) for s, q in requests]
+        # Negotiate protocol on the first request before fanning out concurrently.
+        first = self.system_one(*requests[0])
+        rest = requests[1:]
+        proto = self.active_protocol or "systemone"
+        delegate = self._delegates[proto]
+        prep = [self._prepare_for_chat(s, q) for s, q in rest] if proto == "chat" else rest
+        try:
+            tail = delegate.system_one_many(prep)
+        finally:
+            self._sync_usage(proto)
+        return [first] + tail
+
+    def _get_aproto_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._aproto_lock is None or self._aproto_loop is not loop:
+            self._aproto_lock = asyncio.Lock()
+            self._aproto_loop = loop
+        return self._aproto_lock
+
+    async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
+        self._check_budget()
+        proto = self.active_protocol
+        if proto is not None:
+            return await self._call_proto_async(proto, state, questions, _sem)
+        async with self._get_aproto_lock():
+            if self.active_protocol is not None:
+                return await self._call_proto_async(self.active_protocol, state, questions, _sem)
+            for cand in ("systemone", "decisions", "chat"):
+                try:
+                    res = await self._call_proto_async(cand, state, questions, _sem)
+                    self.active_protocol = cand
+                    self._refresh_caps()
+                    return res
+                except _EndpointUnsupported:
+                    if cand == "chat":
+                        raise
+            raise BackendUnavailable(f"vLLM at {self.base_url} rejected all supported endpoints")
+
+    async def asystem_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
+        if len(requests) <= 1:
+            return [await self.asystem_one(s, q) for s, q in requests]
+        first = await self.asystem_one(*requests[0])
+        rest = requests[1:]
+        proto = self.active_protocol or "systemone"
+        delegate = self._delegates[proto]
+        prep = [self._prepare_for_chat(s, q) for s, q in rest] if proto == "chat" else rest
+        try:
+            tail = await delegate.asystem_one_many(prep)
+        finally:
+            self._sync_usage(proto)
+        return [first] + tail
+
+    def _answer(self, state, questions):  # pragma: no cover - delegated
+        return self._active_delegate._answer(state, questions)

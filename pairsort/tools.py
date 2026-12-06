@@ -20,7 +20,15 @@ import os
 from typing import Any
 
 from .api import acompare, asort, compare, estimate, sort
-from .backends import PROVIDER_PRESETS, AnthropicJudge, FastinoJudge, GeminiJudge, OpenRouterJevJudge, TypeSafeJevJudge
+from .backends import (
+    PROVIDER_PRESETS,
+    AnthropicJudge,
+    FastinoJudge,
+    GeminiJudge,
+    OpenAIDecisionsJudge,
+    OpenRouterJevJudge,
+    TypeSafeJevJudge,
+)
 
 _TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -274,6 +282,7 @@ def _backends_snapshot() -> dict[str, Any]:
     providers: dict[str, dict[str, Any]] = {
         "openrouter": {"ready": OpenRouterJevJudge().available(), "kind": "jev"},
         "fastino": {"ready": FastinoJudge().available(), "kind": "jev-glide"},
+        "openai-decisions": {"ready": OpenAIDecisionsJudge().available(), "kind": "decisions", "default_model": OpenAIDecisionsJudge.DEFAULT_MODEL},
         "typesafe": {"ready": TypeSafeJevJudge().available(), "kind": "jev"},
         "anthropic": {"ready": AnthropicJudge().available(), "default_model": AnthropicJudge.DEFAULT_MODEL},
         "gemini": {"ready": GeminiJudge().available(), "default_model": GeminiJudge.DEFAULT_MODEL},
