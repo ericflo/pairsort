@@ -236,6 +236,21 @@ class LinearBlend:
     norm: str = "z"
     fitted: bool = False
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.norm, str) or self.norm not in NORMALIZERS:
+            raise ValueError(f"unknown normalizer {self.norm!r}; valid: {sorted(NORMALIZERS)}")
+        if isinstance(self.bias, bool) or not math.isfinite(float(self.bias)):
+            raise ValueError(f"bias must be finite, got {self.bias!r}")
+        self.bias = float(self.bias)
+        for fname in ("weights", "relative"):
+            mapping = getattr(self, fname)
+            if mapping is not None:
+                if not isinstance(mapping, dict):
+                    raise TypeError(f"{fname} must be a dict or None, got {type(mapping).__name__}")
+                for k, v in mapping.items():
+                    if isinstance(v, bool) or not math.isfinite(float(v)):
+                        raise ValueError(f"{fname}[{k!r}] must be finite, got {v!r}")
+
     def resolve_weights(self, coupled: dict[str, Coupled], dims: list[str]) -> np.ndarray:
         if self.weights:
             return np.array([float(self.weights.get(d, 0.0)) for d in dims], dtype=float)
@@ -609,10 +624,13 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
     if w_meta > 0.0 and obs:
         if fused.cov is not None and np.all(np.isfinite(fused.cov)):
             cov_post = np.array(fused.cov, dtype=float, copy=True)
+            meta_prec = np.zeros(len(cov_post), dtype=float)
             for a, b, _ in obs:
                 e = math.exp(-abs(float(new_ls[a] - new_ls[b])))
                 w_curv = w_meta * (e / ((1.0 + e) ** 2))
                 if w_curv > 0.0:
+                    meta_prec[a] += w_curv
+                    meta_prec[b] += w_curv
                     v = cov_post[:, a] - cov_post[:, b]
                     denom = 1.0 + w_curv * float(v[a] - v[b])
                     if denom > 1e-12:
@@ -622,11 +640,15 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
             if fused.stderr is not None:
                 prev_unobs = ~np.isfinite(np.asarray(fused.stderr, dtype=float))
                 if np.any(prev_unobs):
-                    touched = np.zeros(len(stderr_post), dtype=bool)
-                    for a, b, _ in obs:
-                        touched[a] = True
-                        touched[b] = True
-                    stderr_post = np.where(prev_unobs & (~touched), np.inf, stderr_post)
+                    for u in np.flatnonzero(prev_unobs).tolist():
+                        if meta_prec[u] > 1e-15:
+                            var_u = 1.0 / float(meta_prec[u])
+                            cov_post[u, :] = 0.0
+                            cov_post[:, u] = 0.0
+                            cov_post[u, u] = var_u
+                            stderr_post[u] = math.sqrt(var_u)
+                        else:
+                            stderr_post[u] = np.inf
         elif fused.stderr is not None:
             se_arr = np.asarray(fused.stderr, dtype=float)
             valid_se = np.isfinite(se_arr) & (se_arr > 0.0)
@@ -714,7 +736,10 @@ async def apairwise_meta(
 
 
 def gap(post) -> float:
-    s = np.sort(np.asarray(post))[::-1]
+    arr = np.asarray(post, dtype=float)
+    if arr.ndim != 1:
+        raise ValueError(f"gap requires a 1D posterior vector, got shape {arr.shape}")
+    s = np.sort(arr)[::-1]
     return float(s[0] - s[1]) if len(s) > 1 else math.inf
 
 

@@ -583,6 +583,10 @@ def audit_judge(
 
     if question is not None and not isinstance(question, str):
         raise ValueError(f"question must be a string or None, got {question!r}")
+    if objective is None:
+        objective = ""
+    elif not isinstance(objective, str):
+        raise ValueError(f"objective must be a string or None, got {objective!r}")
     q_clean = question.strip() if isinstance(question, str) else ""
     if items is None:
         audit_items = list(_AUDIT_ITEMS)
@@ -720,14 +724,18 @@ def format_audit(report: dict) -> str:
         lines.append(f"  accuracy: Kendall tau={tau_s}  pairwise={pw_s}")
     pb = report.get("position_bias") or {}
     if pb.get("mean") is not None:
+        std_s = f"{float(pb['std']):.3f}" if pb.get("std") is not None else "n/a"
+        flip_s = f"{float(pb['order_flip_rate']):.1%}" if pb.get("order_flip_rate") is not None else "n/a"
         lines.append(
-            f"  position bias: mean={pb['mean']:+.3f} (std={pb['std']:.3f}, order-flip={pb['order_flip_rate']:.1%})"
+            f"  position bias: mean={float(pb['mean']):+.3f} (std={std_s}, order-flip={flip_s})"
         )
     conf = report.get("confidence") or {}
     if conf.get("mean_margin") is not None:
+        ext_s = f"{float(conf['extreme_rate']):.0%}" if conf.get("extreme_rate") is not None else "n/a"
+        ent_s = f"{float(conf['mean_entropy_bits']):.2f} bits" if conf.get("mean_entropy_bits") is not None else "n/a"
         lines.append(
-            f"  calibration spread: mean |p-0.5|={conf['mean_margin']:.3f}, "
-            f"extreme(>=0.99)={conf['extreme_rate']:.0%}, entropy={conf['mean_entropy_bits']:.2f} bits"
+            f"  calibration spread: mean |p-0.5|={float(conf['mean_margin']):.3f}, "
+            f"extreme(>=0.99)={ext_s}, entropy={ent_s}"
         )
     intr = report.get("intransitivity_rate")
     ag = report.get("coupling_agreement")
