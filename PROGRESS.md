@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 441 passing (`pytest`, offline, ~10.5 s).
+- **Tests**: 444 passing (`pytest`, offline, ~10.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -390,6 +390,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 84 — Permutation-Invariant Quantile ECE, Cancellation-Free Temperature Newton & Large-K Component Bridging**:
   - `calibrate.py`: made `reliability(..., strategy="quantile")` / `adaptive_ece()` strictly permutation-invariant by averaging outcomes across equal-probability tie groups before equal-mass binning (fixing a bug where a perfectly calibrated constant predictor reported `0.50` ECE instead of `0.0`); upgraded `fit_temperature()`'s Newton gradient & Hessian to cancellation-/underflow-free `exp(-|zb|)` identities; rejected non-integer floats on `iters`, `n_bins`, and `cv_folds`.
   - `schedule.py`: added O(C) representative bridge seeding + Union-Find `+2e4` cross-component variance lift in `_active_pairs_large()` so large-`K` (`compute_cov=False`) disconnected `prior=0.0` graphs bridge `C` components in `C - 1` picks; replaced `P * (1 - P)` with `exp(-|diff|) / (1 + exp(-|diff|))^2` in `active_pairs()` and `_active_pairs_large()`; rejected bools/floats on integer count args across `round_robin()`, `random_pairs()`, `swiss_pairs()`, and `active_pairs()` (`441` tests passing).
+- **Cycle 85 — Honest Disconnected CIs (`win_prob` / `rank_intervals`), `component_ids` Round-Trip & `SortResult` Input Hardening**:
+  - `result.py` & `docs/usage.md`: distinguished `math.isnan(se)` (no stderr model → BT fallback) from `math.isinf(se)` (unidentifiable disconnected pair → exact `(p, 0.0, 1.0)`) in `SortResult.win_prob(..., ci=True)`; added O(n_samples·K) per-component Gaussian shift in `rank_intervals()` when `cov is None` and `component_ids` is set; preserved `component_ids` in `from_dict()`; hardened `diagnostics()` against malformed `audit` rows; rejected non-integer floats and invalid `width < 4` / `level` across `SortResult` methods; updated offline test count in `docs/usage.md` (`444` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -397,4 +399,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 84).
+Last commit: see `git log -1` (Audit cycle 85).

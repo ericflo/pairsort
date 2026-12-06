@@ -175,8 +175,8 @@ class SortResult:
 
     def top(self, k: int = 1) -> list:
         """The k best, as the caller's original objects."""
-        if isinstance(k, bool):
-            raise ValueError(f"k must be >= 0, got {k!r}")
+        if isinstance(k, (bool, float)):
+            raise ValueError(f"k must be an integer >= 0, got {k!r}")
         ki = int(k)
         if ki < 0:
             raise ValueError(f"k must be >= 0, got {k!r}")
@@ -238,8 +238,20 @@ class SortResult:
         all_bias: list[float] = []
         all_flips: list[bool] = []
         for row in self.audit:
-            if row.get("stage") == "pair" and row.get("q_ab") is not None and row.get("q_ba") is not None:
-                q_ab, q_ba = float(row["q_ab"]), float(row["q_ba"])
+            if not isinstance(row, dict):
+                continue
+            raw_ab, raw_ba = row.get("q_ab"), row.get("q_ba")
+            if (
+                row.get("stage") == "pair"
+                and raw_ab is not None
+                and raw_ba is not None
+                and not isinstance(raw_ab, bool)
+                and not isinstance(raw_ba, bool)
+            ):
+                try:
+                    q_ab, q_ba = float(raw_ab), float(raw_ba)
+                except (TypeError, ValueError):
+                    continue
                 b = float(position_bias(q_ab, q_ba))
                 if math.isfinite(b):
                     # q_ab = P(first shown wins | A first), q_ba = P(first shown wins | B first).
@@ -247,9 +259,10 @@ class SortResult:
                     flipped = (q_ab > 0.5 and q_ba > 0.5) or (q_ab < 0.5 and q_ba < 0.5)
                     all_bias.append(b)
                     all_flips.append(flipped)
-                    if row["dim"] in per_dim_bias:
-                        per_dim_bias[row["dim"]].append(b)
-                        per_dim_flips[row["dim"]].append(flipped)
+                    dim_k = row.get("dim")
+                    if dim_k in per_dim_bias:
+                        per_dim_bias[dim_k].append(b)
+                        per_dim_flips[dim_k].append(flipped)
 
         def _bias_summary(vals: list[float], flips: list[bool]) -> dict:
             if not vals:
@@ -312,9 +325,13 @@ class SortResult:
 
         rows = self.rows()
         if top is not None:
-            if isinstance(top, bool) or int(top) < 0:
-                raise ValueError(f"top must be >= 0, got {top!r}")
+            if isinstance(top, (bool, float)) or int(top) < 0:
+                raise ValueError(f"top must be an integer >= 0, got {top!r}")
             rows = rows[: int(top)]
+        if width is not None:
+            if isinstance(width, (bool, float)) or int(width) < 4:
+                raise ValueError(f"width must be an integer >= 4, got {width!r}")
+            width = int(width)
         show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
         multi = len(self.dims) > 1
         idw = min(max((len(r["id"]) for r in rows), default=2), 14)
@@ -353,8 +370,8 @@ class SortResult:
 
         rows = self.rows()
         if top is not None:
-            if isinstance(top, bool) or int(top) < 0:
-                raise ValueError(f"top must be >= 0, got {top!r}")
+            if isinstance(top, (bool, float)) or int(top) < 0:
+                raise ValueError(f"top must be an integer >= 0, got {top!r}")
             rows = rows[: int(top)]
         show_id = not all(_re.fullmatch(r"(item|idx)?\d+", r["id"]) for r in rows)
         multi = len(self.dims) > 1
@@ -415,8 +432,10 @@ class SortResult:
         if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         se = self.fused.pair_stderr(ia, ib)
-        if not math.isfinite(se):
+        if math.isnan(se):
             se = self._bt_fallback_fused().pair_stderr(ia, ib)
+        if not math.isfinite(se):
+            return p, 0.0, 1.0
         z = NormalDist().inv_cdf(0.5 + level / 2.0)
         return p, float(sigmoid(diff - z * se)), float(sigmoid(diff + z * se))
 
@@ -429,8 +448,8 @@ class SortResult:
         """
         if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
-        if isinstance(n_samples, bool) or int(n_samples) < 1:
-            raise ValueError(f"n_samples must be >= 1, got {n_samples!r}")
+        if isinstance(n_samples, (bool, float)) or int(n_samples) < 1:
+            raise ValueError(f"n_samples must be an integer >= 1, got {n_samples!r}")
         n_samples = int(n_samples)
         K = len(self.items)
         if K == 0:
@@ -473,6 +492,12 @@ class SortResult:
         else:
             sd = np.where(np.isfinite(stderr), stderr, 5.0) if stderr is not None else np.full(K, 0.5)
             samples = mu[None, :] + rng.standard_normal((n_samples, K)) * sd[None, :]
+            comp_ids = getattr(fused, "component_ids", None)
+            if comp_ids is not None and len(comp_ids) == K:
+                uniq_c, inv_c = np.unique(comp_ids, return_inverse=True)
+                if len(uniq_c) > 1:
+                    comp_sd = max(5.0, 3.0 * float(np.max(sd)))
+                    samples = samples + rng.standard_normal((n_samples, len(uniq_c)))[:, inv_c] * comp_sd
 
         # Compute 1-based rank of each item in every sample: argsort(-samples) gives order per row.
         ord_s = np.argsort(-samples, axis=1)
@@ -542,8 +567,8 @@ class SortResult:
         wins, toughest losses, and head-to-head ``win_prob`` CIs against immediate neighbors.
         When ``item`` is ``None``, summarizes the #1 vs #2 margin, diagnostics, and top upsets.
         """
-        if isinstance(top_k, bool):
-            raise ValueError(f"top_k must be >= 0, got {top_k!r}")
+        if isinstance(top_k, (bool, float)):
+            raise ValueError(f"top_k must be an integer >= 0, got {top_k!r}")
         top_k = int(top_k)
         if top_k < 0:
             raise ValueError(f"top_k must be >= 0, got {top_k!r}")
@@ -783,8 +808,8 @@ class SortResult:
 
         Useful for evaluating two judges (e.g. Jev vs Claude), two prompts, or active vs round-robin.
         """
-        if isinstance(top_k, bool):
-            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
+        if isinstance(top_k, (bool, float)):
+            raise ValueError(f"top_k must be an integer >= 1, got {top_k!r}")
         tk = int(top_k)
         if tk < 1:
             raise ValueError(f"top_k must be >= 1, got {top_k!r}")
@@ -1004,6 +1029,8 @@ class SortResult:
 
     def to_records(self, *, include_ci: bool = False, level: float = 0.95) -> list[dict[str, Any]]:
         """Tidy list-of-dicts table ordered best-first (ideal for Pandas, Polars, DuckDB, or CSV export)."""
+        if isinstance(level, bool) or not (0.0 < level < 1.0):
+            raise ValueError(f"level must be in (0, 1), got {level!r}")
         dim_ranks = {
             d: {int(i): r for r, i in enumerate(self.per_dim[d].order, 1)}
             for d in self.dims
@@ -1236,6 +1263,7 @@ class SortResult:
                 log_strength=ls,
                 stderr=fused.stderr,
                 cov=fused.cov,
+                component_ids=fused.component_ids,
             )
         valid_ranking = (
             len(ranking_rows) == K
@@ -1262,6 +1290,7 @@ class SortResult:
                         log_strength=ls - ls.mean(),
                         stderr=fused.stderr,
                         cov=fused.cov,
+                        component_ids=fused.component_ids,
                     )
         else:
             order = [int(i) for i in fused.order]
