@@ -1920,13 +1920,77 @@ class PairSorter:
         return pairs[:budget]
 
     def _insert_active_pairs(self, fused: Coupled, asked: set[tuple[int, int]], k0: int, k: int, n_pick: int) -> list[tuple[int, int]]:
-        """D-optimal active pairs strictly involving at least one newly inserted item."""
-        # Mask out old-vs-old pairs by treating them as already asked.
-        skip = set(asked)
-        for a in range(k0):
-            for b in range(a + 1, k0):
-                skip.add((a, b))
-        return S.active_pairs(fused, skip, n_pick, focus_top_k=self.focus_top_k)
+        """O(M * K) D-optimal active pairs strictly touching at least one newly inserted item."""
+        if n_pick <= 0 or k <= k0:
+            return []
+        from .calibrate import sigmoid
+
+        ls = np.asarray(fused.log_strength, dtype=float)
+        # Collect ONLY candidate pairs touching a new item (old-vs-new + new-vs-new): O(M * K), never O(K0^2).
+        cands: list[tuple[int, int]] = []
+        for ni in range(k0, k):
+            for old_i in range(k0):
+                p = (old_i, ni)
+                if p not in asked:
+                    cands.append(p)
+            for nj in range(ni + 1, k):
+                p = (ni, nj)
+                if p not in asked:
+                    cands.append(p)
+        if not cands:
+            return []
+
+        ci = np.array([p[0] for p in cands], dtype=int)
+        cj = np.array([p[1] for p in cands], dtype=int)
+        pr = sigmoid(ls[ci] - ls[cj])
+        w_edge = pr * (1.0 - pr)
+
+        cov = getattr(fused, "cov", None)
+        has_cov = cov is not None and cov.shape == (k, k) and np.all(np.isfinite(cov))
+        if has_cov:
+            C = np.array(cov, dtype=float, copy=True)
+            diag = np.diag(C)
+            var_cand = np.maximum(diag[ci] + diag[cj] - 2.0 * C[ci, cj], 0.0)
+            std0 = np.sqrt(np.maximum(diag, 1e-12))
+        else:
+            se = np.asarray(fused.stderr, dtype=float) if fused.stderr is not None else np.ones(k, dtype=float)
+            var_item = np.where(np.isfinite(se), se, 1.0) ** 2
+            var_cand = var_item[ci] + var_item[cj]
+            std0 = np.sqrt(np.maximum(var_item, 1e-12))
+
+        r_pair = None
+        if self.focus_top_k is not None:
+            r = S._top_k_weights(ls, std0, self.focus_top_k)
+            r_pair = r[ci] * r[cj]
+
+        out: list[tuple[int, int]] = []
+        chosen = np.zeros(len(cands), dtype=bool)
+        for _ in range(min(int(n_pick), len(cands))):
+            sc = np.log1p(w_edge * var_cand)
+            if r_pair is not None:
+                sc = sc * r_pair
+            sc = np.where(chosen, -1.0, sc)
+            best = int(np.argmax(sc))
+            if sc[best] < 0.0:
+                break
+            chosen[best] = True
+            a, b = int(ci[best]), int(cj[best])
+            out.append((a, b))
+            wb = float(w_edge[best])
+            if wb > 0.0:
+                if has_cov:
+                    v = C[:, a] - C[:, b]
+                    denom = 1.0 + wb * float(v[a] - v[b])
+                    if denom > 1e-12:
+                        scale = wb / denom
+                        C -= scale * np.outer(v, v)
+                        dv = v[ci] - v[cj]
+                        var_cand = np.maximum(var_cand - scale * (dv * dv), 0.0)
+                else:
+                    var_item[a] = var_item[a] / (1.0 + wb * var_item[a])
+                    var_item[b] = var_item[b] / (1.0 + wb * var_item[b])
+                    var_cand = var_item[ci] + var_item[cj]
+        return out
 
     def insert(self, result: SortResult, new_items, *, pairs_per_item: int | None = None) -> SortResult:
         """Incrementally insert ``new_items`` into an existing :class:`SortResult` in O(M log K) pairs.
@@ -1941,24 +2005,43 @@ class PairSorter:
         new_asked = 0
         total = K * (K - 1) // 2
         batch = self.batch_size or max(2, (K - K0) * 2)
+        prev_per_dim: dict[str, Coupled] | None = None
 
-        # Round 1: quantile anchor placement
-        init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
-        if init_pairs:
-            self._judge(all_items, init_pairs, mats, audit, rng)
-            asked.update(init_pairs)
-            new_asked += len(init_pairs)
+        try:
+            # Round 1: quantile anchor placement (chunked by batch so mid-round budget caps preserve progress)
+            init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
+            for start in range(0, len(init_pairs), batch):
+                chunk = init_pairs[start : start + batch]
+                self._judge(all_items, chunk, mats, audit, rng)
+                asked.update(chunk)
+                new_asked += len(chunk)
 
-        # Subsequent rounds: active D-optimal refinement strictly touching new items
-        while new_asked < new_budget:
-            per_dim_now = self._couple_all_bt(mats)
-            fused_now = self._fuse(per_dim_now)[0]
-            nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
-            if not nxt:
-                break
-            self._judge(all_items, nxt, mats, audit, rng)
-            asked.update(nxt)
-            new_asked += len(nxt)
+            # Subsequent rounds: active D-optimal refinement strictly touching new items
+            while new_asked < new_budget:
+                prev_per_dim = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
+                fused_now = self._fuse(prev_per_dim)[0]
+                nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
+                if not nxt:
+                    break
+                self._judge(all_items, nxt, mats, audit, rng)
+                asked.update(nxt)
+                new_asked += len(nxt)
+        except BudgetExceededError as exc:
+            if new_asked > 0:
+                per_dim_p = self._couple_all(mats)
+                fused_p, Z_p, w_p = self._fuse(per_dim_p)
+                ab_p, reas_p = self._abstain(fused_p)
+                sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
+                audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                partial = self._build_result(
+                    items=all_items, originals=all_originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
+                    abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
+                    strategy="insert", budget=len(asked), adaptive=False, stop_reason=sr_p,
+                    history=[], usage_before=usage_before,
+                )
+                partial.usage["new_pairs"] = new_asked
+                exc.partial_result = partial
+            raise
 
         stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
@@ -1985,22 +2068,41 @@ class PairSorter:
         new_asked = 0
         total = K * (K - 1) // 2
         batch = self.batch_size or max(2, (K - K0) * 2)
+        prev_per_dim: dict[str, Coupled] | None = None
 
-        init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
-        if init_pairs:
-            await self._ajudge(all_items, init_pairs, mats, audit, rng)
-            asked.update(init_pairs)
-            new_asked += len(init_pairs)
+        try:
+            init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
+            for start in range(0, len(init_pairs), batch):
+                chunk = init_pairs[start : start + batch]
+                await self._ajudge(all_items, chunk, mats, audit, rng)
+                asked.update(chunk)
+                new_asked += len(chunk)
 
-        while new_asked < new_budget:
-            per_dim_now = self._couple_all_bt(mats)
-            fused_now = self._fuse(per_dim_now)[0]
-            nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
-            if not nxt:
-                break
-            await self._ajudge(all_items, nxt, mats, audit, rng)
-            asked.update(nxt)
-            new_asked += len(nxt)
+            while new_asked < new_budget:
+                prev_per_dim = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
+                fused_now = self._fuse(prev_per_dim)[0]
+                nxt = self._insert_active_pairs(fused_now, asked, K0, K, min(batch, new_budget - new_asked))
+                if not nxt:
+                    break
+                await self._ajudge(all_items, nxt, mats, audit, rng)
+                asked.update(nxt)
+                new_asked += len(nxt)
+        except BudgetExceededError as exc:
+            if new_asked > 0:
+                per_dim_p = self._couple_all(mats)
+                fused_p, Z_p, w_p = self._fuse(per_dim_p)
+                ab_p, reas_p = self._abstain(fused_p)
+                sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
+                audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                partial = self._build_result(
+                    items=all_items, originals=all_originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
+                    abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
+                    strategy="insert", budget=len(asked), adaptive=False, stop_reason=sr_p,
+                    history=[], usage_before=usage_before,
+                )
+                partial.usage["new_pairs"] = new_asked
+                exc.partial_result = partial
+            raise
 
         stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})

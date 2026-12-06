@@ -516,18 +516,28 @@ REFEREE_QUESTION = (
 
 
 def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: int, history):
+    # Cap at 25 candidate pairs so candidate options + STOP <= 26 (fits A..Z for LLM judges).
+    candidates = list(candidates)[:25]
     order = list(fused.order)
     rank_pos = {i: r + 1 for r, i in enumerate(order)}
     se = fused.stderr if fused.stderr is not None else np.full(len(items), float("nan"))
+    # On large K (>30), keep the top 20 items plus every item referenced by candidates to avoid prompt bloat.
+    if len(order) > 30:
+        cand_items = {idx for a, b in candidates for idx in (a, b)}
+        keep_order = [i for r, i in enumerate(order) if r < 20 or i in cand_items]
+        truncated = True
+    else:
+        keep_order = order
+        truncated = False
     ranking = [
         {
-            "rank": r + 1,
+            "rank": rank_pos[i],
             "id": items[i].id,
             "posterior": round(float(fused.posterior[i]), 4),
             "uncertainty": round(float(se[i]), 3) if math.isfinite(float(se[i])) else None,
             "summary": items[i].text.split("\n")[0][:120],
         }
-        for r, i in enumerate(order)
+        for i in keep_order
     ]
     info = {}
     options = {}
@@ -543,6 +553,7 @@ def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: in
     options["STOP"] = "STOP: the ranking is stable enough; more comparisons have diminishing returns"
     state = {
         "objective": objective,
+        "n_items": len(items),
         "pairs_used": len(asked),
         "pairs_possible": total,
         "stability": [
@@ -554,6 +565,8 @@ def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: in
         ],
         "ranking": ranking,
     }
+    if truncated:
+        state["ranking_note"] = f"showing top 20 and candidate items out of {len(items)} total"
     return state, options, info
 
 

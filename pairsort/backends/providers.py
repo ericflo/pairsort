@@ -163,8 +163,14 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
             pos = brace + 1
             continue
         if isinstance(obj, dict):
-            # Support nested {"probabilities": {"A": ..., "B": ...}} too
-            cand = obj.get("probabilities") if isinstance(obj.get("probabilities"), dict) else obj
+            # Support nested {"probabilities"|"scores"|"distribution": {...}} and {"choice": "A", "confidence": 0.85}
+            cand = None
+            for wrapper_key in ("probabilities", "probs", "scores", "distribution"):
+                if isinstance(obj.get(wrapper_key), dict):
+                    cand = obj[wrapper_key]
+                    break
+            if cand is None:
+                cand = obj
             parsed: dict[str, float] = {}
             for k, v in cand.items():
                 key = str(k).strip().upper()
@@ -175,6 +181,16 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                         continue
                     if math.isfinite(fv) and fv >= 0.0:
                         parsed[key] = fv
+            if not parsed and isinstance(obj.get("choice"), str):
+                ch = obj["choice"].strip().upper()
+                if ch in valid_set:
+                    try:
+                        cf = float(obj.get("confidence", 0.9))
+                        cf = min(max(cf, 0.0), 1.0) if math.isfinite(cf) else 0.9
+                    except (TypeError, ValueError):
+                        cf = 0.9
+                    rest = (1.0 - cf) / max(1, len(letters) - 1)
+                    parsed = {L: (cf if L == ch else rest) for L in letters}
             if parsed and any(v > 0.0 for v in parsed.values()):
                 best_dist = parsed
 
@@ -882,14 +898,20 @@ class GeminiJudge(_HTTPJudgeBase):
             },
         }
 
-    def _verbal_body(self, prompt: str, n_options: int = 2) -> dict:
+    def _verbal_body(self, prompt: str, n_options: int = 2, letters: str | None = None) -> dict:
+        eff_letters = letters if letters is not None else LETTERS[: max(1, int(n_options))]
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM_VERBAL}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.0,
-                "maxOutputTokens": max(160, 24 * n_options + 64),
+                "maxOutputTokens": max(160, 24 * len(eff_letters) + 64),
                 "responseMimeType": "application/json",
+                "responseSchema": {
+                    "type": "OBJECT",
+                    "properties": {L: {"type": "NUMBER"} for L in eff_letters},
+                    "required": list(eff_letters),
+                },
             },
         }
 
@@ -936,7 +958,7 @@ class GeminiJudge(_HTTPJudgeBase):
             with self._probe_lock:
                 self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        data = self._post(self._verbal_body(v_prompt, len(letters)))
+        data = self._post(self._verbal_body(v_prompt, len(letters), letters=letters))
         dist = _parse_verbal_response(self._extract_text(data), letters)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
@@ -959,7 +981,7 @@ class GeminiJudge(_HTTPJudgeBase):
                 raise RuntimeError(f"Gemini {self.model} returned no usable logprobs")
             self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        data = await self._apost(self._verbal_body(v_prompt, len(letters)))
+        data = await self._apost(self._verbal_body(v_prompt, len(letters), letters=letters))
         dist = _parse_verbal_response(self._extract_text(data), letters)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
