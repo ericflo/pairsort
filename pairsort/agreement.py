@@ -105,6 +105,9 @@ def ballots_from_files(patterns) -> list[dict]:
 
 def ballots_from_github(repo: str, label: str = "human-ballot", limit: int = 1000) -> list[dict]:
     """Read ballots from issues with ``label`` (open or closed) using the gh CLI."""
+    if isinstance(limit, (bool, float)) or int(limit) < 1:
+        raise ValueError(f"limit must be an integer >= 1, got {limit!r}")
+    limit = int(limit)
     raw = subprocess.run(
         ["gh", "issue", "list", "--repo", repo, "--label", label, "--state", "all", "--limit", str(limit),
          "--json", "number,body,author,createdAt"],
@@ -124,11 +127,16 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
     """Flatten ballots into decisive votes; drops skips, unknown ids and duplicate ballots."""
     seen, out = set(), []
     for b in ballots:
+        if not isinstance(b, dict):
+            continue
         bid = str(b.get("ballot_id") or id(b))
         if bid in seen:
             continue
         seen.add(bid)
-        for v in b.get("votes", []):
+        raw_votes = b.get("votes")
+        if not isinstance(raw_votes, list):
+            continue
+        for v in raw_votes:
             if not isinstance(v, dict):
                 continue
             pick = str(v.get("pick", "")).upper()
@@ -140,7 +148,7 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
             a, bb, d = str(raw_a), str(raw_b), str(raw_d)
             if not a or not bb or not d or a == bb:
                 continue
-            if (valid_ids and (a not in valid_ids or bb not in valid_ids)) or (dims and d not in dims):
+            if (valid_ids is not None and (a not in valid_ids or bb not in valid_ids)) or (dims is not None and d not in dims):
                 continue
             out.append(Vote(bid, a, bb, d, pick == "A"))
     return out
@@ -181,19 +189,28 @@ def cohen_kappa(x, y) -> float:
     return float((po - pe) / (1.0 - pe)) if pe < 1.0 else float("nan")
 
 
-def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
-    """P(a beats b) from a judge's per-dimension log-strengths (or its 'overall')."""
-    ls = judge["log_strength"].get(dim) or judge["log_strength"].get("overall")
-    if ls is None or a not in ls or b not in ls:
-        return None
-    va, vb = ls[a], ls[b]
-    if va is None or vb is None or isinstance(va, bool) or isinstance(vb, bool):
+def _finite_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
         return None
     try:
-        fa, fb = float(va), float(vb)
+        fv = float(val)
     except (TypeError, ValueError):
         return None
-    if not (math.isfinite(fa) and math.isfinite(fb)):
+    return fv if math.isfinite(fv) else None
+
+
+def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
+    """P(a beats b) from a judge's per-dimension log-strengths (or its 'overall')."""
+    if not isinstance(judge, dict):
+        return None
+    ls_map = judge.get("log_strength")
+    if not isinstance(ls_map, dict):
+        return None
+    ls = ls_map.get(dim) or ls_map.get("overall")
+    if not isinstance(ls, dict) or a not in ls or b not in ls:
+        return None
+    fa, fb = _finite_float(ls[a]), _finite_float(ls[b])
+    if fa is None or fb is None:
         return None
     return float(sigmoid(fa - fb))
 
@@ -212,6 +229,9 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
 
     ``judges``: {name: {"log_strength": {dim: {item_id: float}}, ...}}.
     """
+    if isinstance(min_votes_for_rank, (bool, float)) or int(min_votes_for_rank) < 1:
+        raise ValueError(f"min_votes_for_rank must be an integer >= 1, got {min_votes_for_rank!r}")
+    min_votes_for_rank = int(min_votes_for_rank)
     out = {"n_votes": len(votes), "n_ballots": len({v.ballot for v in votes}), "judges": {}, "by_dim": {},
            "judge_vs_judge": {}}
     dims = sorted({v.dim for v in votes})
@@ -244,18 +264,18 @@ def agreement_report(judges: dict[str, dict], votes: list[Vote], min_votes_for_r
                 counts[v.a] = counts.get(v.a, 0) + 1
                 counts[v.b] = counts.get(v.b, 0) + 1
             ids = sorted(s for s, c in counts.items() if c >= min_votes_for_rank)
-            ls = j["log_strength"].get("overall" if d == "pooled" else d) or j["log_strength"].get("overall")
-            ids = [
-                s
-                for s in ids
-                if ls and s in ls and ls[s] is not None and math.isfinite(float(ls[s]))
-            ]
+            ls_map = j.get("log_strength") if isinstance(j, dict) else None
+            ls = (ls_map.get("overall" if d == "pooled" else d) or ls_map.get("overall")) if isinstance(ls_map, dict) else None
+            if not isinstance(ls, dict):
+                continue
+            vals_by_id = {s: fv for s in ids if s in ls and (fv := _finite_float(ls[s])) is not None}
+            ids = [s for s in ids if s in vals_by_id]
             id_set = set(ids)
             dv = [v for v in dv if v.a in id_set and v.b in id_set]
             if len(ids) < 3 or not dv:
                 continue
             c, _ = human_bt(dv, ids)
-            jl = np.array([float(ls[s]) for s in ids], dtype=float)
+            jl = np.array([vals_by_id[s] for s in ids], dtype=float)
             taus[d] = {"items": len(ids), "kendall_tau": kendall_tau(c.log_strength, jl),
                        "spearman": spearman(c.log_strength, jl)}
         row["rank_correlation"] = taus
@@ -339,7 +359,17 @@ def main(argv=None) -> int:
     ap.add_argument("--out", default="docs/data/agreement.json")
     ap.add_argument("--figure", default="docs/figures/agreement.png")
     args = ap.parse_args(argv)
-    site = json.loads(Path(args.judges).read_text(encoding="utf-8"))
+    judges_path = Path(args.judges)
+    if not judges_path.exists():
+        raise SystemExit(f"error: judges file not found: {judges_path}")
+    if judges_path.is_dir():
+        raise SystemExit(f"error: judges path is a directory, not a file: {judges_path}")
+    try:
+        site = json.loads(judges_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"error: could not read judges file {judges_path}: {exc}") from None
+    if not isinstance(site, dict) or not isinstance(site.get("judges"), dict):
+        raise SystemExit(f"error: {judges_path} must be a JSON object with a 'judges' mapping")
     judges = site["judges"]
     ballots = ballots_from_files(args.ballots)
     if args.github:

@@ -231,11 +231,11 @@ class JudgeBackend(ABC):
         else:
             self.max_cost_usd = None
         if max_requests is not None:
-            if isinstance(max_requests, bool):
-                raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+            if isinstance(max_requests, (bool, float)):
+                raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
             mr = int(max_requests)
             if mr < 0:
-                raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+                raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
             self.max_requests: int | None = mr
         else:
             self.max_requests = None

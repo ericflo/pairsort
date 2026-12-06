@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 430 passing (`pytest`, offline, ~10.2 s).
+- **Tests**: 433 passing (`pytest`, offline, ~10.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -381,6 +381,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 81 — Tie-Aware Expected `ndcg` / `top_k_recall`, Boolean Logprob Guard, Gemini Leading-Whitespace Retry & Provider Env Parity**:
   - `metrics.py`: upgraded `ndcg()` to exact tie-averaged expected DCG (McSherry & Najork 2008) and `top_k_recall()` to exact hypergeometric expected recall when prediction ties straddle rank `k`, eliminating input-order inflation (`1.0` on constant predictions over pre-sorted benchmarks); explicitly rejected boolean `p` in `rbo()`.
   - `backends/providers.py`: rejected boolean `"logprob"` / `"logProbability"` values in OpenAI and Gemini extractors (preventing `False -> exp(0) == 1.0`); added leading-whitespace `maxOutputTokens=1 -> 4` retry (sync & async), `GEMINI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` env support, and `"thinking" not in m_low` `_lp_body()` guard in `GeminiJudge`; recovered stringified JSON `probabilities` in `AnthropicJudge`; guarded whitespace-only `*_BASE_URL` env vars in `make_preset_judge()` (`430` tests passing).
+- **Cycle 82 — Human-Agreement Robustness, Decision-Index Filter Guards & Uniform Budget Kwargs**:
+  - `agreement.py`: fixed empty-set filter inversion in `votes_from_ballots()` (`valid_ids is not None` / `dims is not None`), shared `_finite_float()` across `judge_prob()` and `agreement_report()` (preventing `ValueError` crashes / boolean coercion on malformed judge JSON), validated `min_votes_for_rank` and `ballots_from_github(limit=...)`, and added clean CLI error handling for missing/directory/corrupt `--judges` paths.
+  - `backends/open_models.py`, `backends/mock.py`, `backends/base.py` & `backends/__init__.py`: filtered `NaN`/boolean `params_b` rows and raised the pagination cap (`2000`) in `fetch_decision_index()`, rejected boolean `label_mass` in `InProcessSystemOne`, forwarded `max_cost_usd` / `max_requests` (and `cache_dir`) in `VerdictJudge`, `HFCausalChoiceJudge`, and `SyntheticJudge`, rejected non-integer float `max_requests` uniformly, and normalized `LITELLM_BASE_URL` in `make_backend("litellm-decisions")` (`433` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -388,4 +391,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 81).
+Last commit: see `git log -1` (Audit cycle 82).

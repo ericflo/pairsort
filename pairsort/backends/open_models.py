@@ -98,7 +98,7 @@ def fetch_decision_index(
     out: list[dict] = []
     offset = 0
     page = 100
-    while len(out) < limit and offset < 500:
+    while len(out) < limit and offset < 2000:
         url = (
             f"https://datasets-server.huggingface.co/rows?"
             f"dataset={DECISION_INDEX_DATASET}&config=leaderboard&split=test&offset={offset}&length={page}"
@@ -117,11 +117,13 @@ def fetch_decision_index(
         for row in rows:
             params = row.get("params_b")
             if max_params_b is not None:
+                if params is None or isinstance(params, bool):
+                    continue
                 try:
-                    p_val = float(params) if params is not None else float("inf")
+                    p_val = float(params)
                 except (TypeError, ValueError):
                     continue
-                if p_val > max_params_b:
+                if not math.isfinite(p_val) or p_val > max_params_b:
                     continue
             out.append({
                 "rank": row.get("rank"),
@@ -175,13 +177,10 @@ class InProcessSystemOne(JudgeBackend):
         if isinstance(res, dict):
             diag = res.get("diagnostics")
             if isinstance(diag, dict) and diag.get("label_mass") is not None:
-                try:
-                    lm = float(diag["label_mass"])
-                    if lm == lm and abs(lm) != float("inf"):
-                        with self._infer_lock:
-                            self._label_masses.append(min(max(lm, 0.0), 1.0))
-                except (TypeError, ValueError):
-                    pass
+                lm = _safe_float(diag["label_mass"], default=float("nan"))
+                if lm == lm and abs(lm) != float("inf"):
+                    with self._infer_lock:
+                        self._label_masses.append(min(max(lm, 0.0), 1.0))
             raw_answers = None
             for env_key in ("answers", "decisions", "results"):
                 if env_key in res and res[env_key] is not None:
@@ -357,8 +356,14 @@ class VerdictJudge(JudgeBackend):
     max_questions_per_request = 64
     max_concurrency = 1
 
-    def __init__(self, cache_dir=None):
-        super().__init__(cache_dir=cache_dir)
+    def __init__(
+        self,
+        cache_dir=None,
+        *,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
         self._rlcd = _need("rlcd", "git clone Heman10x-NGU/Verdict-open-jev && pip install -e .")
         self._engine = self._rlcd.DecisionEngine()
         self._infer_lock = threading.Lock()
@@ -398,8 +403,16 @@ class HFCausalChoiceJudge(JudgeBackend):
     prefers_shared_state = False
     max_concurrency = 1
 
-    def __init__(self, repo: str, device: str | None = None, cache_dir=None):
-        super().__init__(cache_dir=cache_dir)
+    def __init__(
+        self,
+        repo: str,
+        device: str | None = None,
+        cache_dir=None,
+        *,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
         self.repo = repo
         self.name = f"hf:{repo}"
         tf = _need("transformers", "pip install 'pairsort[hf]'")

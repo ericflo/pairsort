@@ -190,11 +190,11 @@ def make_backend(
             raise ValueError(f"max_cost_usd must be finite and >= 0, got {max_cost_usd!r}")
         max_cost_usd = mc
     if max_requests is not None:
-        if isinstance(max_requests, bool):
-            raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+        if isinstance(max_requests, (bool, float)):
+            raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
         mr = int(max_requests)
         if mr < 0:
-            raise ValueError(f"max_requests must be >= 0, got {max_requests!r}")
+            raise ValueError(f"max_requests must be an integer >= 0, got {max_requests!r}")
         max_requests = mr
     budget_kw = {"max_cost_usd": max_cost_usd, "max_requests": max_requests}
 
@@ -230,7 +230,10 @@ def make_backend(
         url, parsed_model = _split_url_model(arg)
         return VLLMJudge(model=model or parsed_model, base_url=url, protocol=proto, cache_dir=cache_dir, **budget_kw)
     if kind in ("litellm-decisions", "litellm_decisions"):
-        url, parsed_model = _split_url_model(arg, default_url=os.environ.get("LITELLM_BASE_URL") or "http://127.0.0.1:4000")
+        raw_ll = (os.environ.get("LITELLM_BASE_URL") or "").strip().rstrip("/")
+        if raw_ll and "://" not in raw_ll:
+            raw_ll = f"http://{raw_ll}"
+        url, parsed_model = _split_url_model(arg, default_url=raw_ll or "http://127.0.0.1:4000")
         assert url is not None
         return DecisionsJudge(
             base_url=url,

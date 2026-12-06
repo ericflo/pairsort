@@ -50,10 +50,14 @@ class SyntheticJudge(JudgeBackend):
         call_noise: float = 0.3,
         seed: int = 0,
         overall: dict | None = None,
+        *,
+        cache_dir=None,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
     ):
         """``latent``: {item_id: {dim: value}}. ``questions``: {dim: question text}.
         ``overall``: {item_id: value} used for "overall" / meta questions."""
-        super().__init__()
+        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
         for pname, pval in (
             ("beta", beta),
             ("overconfidence", overconfidence),
