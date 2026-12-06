@@ -127,6 +127,35 @@ def _confidence(probs: dict) -> float:
     return max(0.0, 1.0 - h / math.log(n))
 
 
+def _parse_choice_criteria(raw_crit, *, empty_msg: str) -> tuple[dict | None, str | None]:
+    if isinstance(raw_crit, list):
+        if not raw_crit:
+            return None, empty_msg
+        out: dict[str, None] = {}
+        for item in raw_crit:
+            if item is None or isinstance(item, (bool, dict, list)):
+                return None, "choice question criteria list items must be non-empty strings or numbers"
+            label = str(item)
+            if not label.strip():
+                return None, "choice question criteria list items must be non-empty strings or numbers"
+            if label in out:
+                return None, f"choice question criteria contains duplicate option {label!r}"
+            out[label] = None
+        return out, None
+    if isinstance(raw_crit, dict) and raw_crit:
+        return raw_crit, None
+    return None, empty_msg
+
+
+def _parse_instructions(q: dict) -> tuple[str | None, str | None]:
+    raw_instr = q.get("instructions")
+    if raw_instr is None:
+        return "", None
+    if not isinstance(raw_instr, str):
+        return None, f"question 'instructions' must be a string, got {type(raw_instr).__name__}"
+    return raw_instr, None
+
+
 def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
@@ -138,35 +167,41 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         if not isinstance(q, dict):
             errors[key] = "question must be a JSON object"
             continue
-        qtype = str(q.get("type") or "choice").lower()
+        instr, instr_err = _parse_instructions(q)
+        if instr_err is not None:
+            errors[key] = instr_err
+            continue
+        assert instr is not None
+        qtype = str(q.get("type") or "choice").strip().lower()
         if qtype == "choice":
-            crit = q.get("criteria") or {}
-            if isinstance(crit, list):
-                crit = {str(c): None for c in crit}
-            if not isinstance(crit, dict) or not crit:
-                errors[key] = "choice question requires non-empty criteria"
+            crit, crit_err = _parse_choice_criteria(
+                q.get("criteria"), empty_msg="choice question requires non-empty criteria"
+            )
+            if crit_err is not None or crit is None:
+                errors[key] = crit_err or "choice question requires non-empty criteria"
                 continue
-            choices[key] = Choice(q.get("instructions", ""), crit)
+            choices[key] = Choice(instr, crit)
         elif qtype == "noul":
             crit = q.get("criteria") if isinstance(q.get("criteria"), dict) else {}
-            choices[key] = Choice(q.get("instructions", ""), {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
+            choices[key] = Choice(instr, {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
         elif qtype == "score":
             levels = q.get("criteria")
             if not isinstance(levels, list) or not levels:
                 errors[key] = "score question requires a non-empty list of criteria levels"
                 continue
-            choices[key] = Choice(q.get("instructions", ""), {str(n): lv for n, lv in enumerate(levels)})
+            choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(levels)})
         else:
             errors[key] = f"unsupported question type {qtype!r}"
 
     active_backend = _capped_backend(backend, body)
+    state = "" if body.get("state") is None else body.get("state")
     u0 = active_backend.usage.as_dict()
-    ans = active_backend.system_one(body.get("state", ""), choices) if choices else {}
+    ans = active_backend.system_one(state, choices) if choices else {}
     u1 = active_backend.usage.as_dict()
 
     answers = {}
     for key, probs in ans.items():
-        qtype = str(questions[key].get("type") or "choice").lower()
+        qtype = str(questions[key].get("type") or "choice").strip().lower()
         if qtype == "noul":
             answers[key] = {"type": "noul", "noul": probs["true"]}
         elif qtype == "score":
@@ -206,7 +241,8 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
     """Handle ``POST /v1/decisions`` (vLLM / OpenAI / LiteLLM Structured Decisions API)."""
     if not isinstance(body, dict):
         raise ValueError("request body must be a JSON object")
-    state = body["input"] if "input" in body else body.get("state", "")
+    raw_state = body["input"] if "input" in body else body.get("state", "")
+    state = "" if raw_state is None else raw_state
     raw_questions = body.get("questions")
     if raw_questions is None:
         raw_questions = {}
@@ -241,14 +277,21 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
         if not isinstance(q, dict):
             errors[key] = "question must be a JSON object"
             continue
-        qtype = str(q.get("type") or "choice").lower()
-        instr = q.get("instructions", "")
+        instr, instr_err = _parse_instructions(q)
+        if instr_err is not None:
+            errors[key] = instr_err
+            continue
+        assert instr is not None
+        qtype = str(q.get("type") or "choice").strip().lower()
         if qtype == "choice":
-            crit = q.get("criteria") if q.get("criteria") is not None else (q.get("choices") or q.get("options") or {})
-            if isinstance(crit, list):
-                crit = {str(c): None for c in crit}
-            if not isinstance(crit, dict) or not crit:
-                errors[key] = "choice question requires non-empty criteria or choices"
+            raw_crit = q.get("criteria") if q.get("criteria") is not None else (
+                q.get("choices") if q.get("choices") is not None else q.get("options")
+            )
+            crit, crit_err = _parse_choice_criteria(
+                raw_crit, empty_msg="choice question requires non-empty criteria or choices"
+            )
+            if crit_err is not None or crit is None:
+                errors[key] = crit_err or "choice question requires non-empty criteria or choices"
                 continue
             choices[key] = Choice(instr, crit)
             q_meta[key] = ("choice", None)
@@ -266,8 +309,8 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
                 q_meta[key] = ("score", [str(lv) for lv in raw_criteria])
             else:
                 # Continuous min/max score rubric (OpenAI/LiteLLM format) -> 5-level ordinal grid
-                raw_lo = q.get("min", 0.0)
-                raw_hi = q.get("max", 1.0)
+                raw_lo = 0.0 if q.get("min") is None else q.get("min")
+                raw_hi = 1.0 if q.get("max") is None else q.get("max")
                 if isinstance(raw_lo, bool) or isinstance(raw_hi, bool):
                     errors[key] = "score question 'min' and 'max' must be numeric"
                     continue

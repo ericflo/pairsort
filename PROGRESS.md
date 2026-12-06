@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 636 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.4 s).
+- **Tests**: 639 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.9 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -562,6 +562,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 142 — Lossless `prior` & Meta-Bridge Persistence, Gauge-Unbiased `rank_intervals()`, Empty `SortResult` Support & Preview/Config Hardening**:
   - `result.py`: honored `config["prior"]` and normalized `coupling`/`norm` casing across `SortResult.from_dict()`, `merge()`, and `_bt_fallback_fused()`, and replayed `meta`/`pairwise-meta` bridges onto `fused.component_ids` in `from_dict()` so `save()`/`load()` and `merge()` remain lossless on `prior=0.0` disconnected graphs; supported `K == 0` empty items cleanly in `from_dict()`/`merge()` and explicitly rejected empty `dimensions`.
   - `result.py`: refactored `rank_intervals()` to handle `unobs` (`~isfinite(stderr)`) independently of `comp_ids`, keep within-component Cholesky unpolluted, and apply post-Cholesky component gauge shifts scaled to `max(5.0, 5.0 * mu_span, sqrt(10 * base_var))` (eliminating `p_best = 0.89 vs 0.10` bias across uncompared components); added `_preview_line()` (stripping `\r` and skipping leading blank lines across `table`/`explain`/`explain_text`/`compare_with`), hardened `Dimension.weight`, `diagnostics()`, and `merge()` against `None`/bool/corrupted JSON fields (`636` tests passing).
+- **Cycle 143 — `FunctionJudge` Bracket Preservation & Shared-State Dereferencing, `as_items` Bytes Guard, `float32` NaN Handling & `serve.py` Null/Duplicate Criteria Validation**:
+  - `api.py`: updated `FunctionJudge._prep_pair()` to dereference `state_mode="shared"` item pointers (`the item at \`items.<id>\``) and strip synthetic `[id] ` prefixes only for `PairSorter`/`pairwise_meta` calls (preserving `[WIP]`/`[RFC]` item prefixes in `compare()`/`acompare()`); rejected `bytes`/`bytearray` in `as_items()`; recognized `np.floating` NaNs (`np.float32`/`np.float16`) in `sort_dataframe()`; coalesced `null` `guidance`/`weight` in `_reconstruct_dims_for_insert()`; normalized string enums, accepted `np.integer`, and guarded `None` with `ValueError` across `estimate()` and `Sorter`.
+  - `serve.py`: coalesced JSON `null` `state`/`input`/`instructions`/`min`/`max`, normalized `type` casing/whitespace, and reported non-string `instructions` and duplicate/blank list criteria cleanly in `errors` across `handle_systemone()` and `handle_decisions()` (`639` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -569,4 +572,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 142).
+Last commit: see `git log -1` (Audit cycle 143).

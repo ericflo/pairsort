@@ -197,6 +197,8 @@ def as_items(items, *, key: Callable[[Any], Any] | None = None) -> tuple[list[It
     from .io import _item_from, load_items
 
     extra: dict = {}
+    if isinstance(items, (bytes, bytearray)):
+        raise TypeError("items must be a sequence, dict, or file path, not bytes")
     if isinstance(items, os.PathLike):
         p = Path(items)
         if not p.exists():
@@ -295,12 +297,28 @@ class FunctionJudge(JudgeBackend):
         except (TypeError, ValueError):
             self._ctx = False
 
-    def _prep_pair(self, q: Choice) -> tuple[list[str], str, str, str]:
+    _SHARED_REF_RE = re.compile(r"^the item at `items\.(.+)`$", re.DOTALL)
+
+    def _prep_pair(self, state, key: str, q: Choice) -> tuple[list[str], str, str, str]:
         opts = list(q.options)
         if len(opts) != 2:
             raise NotImplementedError("function judges answer two-option questions; leave fusion='linear'")
-        a, b = (q.options[o] for o in opts)
-        a, b = (re.sub(r"^\[[^\]]+\]\s*", "", str(x)) for x in (a, b))  # drop the "[id] " tag
+        raw_a, raw_b = (str(q.options[o]) for o in opts)
+        shared_items = state.get("items") if isinstance(state, dict) and isinstance(state.get("items"), dict) else None
+        if shared_items is not None:
+            resolved = []
+            for raw in (raw_a, raw_b):
+                m = self._SHARED_REF_RE.match(raw)
+                if m and m.group(1) in shared_items:
+                    resolved.append(str(shared_items[m.group(1)]))
+                else:
+                    resolved.append(raw)
+            a, b = resolved[0], resolved[1]
+        elif "|" in str(key) or (isinstance(state, dict) and "assessments" in state):
+            # Drop the synthetic "[id] " prefix added by PairSorter / pairwise_meta, without mangling compare() inputs.
+            a, b = (re.sub(r"^\[[^\]]+\]\s*", "", x) for x in (raw_a, raw_b))
+        else:
+            a, b = raw_a, raw_b
         instr = q.instructions if isinstance(q.instructions, str) else str(q.instructions)
         question = instr.split("\n")[0]
         return opts, question, a, b
@@ -332,7 +350,7 @@ class FunctionJudge(JudgeBackend):
     def _answer(self, state, questions):
         out = {}
         for key, q in questions.items():
-            opts, question, a, b = self._prep_pair(q)
+            opts, question, a, b = self._prep_pair(state, key, q)
             r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
             if inspect.isawaitable(r):
                 if inspect.iscoroutine(r):
@@ -348,7 +366,7 @@ class FunctionJudge(JudgeBackend):
     async def _aanswer(self, state, questions):
         out = {}
         for key, q in questions.items():
-            opts, question, a, b = self._prep_pair(q)
+            opts, question, a, b = self._prep_pair(state, key, q)
             if self._is_async:
                 r = self.fn(question, a, b, context=state) if self._ctx else self.fn(question, a, b)
             else:
@@ -801,7 +819,7 @@ def estimate(
     if model is not None and not isinstance(model, str):
         raise ValueError(f"model must be a string or None, got {model!r}")
     total = k * (k - 1) // 2
-    strat = pair_strategy.replace("-", "_")
+    strat = pair_strategy.strip().lower().replace("-", "_")
     valid_strats = {"auto", "round_robin", "random", "swiss", "active", "referee"}
     if strat not in valid_strats:
         raise ValueError(f"unknown pair_strategy {pair_strategy!r}; valid: {sorted(valid_strats)}")
@@ -863,17 +881,26 @@ def _reconstruct_dims_for_insert(result: SortResult, by, named: dict) -> list[Di
         return as_dimensions(dims)
     specs = result.config.get("dimension_specs")
     if isinstance(specs, list) and specs:
-        rebuilt = [
-            Dimension(
-                str(s["name"]),
-                str(s["question"]),
-                str(s.get("guidance", "")),
-                s.get("context"),
-                weight=float(s.get("weight", 1.0)),
+        rebuilt: list[Dimension] = []
+        for s in specs:
+            if not (isinstance(s, dict) and "name" in s and "question" in s):
+                continue
+            raw_g = s.get("guidance")
+            guidance = "" if raw_g is None else str(raw_g)
+            raw_w = s.get("weight", 1.0)
+            if raw_w is None:
+                raw_w = 1.0
+            if isinstance(raw_w, bool):
+                raise ValueError(f"saved dimension_specs weight for {s['name']!r} must be finite, got {raw_w!r}")
+            rebuilt.append(
+                Dimension(
+                    str(s["name"]),
+                    str(s["question"]),
+                    guidance,
+                    s.get("context"),
+                    weight=raw_w,
+                )
             )
-            for s in specs
-            if isinstance(s, dict) and "name" in s and "question" in s
-        ]
         if len(rebuilt) == len(result.dims) and {d.name for d in rebuilt} == set(result.dims):
             by_name = {d.name: d for d in rebuilt}
             return [by_name[name] for name in result.dims]
@@ -1118,7 +1145,7 @@ def sort_dataframe(
     def _is_missing(v: Any) -> bool:
         if v is None:
             return True
-        if isinstance(v, float) and math.isnan(v):
+        if isinstance(v, (float, np.floating)) and math.isnan(float(v)):
             return True
         return type(v).__name__ in ("NAType", "NaTType")
 
@@ -1233,8 +1260,14 @@ class Sorter:
             raise ValueError(f"dimension name must be a non-empty string or None, got {name!r}")
         if isinstance(weight, bool):
             raise ValueError(f"weight must be a finite number, got {weight!r}")
+        try:
+            wf = float(weight)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"weight must be a finite number, got {weight!r}") from exc
+        if not math.isfinite(wf):
+            raise ValueError(f"weight must be a finite number, got {weight!r}")
         dims = list(self._dims)
-        dims.append(Dimension(name.strip() if name is not None else _slug(question), question, guidance, context, weight=float(weight)))
+        dims.append(Dimension(name.strip() if name is not None else _slug(question), question, guidance, context, weight=wf))
         return self._clone(dims=dims)
 
     def judge(self, judge=None, model: str | None = None) -> "Sorter":
@@ -1252,65 +1285,92 @@ class Sorter:
         return self.option(objective=text)
 
     def budget(self, max_pairs: int) -> "Sorter":
-        if isinstance(max_pairs, bool) or not isinstance(max_pairs, int) or max_pairs < 1:
+        if isinstance(max_pairs, bool) or not isinstance(max_pairs, (int, np.integer)) or int(max_pairs) < 1:
             raise ValueError(f"max_pairs must be an integer >= 1, got {max_pairs!r}")
-        return self.option(max_pairs=max_pairs)
+        return self.option(max_pairs=int(max_pairs))
 
     def max_cost(self, usd: float) -> "Sorter":
         """Hard spend circuit breaker in USD."""
-        if isinstance(usd, bool) or not math.isfinite(float(usd)) or float(usd) < 0.0:
+        if isinstance(usd, bool):
             raise ValueError(f"max_cost_usd must be finite and >= 0, got {usd!r}")
-        return self.option(max_cost_usd=float(usd))
+        try:
+            uf = float(usd)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {usd!r}") from exc
+        if not math.isfinite(uf) or uf < 0.0:
+            raise ValueError(f"max_cost_usd must be finite and >= 0, got {usd!r}")
+        return self.option(max_cost_usd=uf)
 
     def max_requests(self, count: int) -> "Sorter":
         """Hard request-count circuit breaker."""
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or int(count) < 0:
             raise ValueError(f"max_requests must be an integer >= 0, got {count!r}")
-        return self.option(max_requests=count)
+        return self.option(max_requests=int(count))
 
     def coupling(self, name: str) -> "Sorter":
         """Pairwise coupling method: 'auto', 'pkpd', 'bt', 'wlw', or 'winrate'."""
         from .result import VALID_COUPLINGS
 
-        if name not in VALID_COUPLINGS:
+        if not isinstance(name, str):
             raise ValueError(f"unknown coupling method {name!r}; valid: {sorted(VALID_COUPLINGS)}")
-        return self.option(coupling=name)
+        norm_name = name.strip().lower()
+        if norm_name not in VALID_COUPLINGS:
+            raise ValueError(f"unknown coupling method {name!r}; valid: {sorted(VALID_COUPLINGS)}")
+        return self.option(coupling=norm_name)
 
     def focus_top_k(self, k: int) -> "Sorter":
         """Focus active pair selection on the top-k boundary."""
-        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+        if isinstance(k, bool) or not isinstance(k, (int, np.integer)) or int(k) < 1:
             raise ValueError(f"focus_top_k must be an integer >= 1, got {k!r}")
-        return self.option(focus_top_k=k)
+        return self.option(focus_top_k=int(k))
 
     def stop_confidence(self, conf: float) -> "Sorter":
         """Stop early once Laplace posterior separation of the top-k items reaches ``conf`` (e.g. 0.95)."""
-        if isinstance(conf, bool) or not (0.5 < float(conf) < 1.0):
+        if isinstance(conf, bool):
             raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {conf!r}")
-        return self.option(stop_confidence=float(conf))
+        try:
+            cf = float(conf)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {conf!r}") from exc
+        if not math.isfinite(cf) or not (0.5 < cf < 1.0):
+            raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {conf!r}")
+        return self.option(stop_confidence=cf)
 
     def norm(self, name: str) -> "Sorter":
         """Per-dimension normalization before blending: 'z', 'rankgauss', or 'none'."""
         from .blend import NORMALIZERS
 
-        if name not in NORMALIZERS:
+        if not isinstance(name, str):
             raise ValueError(f"unknown norm {name!r}; valid: {sorted(NORMALIZERS)}")
-        return self.option(norm=name)
+        norm_name = name.strip().lower()
+        if norm_name not in NORMALIZERS:
+            raise ValueError(f"unknown norm {name!r}; valid: {sorted(NORMALIZERS)}")
+        return self.option(norm=norm_name)
 
     def strategy(self, name: str) -> "Sorter":
         from .schedule import STRATEGIES
 
-        if not isinstance(name, str) or name.replace("-", "_") not in ("auto",) + STRATEGIES:
+        if not isinstance(name, str):
             raise ValueError(f"unknown pair strategy {name!r}")
-        return self.option(pair_strategy=name.replace("-", "_"))
+        norm_name = name.strip().lower().replace("-", "_")
+        if norm_name not in ("auto",) + STRATEGIES:
+            raise ValueError(f"unknown pair strategy {name!r}")
+        return self.option(pair_strategy=norm_name)
 
     def adaptive(self, on: bool = True, tau_threshold: float | None = None, patience: int | None = None) -> "Sorter":
         if not isinstance(on, bool):
             raise ValueError(f"adaptive must be a bool, got {on!r}")
         kw: dict[str, Any] = {"adaptive": on}
         if tau_threshold is not None:
-            if isinstance(tau_threshold, bool) or not math.isfinite(float(tau_threshold)) or not (-1.0 <= float(tau_threshold) <= 1.0):
+            if isinstance(tau_threshold, bool):
                 raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
-            kw["tau_threshold"] = float(tau_threshold)
+            try:
+                tt = float(tau_threshold)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}") from exc
+            if not math.isfinite(tt) or not (-1.0 <= tt <= 1.0):
+                raise ValueError(f"tau_threshold must be in [-1, 1], got {tau_threshold!r}")
+            kw["tau_threshold"] = tt
         if patience is not None:
             if isinstance(patience, (bool, float)) or int(patience) < 1:
                 raise ValueError(f"patience must be an integer >= 1, got {patience!r}")
