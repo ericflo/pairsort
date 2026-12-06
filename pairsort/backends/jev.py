@@ -50,6 +50,47 @@ def _strip_v1_suffix(url: str) -> str:
     return u
 
 
+def _index_list_answers(raw_answers: list, q_keys: list[str]) -> dict:
+    """Index list-shaped ``/v1/decisions`` answers cleanly.
+
+    Explicit question identifiers (``name``, ``question_id``, ``key``) are honored
+    strictly (never overridden positionally if they name a different question), while
+    an opaque server-generated ``id`` (e.g. ``"dec_123"``) falls back to positional
+    alignment when it does not match any requested question key.
+    """
+    answers: dict = {}
+    q_key_set = set(q_keys)
+    for idx, entry in enumerate(raw_answers):
+        if not isinstance(entry, dict):
+            continue
+        ename: str | None = None
+        explicit_cand: str | None = None
+        for field in ("name", "question_id", "key"):
+            if field in entry and entry[field] is not None and not isinstance(entry[field], bool):
+                cand = str(entry[field])
+                if explicit_cand is None:
+                    explicit_cand = cand
+                if cand in q_key_set:
+                    ename = cand
+                    break
+        if ename is None and explicit_cand is not None:
+            ename = explicit_cand
+        if ename is None:
+            raw_id = entry.get("id")
+            id_cand = str(raw_id) if (raw_id is not None and not isinstance(raw_id, bool)) else None
+            if id_cand is not None and id_cand in q_key_set:
+                ename = id_cand
+            elif len(raw_answers) == len(q_keys) and idx < len(q_keys) and q_keys[idx] not in answers:
+                ename = q_keys[idx]
+            elif id_cand is not None:
+                ename = id_cand
+            elif idx < len(q_keys):
+                ename = q_keys[idx]
+        if ename is not None:
+            answers[ename] = entry
+    return answers
+
+
 def _safe_int(v, default: int = 0) -> int:
     if v is None or isinstance(v, bool):
         return default
@@ -239,31 +280,7 @@ class JevWireJudge(_HTTPJudgeBase):
 
         if isinstance(raw_answers, list):
             # OpenAI / LiteLLM / vLLM /v1/decisions list-shaped response: [{"name": k, ...}, ...]
-            answers: dict = {}
-            q_keys = list(questions.keys())
-            q_key_set = set(q_keys)
-            for idx, entry in enumerate(raw_answers):
-                if not isinstance(entry, dict):
-                    continue
-                ename = None
-                first_cand = None
-                for field in ("name", "question_id", "key", "id"):
-                    if field in entry and entry[field] is not None and not isinstance(entry[field], bool):
-                        cand = str(entry[field])
-                        if first_cand is None:
-                            first_cand = cand
-                        if cand in q_key_set:
-                            ename = cand
-                            break
-                if ename is None:
-                    if len(raw_answers) == len(q_keys) and idx < len(q_keys) and q_keys[idx] not in answers:
-                        ename = q_keys[idx]
-                    elif first_cand is not None:
-                        ename = first_cand
-                    elif idx < len(q_keys):
-                        ename = q_keys[idx]
-                if ename is not None:
-                    answers[str(ename)] = entry
+            answers = _index_list_answers(raw_answers, list(questions.keys()))
         elif isinstance(raw_answers, dict):
             answers = raw_answers
         else:

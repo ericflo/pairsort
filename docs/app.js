@@ -76,6 +76,7 @@
     const vsTypical = (r) => beats(r.score, median);
     const sorts = {
       rank: { label: "Overall", v: (r) => r.rank },
+      name: { label: "Model (A–Z)", cmp: (a, b) => a.name.localeCompare(b.name) },
       ...Object.fromEntries(dims.map((d) => [d, { label: D.dimensions.find((x) => x.name === d).name.replace(/^./, (c) => c.toUpperCase()), v: (r) => r.per_dim[d].rank }])),
       cost: { label: "Cheapest", v: (r) => r.summary_cost_usd },
       pop: { label: "Most used", v: (r) => r.popularity_rank },
@@ -122,9 +123,10 @@
 
     function draw() {
       const q = $("#filter").value.trim().toLowerCase();
-      const v = sorts[sortK].v;
+      const spec = sorts[sortK] || sorts.rank;
+      const cmp = spec.cmp || ((a, b) => spec.v(a) - spec.v(b));
       const rows = D.leaderboard.filter((r) => !q || r.name.toLowerCase().includes(q) || r.model.toLowerCase().includes(q))
-        .sort((a, b) => v(a) - v(b) || a.rank - b.rank);
+        .sort((a, b) => cmp(a, b) || a.rank - b.rank);
       const shown = showAll || q ? rows : rows.slice(0, 20);
       const overall = sortK === "rank" && !q;
       tbody.replaceChildren();
@@ -366,7 +368,7 @@
     renderAgreement();
     document.querySelectorAll("[data-pick]").forEach((b) => b.addEventListener("click", () => vote(b.dataset.pick)));
     document.addEventListener("keydown", (e) => {
-      if (e.target.matches("input, textarea")) return;
+      if (e.target.matches("input, textarea, select")) return;
       const rect = $("#play").getBoundingClientRect();
       if (rect.bottom < 0 || rect.top > innerHeight) return;
       if (e.key === "ArrowLeft") { e.preventDefault(); vote("A"); }
@@ -380,8 +382,10 @@
       catch { $("#submit-status").textContent = ballotText(); }
     });
     $("#download-btn").addEventListener("click", () => {
-      const a = el("a", { href: URL.createObjectURL(new Blob([ballotText()], { type: "application/json" })), download: `ballot-${round.ballot.ballot_id}.json` });
+      const url = URL.createObjectURL(new Blob([ballotText()], { type: "application/json" }));
+      const a = el("a", { href: url, download: `ballot-${round.ballot.ballot_id}.json` });
       document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
     newRound();
   }

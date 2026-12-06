@@ -548,6 +548,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/jev.py` & `serve.py`: inspected HTTP-200 `{"error": ...}` envelopes in `JevWireJudge._handle_jev_response()` so transient `429`/`5xx` codes retry with backoff, `401`/`402`/`403`/quota errors raise `BackendUnavailable` (triggering `FallbackJudge` failover instead of crashing with `"missing answer"`), `404`/`405`/`501` raise `_EndpointUnsupported` for `VLLMJudge` auto-negotiation, and other errors surface the real provider message; fixed list-shaped `/v1/decisions` matching so opaque server `"id"` fields never shadow `"question_id"`/`"key"` or positional order (aligned with `serve.handle_decisions()`); rejected suffix-only `base_url`s and normalized `question_format` casing/whitespace (`619` tests passing).
 - **Cycle 137 — Anthropic & Gemini HTTP-200 Error Envelopes (Zero 50/50 Cache Poisoning), HTTP `425` Parity & `GeminiJudge` `base_url` Guard**:
   - `backends/providers.py`: inspected HTTP-200 `{"error": ...}` envelopes in `AnthropicJudge._handle_anthropic_response()` and `GeminiJudge._handle_gemini_response()` (before `_record_usage()` in Gemini) so transient `overloaded_error`/`rate_limit_error`/`RESOURCE_EXHAUSTED`/`UNAVAILABLE` errors retry instead of silently caching 50/50 coin flips to disk, auth/quota errors raise `BackendUnavailable`, and unknown errors raise `RuntimeError` with the provider message; aligned HTTP `425` retry handling across all three REST judges, guarded `data.get("error") is not None` in `OpenAICompatJudge`, and rejected suffix-only `base_url="/models"` in `GeminiJudge` (`621` tests passing).
+- **Cycle 138 — Shared `_index_list_answers()` for `InProcessSystemOne`, `open_models` Factory Hardening & Showdown Site `"Model"` Sort Fix**:
+  - `backends/{jev,open_models}.py`: extracted shared `_index_list_answers()` across `JevWireJudge` and `InProcessSystemOne` (honoring explicit `name`/`question_id`/`key` strictly while falling back positionally only for opaque server `"id"` fields); validated boolean `trust_remote_code`, non-empty `device`, and whitespace-stripped `path`/`model` across `hf_systemone_judge()`, `meteor_judge()`, `karpo_judge()`, `strands_judge()`, `laya_judge()`, and `nanojev_judge()`.
+  - `docs/app.js`: fixed a live `TypeError` crash when clicking the `"Model"` column header on Summary Showdown by adding alphabetical `name` sorting in `sorts`, excluded `<select>` elements from global arrow-key voting, and revoked download blob URLs (`624` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -555,4 +558,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 137).
+Last commit: see `git log -1` (Audit cycle 138).

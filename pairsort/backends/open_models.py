@@ -23,7 +23,7 @@ from dataclasses import dataclass
 import httpx
 
 from .base import LETTERS, BackendUnavailable, JudgeBackend
-from .jev import _safe_float, parse_answer
+from .jev import _index_list_answers, _safe_float, parse_answer
 
 DECISION_INDEX_DATASET = "multimodalart/decision-index-leaderboard"
 DECISION_INDEX_URL = "https://huggingface.co/spaces/multimodalart/jev-decision-index"
@@ -200,20 +200,7 @@ class InProcessSystemOne(JudgeBackend):
             raw_answers = res
 
         if isinstance(raw_answers, list):
-            answers: dict = {}
-            q_keys = list(questions.keys())
-            for idx, entry in enumerate(raw_answers):
-                if not isinstance(entry, dict):
-                    continue
-                ename = None
-                for field in ("name", "id", "question_id", "key"):
-                    if field in entry and entry[field] is not None:
-                        ename = entry[field]
-                        break
-                if ename is None and idx < len(q_keys):
-                    ename = q_keys[idx]
-                if ename is not None:
-                    answers[str(ename)] = entry
+            answers = _index_list_answers(raw_answers, list(questions.keys()))
         elif isinstance(raw_answers, dict):
             answers = raw_answers
         else:
@@ -256,6 +243,8 @@ def hf_systemone_judge(
     """Any Hugging Face model exposing ``model.system_one(state=..., questions=...)`` (e.g. ``vllm-sr/d3-ultra``)."""
     if not isinstance(repo, str) or not repo.strip():
         raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    if not isinstance(trust_remote_code, bool):
+        raise ValueError(f"trust_remote_code must be a boolean, got {trust_remote_code!r}")
     repo = repo.strip()
     tf = _need("transformers", "pip install 'pairsort[hf]'")
     model = tf.AutoModel.from_pretrained(repo, trust_remote_code=trust_remote_code, **model_kw)
@@ -305,16 +294,22 @@ def meteor_judge(
     max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """PKU-KCL-Meteor (9B/4B/2B/0.8B) via ``meteor.Meteor().decide(state, questions)``."""
+    if path is not None and not isinstance(path, str):
+        raise ValueError(f"path must be a string or None, got {path!r}")
+    if device is not None and not isinstance(device, str):
+        raise ValueError(f"device must be a string or None, got {device!r}")
+    clean_path = path.strip() if isinstance(path, str) else ""
+    clean_device = device.strip() if isinstance(device, str) else ""
     mod = _need("meteor", "clone chiranko/PKU-KCL-Meteor-v1.5-9B and add it to PYTHONPATH")
     kw = {}
-    if path:
-        kw["model_path"] = path
-    if device:
-        kw["device"] = device
+    if clean_path:
+        kw["model_path"] = clean_path
+    if clean_device:
+        kw["device"] = clean_device
     model = mod.Meteor(**kw) if kw else mod.Meteor()
     return InProcessSystemOne(
         model.decide,
-        f"meteor:{path or 'default'}",
+        f"meteor:{clean_path or 'default'}",
         cache_dir,
         max_cost_usd=max_cost_usd,
         max_requests=max_requests,
@@ -334,7 +329,10 @@ def karpo_judge(
 
     if not isinstance(repo, str) or not repo.strip():
         raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    if not isinstance(device, str) or not device.strip():
+        raise ValueError(f"device must be a non-empty string, got {device!r}")
     repo = repo.strip()
+    device = device.strip()
     mod = _need(
         "karpo_decision.decider",
         'pip install "karpo-decision @ git+https://github.com/machinepulse-ai/karpo-decision"',
@@ -368,7 +366,10 @@ def strands_judge(
     """Strands Agents Decider v2 (Decision Index #9) via ``pip install strands-decider``."""
     if not isinstance(repo, str) or not repo.strip():
         raise ValueError(f"repo must be a non-empty string, got {repo!r}")
+    if not isinstance(device, str) or not device.strip():
+        raise ValueError(f"device must be a non-empty string, got {device!r}")
     repo = repo.strip()
+    device = device.strip()
     core = _need("strands_decider.core", "pip install strands-decider")
     decision = _need("strands_decider.decision", "pip install strands-decider")
     engine = decision.load_decision_engine(repo, device=device)
@@ -395,16 +396,19 @@ def laya_judge(
     max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """convaiinnovations/laya via its Router (`pip install laya`)."""
+    if model is not None and not isinstance(model, str):
+        raise ValueError(f"model must be a string or None, got {model!r}")
+    clean_model = model.strip() if isinstance(model, str) else ""
     laya = _need("laya", "pip install laya")
     router = laya.Router(preload=False)
 
     def fn(state, questions):
         # Laya takes the questions map as {key: {type, instructions, criteria}}.
-        return router.predict(state, questions, model=model) if model else router.predict(state, questions)
+        return router.predict(state, questions, model=clean_model) if clean_model else router.predict(state, questions)
 
     return InProcessSystemOne(
         fn,
-        f"laya:{model or 'router'}",
+        f"laya:{clean_model or 'router'}",
         cache_dir,
         max_cost_usd=max_cost_usd,
         max_requests=max_requests,
@@ -442,18 +446,24 @@ def nanojev_judge(
     max_requests: int | None = None,
 ) -> InProcessSystemOne:
     """C-Tianyu/NanoJev via its bundled `DecisionPredictor`."""
-    if path is None:
+    if path is not None and not isinstance(path, str):
+        raise ValueError(f"path must be a string or None, got {path!r}")
+    if not isinstance(device, str) or not device.strip():
+        raise ValueError(f"device must be a non-empty string, got {device!r}")
+    device = device.strip()
+    clean_path = path.strip() if isinstance(path, str) else ""
+    if not clean_path:
         hub = _need("huggingface_hub", "pip install huggingface_hub")
-        path = hub.snapshot_download(
+        clean_path = hub.snapshot_download(
             "C-Tianyu/NanoJev",
             revision="unified-games-v1",
             allow_patterns=["best.safetensors", "config.json", "backbone_config/*", "tokenizer/*", "source/*"],
         )
-    scripts_dir = f"{path}/source/scripts"
+    scripts_dir = f"{clean_path}/source/scripts"
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
     mod = _need("predict_toy_decisions", "NanoJev source scripts not found in snapshot")
-    model = mod.DecisionPredictor(path, device_name=device, precision="bf16", disable_native_triton=True)
+    model = mod.DecisionPredictor(clean_path, device_name=device, precision="bf16", disable_native_triton=True)
 
     def fn(state, questions):
         out = model.predict({"states": [{"id": "s", "state": state, "questions": questions}]})
