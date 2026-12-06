@@ -62,12 +62,21 @@ class Coupled:
                 raise ValueError(
                     f"log_strength shape {self.log_strength.shape} must match posterior shape {self.posterior.shape}"
                 )
+        k = len(self.posterior)
         if self.cov is not None:
             self.cov = np.asarray(self.cov, dtype=float)
+            if self.cov.shape != (k, k):
+                raise ValueError(f"cov shape {self.cov.shape} must match ({k}, {k})")
             if self.stderr is None:
                 self.stderr = np.sqrt(np.maximum(np.diag(self.cov), 0.0))
         if self.stderr is not None:
             self.stderr = np.asarray(self.stderr, dtype=float)
+            if self.stderr.shape != (k,):
+                raise ValueError(f"stderr shape {self.stderr.shape} must match ({k},)")
+        if self.component_ids is not None:
+            self.component_ids = np.asarray(self.component_ids, dtype=int)
+            if self.component_ids.shape != (k,):
+                raise ValueError(f"component_ids shape {self.component_ids.shape} must match ({k},)")
 
     @property
     def order(self) -> np.ndarray:

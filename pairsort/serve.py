@@ -50,17 +50,22 @@ def _read_exact(rfile, length: int) -> bytes:
 
 def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
     """Read HTTP body from Content-Length or Transfer-Encoding: chunked, enforcing max_body_bytes."""
-    raw_te = headers.get("Transfer-Encoding")
     get_all = getattr(headers, "get_all", None)
+    all_tes = list(get_all("Transfer-Encoding") or []) if callable(get_all) else (
+        [headers["Transfer-Encoding"]] if "Transfer-Encoding" in headers and headers["Transfer-Encoding"] is not None else []
+    )
     all_lens = list(get_all("Content-Length") or []) if callable(get_all) else (
         [headers["Content-Length"]] if "Content-Length" in headers and headers["Content-Length"] is not None else []
     )
     if len(all_lens) > 1:
         raise ValueError("ambiguous request: duplicate Content-Length headers")
     raw_len = all_lens[0] if all_lens else headers.get("Content-Length")
-    if raw_te is not None:
+    if all_tes:
         if raw_len is not None:
             raise ValueError("ambiguous request: both Transfer-Encoding and Content-Length headers are present")
+        if len(all_tes) > 1:
+            raise ValueError("ambiguous request: duplicate Transfer-Encoding headers")
+        raw_te = all_tes[0]
         te_tokens = [tok.strip().lower() for tok in str(raw_te).split(",") if tok.strip()]
         if te_tokens != ["chunked"]:
             raise ValueError(f"unsupported Transfer-Encoding: {raw_te!r}")
@@ -176,7 +181,7 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         else:
             answers[key] = {
                 "type": "choice",
-                "choice": max(probs, key=probs.get),
+                "choice": max(probs, key=probs.__getitem__),
                 "confidence": _confidence(probs),
                 "probabilities": probs,
             }
@@ -184,9 +189,9 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         "model": backend.describe(),
         "answers": answers,
         "usage": {
-            "input_tokens": int(u1["input_tokens"] - u0["input_tokens"]),
-            "output_tokens": int(u1["output_tokens"] - u0["output_tokens"]),
-            "cost": float(u1["cost_usd"] - u0["cost_usd"]),
+            "input_tokens": max(0, int(u1["input_tokens"] - u0["input_tokens"])),
+            "output_tokens": max(0, int(u1["output_tokens"] - u0["output_tokens"])),
+            "cost": max(0.0, float(u1["cost_usd"] - u0["cost_usd"])),
         },
     }
     lm = getattr(backend, "mean_label_mass", None)
@@ -321,7 +326,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
                 "confidence": _confidence(probs),
             }
         else:
-            best_opt = max(probs, key=probs.get)
+            best_opt = max(probs, key=probs.__getitem__)
             entry = {
                 "type": "choice",
                 "choice": best_opt,
@@ -333,8 +338,8 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
         if is_list:
             answers_list.append({"name": key, **entry})
 
-    in_tok = int(u1["input_tokens"] - u0["input_tokens"])
-    out_tok = int(u1["output_tokens"] - u0["output_tokens"])
+    in_tok = max(0, int(u1["input_tokens"] - u0["input_tokens"]))
+    out_tok = max(0, int(u1["output_tokens"] - u0["output_tokens"]))
     out: dict = {
         "id": f"dec-{uuid.uuid4().hex[:12]}",
         "object": "decision.completion",
@@ -348,7 +353,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
             "prompt_tokens": in_tok,
             "completion_tokens": out_tok,
             "total_tokens": in_tok + out_tok,
-            "cost": float(u1["cost_usd"] - u0["cost_usd"]),
+            "cost": max(0.0, float(u1["cost_usd"] - u0["cost_usd"])),
         },
     }
     lm = getattr(backend, "mean_label_mass", None)
@@ -408,6 +413,8 @@ def handle_sort(backend: JudgeBackend, body: dict) -> dict:
         "focus_top_k",
         "stop_confidence",
         "both_orders",
+        "tau",
+        "delta",
         "seed",
     ):
         if opt in body and body[opt] is not None:
@@ -444,7 +451,18 @@ def handle_insert(backend: JudgeBackend, body: dict) -> dict:
         raise ValueError(f"'objective' must be a string, got {type(body['objective']).__name__}")
     existing = SortResult.from_dict(raw_res)
     extra_kw = {}
-    for opt in ("objective", "pairs_per_item", "focus_top_k", "stop_confidence", "coupling", "norm", "both_orders", "seed"):
+    for opt in (
+        "objective",
+        "pairs_per_item",
+        "focus_top_k",
+        "stop_confidence",
+        "coupling",
+        "norm",
+        "both_orders",
+        "tau",
+        "delta",
+        "seed",
+    ):
         if opt in body and body[opt] is not None:
             extra_kw[opt] = body[opt]
     norm_q = _normalize_questions_arg(questions) if questions is not None else None
@@ -622,7 +640,7 @@ def serve(
             except ValueError as e:
                 return self._send(400, {"error": str(e)})
             try:
-                body = json.loads(raw_body.decode("utf-8"))
+                body = json.loads(raw_body.decode("utf-8-sig"))
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": f"invalid JSON: {e}"})
             try:

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 586 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.7 s).
+- **Tests**: 590 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~13.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -518,6 +518,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py` & `calibrate.py`: safely coalesced `None`-valued `config["tau"]` / `config["delta"]` / `coupling` / `norm` and non-dict `config`/`usage` in `SortResult.merge()`; read `SortResult.load()` and `Profile.load()` with `utf-8-sig` (UTF-8 BOM tolerance) and translated `UnicodeDecodeError` into actionable file-named `ValueError`s.
   - `backends/openrouter.py`: added caller-supplied `pricing=(in_per_1m, out_per_1m)` forwarding to `OpenRouterJudge` (matching all other HTTP judges) and normalized Jev-endpoint `OPENROUTER_BASE_URL` suffixes (`/alpha/decisions`, `/v1/systemone`) via `_strip_v1_suffix` before appending `/v1/chat/completions`.
   - `backends/open_models.py`: passed stripped `self.repo` to `AutoTokenizer` / `AutoModelForCausalLM` in `HFCausalChoiceJudge`, coalesced whitespace-only `variant` to `"ultra"` in `d3_judge()`, and validated/stripped `repo` in `karpo_judge()`, `strands_judge()`, and `decider_judge()` (`586` tests passing).
+- **Cycle 127 — `serve` Duplicate `Transfer-Encoding` Guard, BOM JSON & `tau`/`delta` Forwarding, `Coupled` Shape Validation**:
+  - `serve.py`: rejected duplicate `Transfer-Encoding` headers via `headers.get_all("Transfer-Encoding")` (closing the RFC 9112 §6.3 smuggling gap alongside `Content-Length`), decoded POST bodies with `utf-8-sig` for Windows/PowerShell BOM tolerance, forwarded optional `tau` and `delta` abstention thresholds in `handle_sort()` and `handle_insert()`, and hardened `max(probs, key=probs.__getitem__)` + non-negative usage deltas.
+  - `couple.py` & `docs/usage.md`: validated exact `(K, K)` / `(K,)` shapes on `cov`, `stderr`, and `component_ids` inside `Coupled.__post_init__()`, and synced `docs/usage.md` (`590` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -525,4 +528,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 126).
+Last commit: see `git log -1` (Audit cycle 127).
