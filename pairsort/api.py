@@ -1061,6 +1061,10 @@ def sort_dataframe(
         raise ValueError(f"score_col must be a non-empty string, got {score_col!r}")
     if not isinstance(rank_col, str) or not rank_col:
         raise ValueError(f"rank_col must be a non-empty string, got {rank_col!r}")
+    if score_col == rank_col:
+        raise ValueError(f"score_col and rank_col must be distinct, both got {score_col!r}")
+    if id_col is not None and (not isinstance(id_col, str) or not id_col):
+        raise ValueError(f"id_col must be a non-empty string or None, got {id_col!r}")
     is_polars = hasattr(df, "to_dicts") and hasattr(df, "with_columns")
     is_pandas = (not is_polars) and hasattr(df, "to_dict") and hasattr(df, "iloc")
     if is_polars:
@@ -1200,10 +1204,12 @@ class Sorter:
     def ask(self, question: str, name: str | None = None, guidance: str = "", context=None, weight: float = 1.0) -> "Sorter":
         if not isinstance(question, str) or not question.strip():
             raise ValueError("question must be a non-empty string")
+        if name is not None and (not isinstance(name, str) or not name.strip()):
+            raise ValueError(f"dimension name must be a non-empty string or None, got {name!r}")
         if isinstance(weight, bool):
             raise ValueError(f"weight must be a finite number, got {weight!r}")
         dims = list(self._dims)
-        dims.append(Dimension(name or _slug(question), question, guidance, context, weight=float(weight)))
+        dims.append(Dimension(name.strip() if name is not None else _slug(question), question, guidance, context, weight=float(weight)))
         return self._clone(dims=dims)
 
     def judge(self, judge=None, model: str | None = None) -> "Sorter":
@@ -1342,7 +1348,7 @@ class Sorter:
 
     def compare(self, a, b, question: str | None = None) -> float:
         """Compare two items head-to-head using this builder's configured judge, objective, key, and spend cap."""
-        q = question or (self._dims[0].question if self._dims else "Which is better?")
+        q = (self._dims[0].question if self._dims else "Which is better?") if question is None else question
         return compare(
             a, b, q,
             judge=self._judge,
@@ -1356,7 +1362,7 @@ class Sorter:
 
     async def acompare(self, a, b, question: str | None = None) -> float:
         """Async counterpart to :meth:`compare`."""
-        q = question or (self._dims[0].question if self._dims else "Which is better?")
+        q = (self._dims[0].question if self._dims else "Which is better?") if question is None else question
         return await acompare(
             a, b, q,
             judge=self._judge,

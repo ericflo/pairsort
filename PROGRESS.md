@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 593 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
+- **Tests**: 596 passing (`pytest -W error::DeprecationWarning -W error::RuntimeWarning`, offline, ~14.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -524,6 +524,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 128 — `_logreg()`/`fit_pointwise()` Bounds & Shape Validation, Live-Uncached CLI `audit` Default & `_validate_pairs()` Guard**:
   - `blend.py`: validated 1D matching target shape, finite `X`/`y`, boolean `fit_intercept`, and `y ∈ [0, 1]` inside `_logreg()` (preventing silent broadcasting or unbounded-below logistic divergence), plus an actionable `fit_pairwise` hint in `LinearBlend.fit_pointwise()`.
   - `cli.py` & `sorter.py`: defaulted `pairsort audit` CLI to uncached live evaluation (matching `pairsort.audit_judge(cache=False)`) unless `--cache-dir` is explicitly specified, and validated 2-tuple pair entries cleanly in `PairSorter._validate_pairs()` (`593` tests passing).
+- **Cycle 129 — `sort_dataframe`/`Sorter` Fail-Fast Guards, `JuryJudge` 1D/Empty-Options Hardening & Clean-Room Wheel Verification**:
+  - `api.py`: rejected colliding `score_col == rank_col` and blank/non-string `id_col` in `sort_dataframe()`, fail-fast validated optional `name` in `Sorter.ask()`, and checked `if question is None:` in `Sorter.compare()` / `Sorter.acompare()` so explicit blank questions are rejected consistently.
+  - `backends/jury.py`: normalized `combine` casing/whitespace, validated 1D `weights`, and guarded empty `Choice.options` in `_pool_answers()` against zero-size `max()` crashes; verified clean-room wheel/sdist build & isolated CPython 3.15.1 venv smoke tests (`numpy` + `httpx` only) (`596` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -531,4 +534,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 128).
+Last commit: see `git log -1` (Audit cycle 129).

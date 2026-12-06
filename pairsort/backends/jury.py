@@ -75,6 +75,9 @@ class JuryJudge(JudgeBackend):
         for j in self.judges:
             if not isinstance(j, JudgeBackend):
                 raise TypeError(f"JuryJudge members must be JudgeBackend instances, got {type(j).__name__}")
+        if not isinstance(combine, str):
+            raise ValueError(f"unknown combine mode {combine!r}; use 'logit' or 'mean'")
+        combine = combine.strip().lower()
         if combine not in ("logit", "mean"):
             raise ValueError(f"unknown combine mode {combine!r}; use 'logit' or 'mean'")
         self.combine = combine
@@ -86,7 +89,7 @@ class JuryJudge(JudgeBackend):
             if any(isinstance(x, bool) for x in raw_w):
                 raise ValueError("weights must be positive finite numbers, not booleans")
             w = np.asarray(raw_w, dtype=float)
-            if len(w) != len(self.judges) or np.any(~np.isfinite(w)) or np.any(w <= 0.0):
+            if w.ndim != 1 or len(w) != len(self.judges) or np.any(~np.isfinite(w)) or np.any(w <= 0.0):
                 raise ValueError("weights must be positive finite numbers matching the number of judges")
         self.weights = (w / w.sum()).tolist()
 
@@ -215,6 +218,9 @@ class JuryJudge(JudgeBackend):
         new_jsds: list[float] = []
         for key, q in questions.items():
             opts = list(q.options)
+            if not opts:
+                out[key] = {}
+                continue
             vecs = []
             for (_, ans_map), T in zip(member_results, temps):
                 dist = ans_map[key]
