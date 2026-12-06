@@ -358,9 +358,9 @@ def calibrate_profile(
                 recs.append((idx_map[a["a"]], idx_map[a["b"]], float(a["p_sym"])))
         if not recs:
             m_orig = result.matrices[d]
-            iu, ju = np.where(np.triu(m_orig.observed, 1))
+            iu, ju = np.where(np.triu(m_orig.n > 0, 1))
             for i, j in zip(iu.tolist(), ju.tolist()):
-                recs.append((i, j, float(m_orig.P[i, j])))
+                recs.append((i, j, float(m_orig.wins[i, j] / m_orig.n[i, j])))
 
         t = _to_label_array(labels_by_dim.get(d), name=f"labels[{d!r}]")
         raw_valid = [(i, j, p) for i, j, p in recs if np.isfinite(t[i]) and np.isfinite(t[j]) and t[i] != t[j]]

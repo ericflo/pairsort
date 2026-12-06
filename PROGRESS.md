@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 246 passing (`pytest`, offline, ~5.7 s).
+- **Tests**: 249 passing (`pytest`, offline, ~5.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -207,6 +207,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 30 — JSON-RPC 2.0 / MCP Batch & Notification Compliance, Self-Hosted `*_BASE_URL` Overrides & Leaderboard Safety**:
   - `mcp.py` & `tools.py`: enforced JSON-RPC 2.0 Section 4.1 notification semantics (`"id" not in msg` never emits a reply, fixing older MCP clients sending `initialized` / `$/cancelRequest`); added full JSON-RPC 2.0 / MCP 2025-03-26 batch array handling (`[...]`) and clean truncated `Content-Length` EOF termination; documented negative penalty weights (`[question, -1]`) in `pairsort_sort` schema.
   - `backends/providers.py`, `backends/open_models.py`, `docs/humans-vs-judges.md`: honored `LITELLM_BASE_URL`, `SGLANG_BASE_URL`, `LMSTUDIO_BASE_URL`, and `VLLM_BASE_URL` with `/v1` normalization in `make_preset_judge()`; guarded `fetch_decision_index()` against non-numeric `params_b` rows when filtering by `--max-params`; removed duplicate `---` separator in `docs/humans-vs-judges.md` (`246` tests passing).
+- **Cycle 31 — 16.5× Faster `SortResult.explain()`, Zero-Allocation Matrix Lookups & `serve` Score Bounds Validation**:
+  - `result.py`: fixed hidden $O(|E|\cdot K^2)$ and $O(K^3 D)$ re-allocations in `SortResult.explain()`, `top2`, and `diagnostics()` caused by indexing `PairwiseMatrix.P` and `.observed` properties inside loops, and deferred `rank_intervals()` (2,000 Monte Carlo draws) so `explain(item=None)` and MCP `pairsort_sort` no longer compute unused rank intervals — cutting `explain()` at $K=300$ by **16.5×** (`431.7 ms → 26.2 ms`).
+  - `calibrate.py` & `eval.py`: eliminated repeated `m.P[i, j]` property allocations inside loops in `calibrate_profile()` fallback and `synthetic_suite()`.
+  - `serve.py`: validated finite `min < max` numeric bounds on continuous `score` questions in `handle_decisions()`, reporting per-question errors cleanly (`249` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -215,4 +219,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 30).
+Last commit: see `git log -1` (Audit cycle 31).

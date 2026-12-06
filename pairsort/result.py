@@ -217,10 +217,10 @@ class SortResult:
             m = self.matrices[d]
             intrans[d] = _finite_or_none(m.intransitivity_rate())
             comps[d] = m.connected_components()
-            obs = np.triu(m.observed, 1)
+            obs = np.triu(m.n > 0, 1)
             if np.any(obs):
                 imp = self.per_dim[d].implied()
-                p_obs = m.P[obs]
+                p_obs = m.wins[obs] / m.n[obs]
                 p_imp = imp[obs]
                 diff = p_obs - p_imp
                 rmse[d] = round(float(np.sqrt(np.mean(diff * diff))), 5)
@@ -459,38 +459,41 @@ class SortResult:
         """
         K = len(self.items)
         rank_of = {idx: r for r, idx in enumerate(self.order, 1)}
-        intervals = self.rank_intervals() if K >= 1 else {}
 
         if item is None:
             upsets: list[dict[str, Any]] = []
             for d in self.dims:
                 m = self.matrices[d]
+                iu, ju = np.where(np.triu(m.n > 0, 1))
+                if iu.size == 0:
+                    continue
                 imp = self.per_dim[d].implied()
-                iu, ju = np.where(np.triu(m.observed, 1))
-                for i, j in zip(iu.tolist(), ju.tolist()):
-                    p_obs = float(m.P[i, j])
-                    p_imp = float(imp[i, j])
-                    disc = abs(p_obs - p_imp)
-                    if disc >= 0.15 or ((p_obs > 0.5) != (p_imp > 0.5) and abs(p_obs - 0.5) >= 0.05):
-                        upsets.append({
-                            "dim": d,
-                            "a": self.items[i].id,
-                            "b": self.items[j].id,
-                            "a_rank": rank_of[i],
-                            "b_rank": rank_of[j],
-                            "p_observed": round(p_obs, 4),
-                            "p_implied": round(p_imp, 4),
-                            "discrepancy": round(disc, 4),
-                        })
+                p_obs_arr = m.wins[iu, ju] / m.n[iu, ju]
+                p_imp_arr = imp[iu, ju]
+                disc_arr = np.abs(p_obs_arr - p_imp_arr)
+                mask = (disc_arr >= 0.15) | (((p_obs_arr > 0.5) != (p_imp_arr > 0.5)) & (np.abs(p_obs_arr - 0.5) >= 0.05))
+                for idx_hit in np.flatnonzero(mask).tolist():
+                    i = int(iu[idx_hit])
+                    j = int(ju[idx_hit])
+                    upsets.append({
+                        "dim": d,
+                        "a": self.items[i].id,
+                        "b": self.items[j].id,
+                        "a_rank": rank_of[i],
+                        "b_rank": rank_of[j],
+                        "p_observed": round(float(p_obs_arr[idx_hit]), 4),
+                        "p_implied": round(float(p_imp_arr[idx_hit]), 4),
+                        "discrepancy": round(float(disc_arr[idx_hit]), 4),
+                    })
             upsets.sort(key=lambda u: u["discrepancy"], reverse=True)
             top2_info: dict[str, Any] | None = None
             if K >= 2:
                 i0, i1 = self.order[0], self.order[1]
                 p, lo, hi = self.win_prob(i0, i1, ci=True)
                 direct = {
-                    d: round(float(self.matrices[d].P[i0, i1]), 4)
+                    d: round(float(self.matrices[d].wins[i0, i1] / self.matrices[d].n[i0, i1]), 4)
                     for d in self.dims
-                    if self.matrices[d].observed[i0, i1]
+                    if self.matrices[d].n[i0, i1] > 0
                 }
                 top2_info = {
                     "first": self.items[i0].id,
@@ -511,6 +514,7 @@ class SortResult:
                 "biggest_upsets": upsets[:top_k],
             }
 
+        intervals = self.rank_intervals() if K >= 1 else {}
         idx = self._index_of(item)
         it = self.items[idx]
         pos = self.order.index(idx)
@@ -527,14 +531,17 @@ class SortResult:
         for opp in range(K):
             if opp == idx:
                 continue
-            obs_dims = [d for d in self.dims if self.matrices[d].observed[idx, opp]]
+            obs_dims = [d for d in self.dims if self.matrices[d].n[idx, opp] > 0]
             if not obs_dims:
                 continue
             compared_opps.add(opp)
             aligned_probs: list[float] = []
             dim_weights: list[float] = []
+            per_dim_raw: dict[str, float] = {}
             for d in obs_dims:
-                p_raw = float(self.matrices[d].P[idx, opp])
+                m_d = self.matrices[d]
+                p_raw = float(m_d.wins[idx, opp] / m_d.n[idx, opp])
+                per_dim_raw[d] = round(p_raw, 4)
                 w_d = float(self.weights.get(d, 1.0))
                 aligned_probs.append(1.0 - p_raw if w_d < 0 else p_raw)
                 dim_weights.append(abs(w_d))
@@ -550,11 +557,7 @@ class SortResult:
                 "opponent_text": self.items[opp].text.split("\n")[0][:80],
                 "p_observed": round(p_avg, 4),
                 "p_implied": round(p_imp, 4),
-                "per_dim": {
-                    d: round(float(self.matrices[d].P[idx, opp]), 4)
-                    for d in self.dims
-                    if self.matrices[d].observed[idx, opp]
-                },
+                "per_dim": per_dim_raw,
             }
             if p_avg > 0.52:
                 wins_list.append(entry)

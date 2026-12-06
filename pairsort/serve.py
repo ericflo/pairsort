@@ -212,8 +212,15 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
                 q_meta[key] = ("score", [str(lv) for lv in levels])
             else:
                 # Continuous min/max score rubric (OpenAI/LiteLLM format) -> 5-level ordinal grid
-                lo = float(q.get("min", 0.0))
-                hi = float(q.get("max", 1.0))
+                try:
+                    lo = float(q.get("min", 0.0))
+                    hi = float(q.get("max", 1.0))
+                except (TypeError, ValueError):
+                    errors[key] = "score question 'min' and 'max' must be numeric"
+                    continue
+                if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+                    errors[key] = f"score question requires finite min < max, got min={lo!r}, max={hi!r}"
+                    continue
                 grid = [f"{lo + (hi - lo) * i / 4.0:.4g}" for i in range(5)]
                 choices[key] = Choice(instr, {str(n): lv for n, lv in enumerate(grid)})
                 q_meta[key] = ("score_range", grid)

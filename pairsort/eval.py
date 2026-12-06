@@ -273,9 +273,10 @@ def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict
             w = np.array([np.exp(-abs(L[a, 0] - L[b, 0])) for a, b in pairs])
             keep = rs.choice(len(pairs), size=int(0.35 * len(pairs)), replace=False, p=w / w.sum())
             sm = PairwiseMatrix(12)
+            P_m = m.P
             for n in keep:
                 a, b = pairs[n]
-                sm.add(a, b, m.P[a, b])
+                sm.add(a, b, P_m[a, b])
             acc["bt_sparse"].append(kendall_tau(couple(sm, "bt").log_strength, L[:, 0]))
             acc["wlw_sparse"].append(kendall_tau(couple(sm, "wlw").log_strength, L[:, 0]))
             acc["winrate_sparse"].append(kendall_tau(couple(sm, "winrate").log_strength, L[:, 0]))
