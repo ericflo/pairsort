@@ -229,9 +229,18 @@ class JudgeBackend(ABC):
             n = max(1, self.max_questions_per_request)
             chunks = [dict(items[i : i + n]) for i in range(0, len(items), n)]
 
+            def _cache_chunk(res: dict[str, dict[str, float]]) -> dict[str, dict[str, float]]:
+                normalized: dict[str, dict[str, float]] = {}
+                for k, dist in res.items():
+                    norm = _normalize(dist, todo[k].options)
+                    self._cache_put(keys[k], norm)
+                    normalized[k] = norm
+                return normalized
+
             def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 self._check_budget()
-                return self._answer(state, chunk)
+                # Persist each chunk immediately so paid answers survive mid-batch errors/budget limits.
+                return _cache_chunk(self._answer(state, chunk))
 
             if len(chunks) == 1 or not _allow_pool or self.max_concurrency <= 1:
                 results = [_run_chunk(c) for c in chunks]
@@ -241,11 +250,9 @@ class JudgeBackend(ABC):
                     results = list(ex.map(_run_chunk, chunks))
 
             for res in results:
-                for k, dist in res.items():
-                    norm = _normalize(dist, todo[k].options)
+                for k, norm in res.items():
                     ck = keys[k]
                     out[k] = norm
-                    self._cache_put(ck, norm)
                     for alias_k in ck_aliases.get(ck, ()):
                         out[alias_k] = dict(norm)
                         self.usage.add(cache_hits=1)
@@ -263,7 +270,10 @@ class JudgeBackend(ABC):
     def judge(self, state, question, candidates) -> np.ndarray:
         """``f(state, question, candidates) -> P(candidate)`` — the PKPD brief's
         functional interface. Candidates are shown as options A, B, C..."""
-        opts = {LETTERS[i]: c for i, c in enumerate(candidates)}
+        cands = list(candidates)
+        if not (1 <= len(cands) <= len(LETTERS)):
+            raise ValueError(f"judge() expects between 1 and {len(LETTERS)} candidates, got {len(cands)}")
+        opts = {LETTERS[i]: c for i, c in enumerate(cands)}
         dist = self.system_one(state, {"q": Choice(question, opts)})["q"]
         return np.array([dist[k] for k in opts], dtype=float)
 
@@ -303,7 +313,13 @@ class JudgeBackend(ABC):
             async def _run_chunk(chunk: dict[str, Choice]) -> dict[str, dict[str, float]]:
                 async with sem:
                     self._check_budget()
-                    return await self._aanswer(state, chunk)
+                    res = await self._aanswer(state, chunk)
+                    normalized: dict[str, dict[str, float]] = {}
+                    for k, dist in res.items():
+                        norm = _normalize(dist, todo[k].options)
+                        self._cache_put(keys[k], norm)
+                        normalized[k] = norm
+                    return normalized
 
             if len(chunks) == 1:
                 results = [await _run_chunk(chunks[0])]
@@ -311,11 +327,9 @@ class JudgeBackend(ABC):
                 results = list(await asyncio.gather(*(_run_chunk(c) for c in chunks)))
 
             for res in results:
-                for k, dist in res.items():
-                    norm = _normalize(dist, todo[k].options)
+                for k, norm in res.items():
                     ck = keys[k]
                     out[k] = norm
-                    self._cache_put(ck, norm)
                     for alias_k in ck_aliases.get(ck, ()):
                         out[alias_k] = dict(norm)
                         self.usage.add(cache_hits=1)
@@ -333,7 +347,10 @@ class JudgeBackend(ABC):
 
     async def ajudge(self, state, question, candidates) -> np.ndarray:
         """Async counterpart to :meth:`judge`."""
-        opts = {LETTERS[i]: c for i, c in enumerate(candidates)}
+        cands = list(candidates)
+        if not (1 <= len(cands) <= len(LETTERS)):
+            raise ValueError(f"ajudge() expects between 1 and {len(LETTERS)} candidates, got {len(cands)}")
+        opts = {LETTERS[i]: c for i, c in enumerate(cands)}
         dist = (await self.asystem_one(state, {"q": Choice(question, opts)}))["q"]
         return np.array([dist[k] for k in opts], dtype=float)
 

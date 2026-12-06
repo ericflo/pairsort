@@ -275,14 +275,20 @@ class MetaResult:
 def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta_temperature: float):
     p = np.array([(ans["meta_fwd"][items[i].id] + ans["meta_rev"][items[i].id]) / 2.0 for i in order], dtype=float)
     p = p / p.sum()
-    prior = fused.posterior[order] / fused.posterior[order].sum()
+    prior_sub = fused.posterior[order]
+    mass = float(prior_sub.sum())
+    prior = prior_sub / max(mass, 1e-300)
     pm = np.exp(np.log(np.maximum(p, 1e-12)) / meta_temperature)
     pm = pm / pm.sum()
+    # Bayesian logarithmic opinion pool preserving total mass on the top-m subset:
+    # exact identity at alpha=0, honest posterior separation when meta-judge is decisive.
     score = (1.0 - alpha) * np.log(np.maximum(prior, 1e-12)) + alpha * np.log(np.maximum(pm, 1e-12))
-    new_order = [order[n] for n in np.argsort(-score, kind="stable")]
-    values = np.sort(fused.posterior[order])[::-1]
+    score = score - score.max()
+    sub_post = np.exp(score)
+    sub_post = sub_post / sub_post.sum()
     post = fused.posterior.copy()
-    post[new_order] = values
+    post[order] = mass * sub_post
+    post = post / post.sum()
     ls = np.log(np.maximum(post, 1e-300))
     new = Coupled(post, "linear+meta", log_strength=ls - ls.mean(), stderr=fused.stderr, cov=fused.cov)
     res = MetaResult(

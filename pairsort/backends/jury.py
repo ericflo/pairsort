@@ -99,6 +99,8 @@ class JuryJudge(JudgeBackend):
         self.max_concurrency = max(1, max(j.max_concurrency for j in self.judges))
         self._disagreements: list[float] = []
         self._disagree_lock = threading.Lock()
+        self._usage_sync_lock = threading.Lock()
+        self._synced_member_usage: list[dict[str, float | int]] = [j.usage.as_dict() for j in self.judges]
 
     @property
     def cache_id(self) -> str:
@@ -119,6 +121,33 @@ class JuryJudge(JudgeBackend):
         """Mean normalized Jensen–Shannon divergence across answered questions (0 = consensus, 1 = max split)."""
         with self._disagree_lock:
             return float(np.mean(self._disagreements)) if self._disagreements else float("nan")
+
+    def disagreement_summary(self) -> dict[str, float | int | None]:
+        """Summary statistics of inter-judge Jensen–Shannon disagreement."""
+        with self._disagree_lock:
+            if not self._disagreements:
+                return {"mean_jsd": None, "max_jsd": None, "p90_jsd": None, "n_questions": 0}
+            arr = np.asarray(self._disagreements, dtype=float)
+            return {
+                "mean_jsd": round(float(arr.mean()), 5),
+                "max_jsd": round(float(arr.max()), 5),
+                "p90_jsd": round(float(np.quantile(arr, 0.9)), 5),
+                "n_questions": int(len(arr)),
+            }
+
+    def per_judge_usage(self) -> dict[str, dict[str, float | int]]:
+        """Snapshot of usage metrics per individual jury member."""
+        out: dict[str, dict[str, float | int]] = {}
+        seen: dict[str, int] = {}
+        for j in self.judges:
+            key = j.describe()
+            if key in seen:
+                seen[key] += 1
+                key = f"{key}#{seen[key]}"
+            else:
+                seen[key] = 1
+            out[key] = j.usage.as_dict()
+        return out
 
     def close(self) -> None:
         for j in self.judges:
@@ -169,21 +198,26 @@ class JuryJudge(JudgeBackend):
             self._disagreements.extend(new_jsds)
         return out
 
-    def _add_member_delta(self, before: dict, after: dict) -> None:
-        self.usage.add(
-            requests=after["requests"] - before["requests"],
-            input_tokens=after["input_tokens"] - before["input_tokens"],
-            output_tokens=after["output_tokens"] - before["output_tokens"],
-            cost_usd=after["cost_usd"] - before["cost_usd"],
-        )
+    def _sync_member_usage(self, idx: int) -> None:
+        """Atomically fold new usage from member ``idx`` into jury usage without concurrent double-counting."""
+        with self._usage_sync_lock:
+            cur = self.judges[idx].usage.as_dict()
+            prev = self._synced_member_usage[idx]
+            d_req = int(cur["requests"] - prev["requests"])
+            d_in = int(cur["input_tokens"] - prev["input_tokens"])
+            d_out = int(cur["output_tokens"] - prev["output_tokens"])
+            d_cost = float(cur["cost_usd"] - prev["cost_usd"])
+            self._synced_member_usage[idx] = cur
+        if d_req or d_in or d_out or d_cost:
+            self.usage.add(requests=d_req, input_tokens=d_in, output_tokens=d_out, cost_usd=d_cost)
 
     def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         def _call(idx_and_judge):
             idx, j = idx_and_judge
-            u0 = j.usage.as_dict()
-            res = j.system_one(state, questions)
-            u1 = j.usage.as_dict()
-            self._add_member_delta(u0, u1)
+            try:
+                res = j.system_one(state, questions, _allow_pool=False)
+            finally:
+                self._sync_member_usage(idx)
             return idx, res
 
         successes: list[tuple[int, dict[str, dict[str, float]]]] = []
@@ -209,10 +243,10 @@ class JuryJudge(JudgeBackend):
 
     async def _aanswer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
         async def _call(idx: int, j: JudgeBackend):
-            u0 = j.usage.as_dict()
-            res = await j.asystem_one(state, questions)
-            u1 = j.usage.as_dict()
-            self._add_member_delta(u0, u1)
+            try:
+                res = await j.asystem_one(state, questions)
+            finally:
+                self._sync_member_usage(idx)
             return idx, res
 
         results = await asyncio.gather(*(_call(i, j) for i, j in enumerate(self.judges)), return_exceptions=True)

@@ -202,7 +202,7 @@ class SortResult:
             else:
                 rmse[d] = None
 
-        return {
+        out = {
             "position_bias": {
                 **_bias_summary(all_bias),
                 "per_dim": {d: _bias_summary(per_dim_bias[d]) for d in self.dims},
@@ -211,6 +211,9 @@ class SortResult:
             "connected_components": comps,
             "coupling_rmse": rmse,
         }
+        if self.config.get("jury_disagreement"):
+            out["jury_disagreement"] = self.config["jury_disagreement"]
+        return out
 
     def table(self, width: int | None = None, top: int | None = None) -> str:
         """The ranking as a table: P(best) overall, each question's own rank when there are several, then the item."""
@@ -1056,6 +1059,30 @@ class PairSorter:
         n_ref_j = sum(1 for a in audit if a.get("stage") == "referee")
         usage["judgments"] = n_pair_j + n_meta_j + n_ref_j
 
+        cfg = {
+            "backend": self.backend.describe(),
+            "objective": self.objective,
+            "pair_strategy": strategy,
+            "max_pairs": budget,
+            "focus_top_k": self.focus_top_k,
+            "stop_confidence": self.stop_confidence,
+            "adaptive": adaptive,
+            "tau_threshold": self.tau_threshold,
+            "patience": self.patience,
+            "stop_reason": stop_reason,
+            "history": history,
+            "coupling": self.coupling,
+            "norm": self.norm,
+            "fusion": "+".join(sorted(self.fusion)),
+            "both_orders": self.both_orders,
+            "state_mode": "shared" if self._shared() else "pair",
+            "temperatures": {d: self.profile.temperature(d) for d in self.dims},
+            "tau": self.tau,
+            "delta": self.delta,
+        }
+        if hasattr(self.backend, "disagreement_summary"):
+            cfg["jury_disagreement"] = self.backend.disagreement_summary()
+
         res = SortResult(
             originals=originals,
             items=items,
@@ -1070,27 +1097,7 @@ class PairSorter:
             reason=reason,
             audit=audit,
             usage=usage,
-            config={
-                "backend": self.backend.describe(),
-                "objective": self.objective,
-                "pair_strategy": strategy,
-                "max_pairs": budget,
-                "focus_top_k": self.focus_top_k,
-                "stop_confidence": self.stop_confidence,
-                "adaptive": adaptive,
-                "tau_threshold": self.tau_threshold,
-                "patience": self.patience,
-                "stop_reason": stop_reason,
-                "history": history,
-                "coupling": self.coupling,
-                "norm": self.norm,
-                "fusion": "+".join(sorted(self.fusion)),
-                "both_orders": self.both_orders,
-                "state_mode": "shared" if self._shared() else "pair",
-                "temperatures": {d: self.profile.temperature(d) for d in self.dims},
-                "tau": self.tau,
-                "delta": self.delta,
-            },
+            config=cfg,
             meta=metas,
         )
         self._emit("done", pairs=len(asked), abstained=abstained, cost_usd=usage.get("cost_usd", 0.0))

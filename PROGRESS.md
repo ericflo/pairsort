@@ -21,7 +21,7 @@ _Last updated: 2026-12-05_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 114 passing (`pytest`, offline, ~4.5 s).
+- **Tests**: 118 passing (`pytest`, offline, ~4.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -107,6 +107,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `sorter.py` & `cli.py`: added `SortResult.explain(item=None)` and `SortResult.explain_text()` (rank CI, direct win/loss record, strongest wins, toughest losses, neighbor `win_prob` CIs, and overall #1 vs #2 + biggest upsets) plus `pairsort explain RESULT.json [ITEM_ID]`.
   - `serve.py`, `tools.py`, `mcp.py`: expanded `pairsort serve` with polyglot `POST /v1/sort`, `POST /v1/compare`, `POST /v1/estimate`, and `--cors` / `OPTIONS` preflight support; added MCP 2025-03-26 `ToolAnnotations` (`readOnlyHint`, `openWorldHint`, etc.) and a 16 MiB `Content-Length` OOM guard in `mcp.py`.
   - Refreshed `README.md`, `docs/judges.md`, `docs/usage.md`, and `docs/quickstart.md` to reflect all Cycles 1–6 capabilities and the Dec 2026 Jev Decision Index 0.4.1 ecosystem (`114` tests passing).
+- **Cycle 7 — Concurrency Safety, Durable Chunk Caching, Bayesian Meta-Judge Pooling & Provider Hardening**:
+  - `backends/jury.py` & `sorter.py`: fixed concurrent usage double-counting race condition in `JuryJudge._answer`/`_aanswer` via atomic lock-safe monotonic `_sync_member_usage()`, eliminated 3-level nested threadpool creation (`_allow_pool=False`), added `per_judge_usage()` and `disagreement_summary()`, and surfaced persistent `jury_disagreement` inside `SortResult.diagnostics()`.
+  - `backends/base.py`: persisted each completed chunk immediately to disk cache inside `system_one`/`asystem_one` so paid answers are never lost when a sibling chunk hits `BudgetExceededError` or a transient error; added `1..26` candidate bounds checks on `judge()`/`ajudge()`.
+  - `blend.py`: fixed Option B `_meta_judge_post` to perform true mass-preserving Bayesian log-pooling (`mass * softmax(score)`) instead of pasting permuted old posterior values (allowing decisive meta-judges to widen close top-2 gaps honestly and guaranteeing exact identity at `alpha=0`).
+  - `backends/providers.py`: deduplicated all 6 HTTP retry loops onto `_HTTPJudgeBase._post_with_retry`/`_apost_with_retry`, scaled verbal/tool-use `max_tokens` dynamically with option count (`max(160, 24 * n_options + 64)`) to prevent multi-option `referee`/`meta` JSON truncation, and validated non-empty / `<= 26` options (`118` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -115,4 +120,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 6).
+Last commit: see `git log -1` (Audit cycle 7).

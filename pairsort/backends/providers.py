@@ -83,6 +83,8 @@ def _escape_tag(text: str, tag: str) -> str:
 def render_prompt_parts(state, q: Choice) -> tuple[str, str, list[str]]:
     """Split prompt into ``(static_prefix, dynamic_options, keys)`` for KV-prefix caching."""
     keys = list(q.options)
+    if not keys:
+        raise ValueError("choice question requires at least one option")
     if len(keys) > len(LETTERS):
         raise ValueError("at most 26 options per question for LLM judges")
     state_txt = _escape_tag(_render(state), "state")
@@ -346,6 +348,42 @@ class _HTTPJudgeBase(JudgeBackend):
             client, self._aclient, self._aclient_loop = self._aclient, None, None
             await client.aclose()
 
+    def _post_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:
+        delay = 1.0
+        last = None
+        for attempt in range(self.max_retries):
+            retry_after: float | None = None
+            try:
+                r = self._http().post(endpoint, json=body)
+                data, last, retry_after = handler(r, body, attempt)
+                if data is not None:
+                    return data
+            except (httpx.HTTPError, OSError, ValueError) as e:
+                last = repr(e)
+            if attempt < self.max_retries - 1:
+                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                time.sleep(sleep_s)
+                delay = min(delay * 2, 30.0)
+        raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
+
+    async def _apost_with_retry(self, endpoint: str, body: dict, label: str, handler) -> dict:
+        delay = 1.0
+        last = None
+        for attempt in range(self.max_retries):
+            retry_after: float | None = None
+            try:
+                r = await self._ahttp().post(endpoint, json=body)
+                data, last, retry_after = handler(r, body, attempt)
+                if data is not None:
+                    return data
+            except (httpx.HTTPError, OSError, ValueError) as e:
+                last = repr(e)
+            if attempt < self.max_retries - 1:
+                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
+                await asyncio.sleep(sleep_s)
+                delay = min(delay * 2, 30.0)
+        raise RuntimeError(f"{label} request failed after {self.max_retries} tries: {last}")
+
 
 # ----------------------------------------------------------------------------
 # OpenAI-compatible Chat Completions judge
@@ -465,40 +503,10 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         return data, None, None
 
     def _post(self, body: dict) -> dict:
-        delay = 1.0
-        last = None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = self._http().post(self._endpoint, json=body)
-                data, last, retry_after = self._handle_response(r, body, attempt)
-                if data is not None:
-                    return data
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                time.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"{self.provider_name} request failed after {self.max_retries} tries: {last}")
+        return self._post_with_retry(self._endpoint, body, self.provider_name, self._handle_response)
 
     async def _apost(self, body: dict) -> dict:
-        delay = 1.0
-        last = None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = await self._ahttp().post(self._endpoint, json=body)
-                data, last, retry_after = self._handle_response(r, body, attempt)
-                if data is not None:
-                    return data
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                await asyncio.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"{self.provider_name} request failed after {self.max_retries} tries: {last}")
+        return await self._apost_with_retry(self._endpoint, body, self.provider_name, self._handle_response)
 
     def _base_body(self, system: str, prompt: str) -> dict:
         body: dict = {
@@ -517,10 +525,10 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         body.update({tok_key: max_tokens, "logprobs": True, "top_logprobs": min(20, max(5, len(letters) + 3))})
         return body
 
-    def _verbal_body(self, prompt: str) -> dict:
+    def _verbal_body(self, prompt: str, n_options: int = 2) -> dict:
         body = self._base_body(SYSTEM_VERBAL, prompt)
         tok_key = "max_completion_tokens" if self._is_openai_reasoning() else "max_tokens"
-        body[tok_key] = 120
+        body[tok_key] = max(160, 24 * n_options + 64)
         return body
 
     def _via_logprobs(self, prompt: str, letters: str) -> dict[str, float] | None:
@@ -558,12 +566,12 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         return None
 
     def _via_verbal(self, prompt: str, letters: str) -> dict[str, float]:
-        data = self._post(self._verbal_body(prompt))
+        data = self._post(self._verbal_body(prompt, len(letters)))
         text = (data["choices"][0]["message"].get("content") or "").strip()
         return _parse_verbal_response(text, letters)
 
     async def _avia_verbal(self, prompt: str, letters: str) -> dict[str, float]:
-        data = await self._apost(self._verbal_body(prompt))
+        data = await self._apost(self._verbal_body(prompt, len(letters)))
         text = (data["choices"][0]["message"].get("content") or "").strip()
         return _parse_verbal_response(text, letters)
 
@@ -731,7 +739,7 @@ class AnthropicJudge(_HTTPJudgeBase):
         props = {L: {"type": "number", "minimum": 0.0, "maximum": 1.0} for L in letters}
         body = {
             "model": self.model,
-            "max_tokens": 160,
+            "max_tokens": max(160, 24 * len(letters) + 64),
             "temperature": 0.0,
             "system": [sys_block],
             "messages": [
@@ -807,51 +815,20 @@ class AnthropicJudge(_HTTPJudgeBase):
             dist = _parse_verbal_response("\n".join(text_parts), letters)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
+    def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code in (408, 429, 500, 502, 503, 504, 529):
+            return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+        if r.status_code in (401, 403, 404):
+            raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
+        if r.status_code >= 400:
+            raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
+        return r.json(), None, None
+
     def _post(self, body: dict) -> dict:
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = self._http().post(self._endpoint, json=body)
-                if r.status_code in (408, 429, 500, 502, 503, 504, 529):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code in (401, 403, 404):
-                    raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
-                elif r.status_code >= 400:
-                    raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
-                else:
-                    return r.json()
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                time.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"anthropic request failed after {self.max_retries} tries: {last}")
+        return self._post_with_retry(self._endpoint, body, "anthropic", self._handle_anthropic_response)
 
     async def _apost(self, body: dict) -> dict:
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = await self._ahttp().post(self._endpoint, json=body)
-                if r.status_code in (408, 429, 500, 502, 503, 504, 529):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code in (401, 403, 404):
-                    raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
-                elif r.status_code >= 400:
-                    raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
-                else:
-                    return r.json()
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                await asyncio.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"anthropic request failed after {self.max_retries} tries: {last}")
+        return await self._apost_with_retry(self._endpoint, body, "anthropic", self._handle_anthropic_response)
 
     def _answer(self, state, questions):
         out = {}
@@ -963,59 +940,24 @@ class GeminiJudge(_HTTPJudgeBase):
         )
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
+    def _handle_gemini_response(self, r: httpx.Response, body: dict, attempt: int):
+        if r.status_code in (408, 429, 500, 502, 503, 504):
+            return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
+        if r.status_code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
+            raise _LogprobsRejected(r.text[:200])
+        if r.status_code in (401, 403, 404):
+            raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
+        if r.status_code >= 400:
+            raise RuntimeError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        self._record_usage(data)
+        return data, None, None
+
     def _post(self, body: dict) -> dict:
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = self._http().post(self._endpoint, json=body)
-                if r.status_code in (408, 429, 500, 502, 503, 504):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
-                    raise _LogprobsRejected(r.text[:200])
-                elif r.status_code in (401, 403, 404):
-                    raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
-                elif r.status_code >= 400:
-                    raise RuntimeError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
-                else:
-                    data = r.json()
-                    self._record_usage(data)
-                    return data
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                time.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"gemini request failed after {self.max_retries} tries: {last}")
+        return self._post_with_retry(self._endpoint, body, "gemini", self._handle_gemini_response)
 
     async def _apost(self, body: dict) -> dict:
-        delay, last = 1.0, None
-        for attempt in range(self.max_retries):
-            retry_after: float | None = None
-            try:
-                r = await self._ahttp().post(self._endpoint, json=body)
-                if r.status_code in (408, 429, 500, 502, 503, 504):
-                    last = f"HTTP {r.status_code}: {r.text[:200]}"
-                    retry_after = parse_retry_after(r.headers.get("Retry-After"))
-                elif r.status_code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
-                    raise _LogprobsRejected(r.text[:200])
-                elif r.status_code in (401, 403, 404):
-                    raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
-                elif r.status_code >= 400:
-                    raise RuntimeError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
-                else:
-                    data = r.json()
-                    self._record_usage(data)
-                    return data
-            except (httpx.HTTPError, OSError, ValueError) as e:
-                last = repr(e)
-            if attempt < self.max_retries - 1:
-                sleep_s = retry_after if retry_after is not None else (delay + random.random() * delay)
-                await asyncio.sleep(sleep_s)
-                delay = min(delay * 2, 30.0)
-        raise RuntimeError(f"gemini request failed after {self.max_retries} tries: {last}")
+        return await self._apost_with_retry(self._endpoint, body, "gemini", self._handle_gemini_response)
 
     def _lp_body(self, prompt: str, letters: str) -> dict:
         return {
@@ -1029,13 +971,13 @@ class GeminiJudge(_HTTPJudgeBase):
             },
         }
 
-    def _verbal_body(self, prompt: str) -> dict:
+    def _verbal_body(self, prompt: str, n_options: int = 2) -> dict:
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM_VERBAL}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {
                 "temperature": 0.0,
-                "maxOutputTokens": 120,
+                "maxOutputTokens": max(160, 24 * n_options + 64),
                 "responseMimeType": "application/json",
             },
         }
@@ -1083,7 +1025,7 @@ class GeminiJudge(_HTTPJudgeBase):
             with self._probe_lock:
                 self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        data = self._post(self._verbal_body(v_prompt))
+        data = self._post(self._verbal_body(v_prompt, len(letters)))
         dist = _parse_verbal_response(self._extract_text(data), letters)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
@@ -1106,7 +1048,7 @@ class GeminiJudge(_HTTPJudgeBase):
                 raise RuntimeError(f"Gemini {self.model} returned no usable logprobs")
             self._logprobs_ok = False
         v_prompt, _ = render_prompt(state, q, verbal=True)
-        data = await self._apost(self._verbal_body(v_prompt))
+        data = await self._apost(self._verbal_body(v_prompt, len(letters)))
         dist = _parse_verbal_response(self._extract_text(data), letters)
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
