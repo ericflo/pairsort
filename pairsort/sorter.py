@@ -22,7 +22,9 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Callable
+from pathlib import Path
+from statistics import NormalDist
+from typing import Any, Callable
 
 import numpy as np
 
@@ -31,7 +33,7 @@ from . import schedule as S
 from .backends.base import Choice, JudgeBackend
 from .calibrate import Profile, apply_temperature
 from .couple import Coupled, couple
-from .metrics import kendall_tau
+from .metrics import kendall_tau, rbo
 from .pairwise import EPS, PairwiseMatrix, position_bias, symmetrize
 
 VALID_FUSIONS = frozenset({"linear", "meta", "pairwise"})
@@ -134,7 +136,7 @@ class SortResult:
         return self.sorted[:k]
 
     @property
-    def best(self):
+    def best(self) -> Any:
         if not self.order:
             raise ValueError("SortResult is empty")
         return self.sorted[0]
@@ -277,9 +279,8 @@ class SortResult:
                 return idx
         raise KeyError(f"unknown item id {item_ref!r}")
 
-    def win_prob(self, a: str | int, b: str | int, *, ci: bool = False, level: float = 0.95):
+    def win_prob(self, a: str | int, b: str | int, *, ci: bool = False, level: float = 0.95) -> float | tuple[float, float, float]:
         """Coupled probability ``P(a beats b)``; with ``ci=True`` returns ``(p, lo, hi)`` via Laplace delta method."""
-        from statistics import NormalDist
         from .calibrate import sigmoid
 
         ia, ib = self._index_of(a), self._index_of(b)
@@ -352,7 +353,7 @@ class SortResult:
             }
         return out
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "ranking": self.rows(),
             "dimensions": self.dims,
@@ -362,16 +363,120 @@ class SortResult:
             "abstained": self.abstained,
             "reason": self.reason,
             "diagnostics": self.diagnostics(),
-            "meta": [m.__dict__ for m in self.meta],
+            "meta": [m.__dict__ if hasattr(m, "__dict__") else m for m in self.meta],
             "usage": self.usage,
             "config": self.config,
-            "pairwise": {d: np.where(np.isnan(self.matrices[d].P), None, np.round(self.matrices[d].P, 4)).tolist() for d in self.dims},
+            "pairwise": {d: np.where(np.isnan(self.matrices[d].P), None, np.round(self.matrices[d].P, 6)).tolist() for d in self.dims},
+            "pairwise_counts": {d: np.round(self.matrices[d].n, 6).tolist() for d in self.dims},
+            "fused_log_strength": [round(float(x), 6) for x in self.fused.log_strength],
             "items": [{"id": it.id, "text": it.text} for it in self.items],
             "audit": self.audit,
         }
 
     def to_json(self, **kw) -> str:
         return json.dumps(self.to_dict(), **kw)
+
+    def save(self, path: str | Path, *, indent: int = 2) -> None:
+        """Persist this :class:`SortResult` losslessly to JSON (reloadable with :meth:`load`)."""
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(self.to_json(indent=indent) + "\n", encoding="utf-8")
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "SortResult":
+        """Reconstruct a :class:`SortResult` losslessly from :meth:`to_dict` output."""
+        items = [Item(str(it["id"]), str(it["text"])) for it in data["items"]]
+        K = len(items)
+        dims = list(data["dimensions"])
+        coupling_map = data.get("coupling") or {}
+        pw_map = data.get("pairwise") or {}
+        cnt_map = data.get("pairwise_counts") or {}
+
+        matrices: dict[str, PairwiseMatrix] = {}
+        per_dim: dict[str, Coupled] = {}
+        for d in dims:
+            m = PairwiseMatrix(K)
+            P_raw = pw_map.get(d)
+            N_raw = cnt_map.get(d)
+            if P_raw is not None:
+                for i in range(K):
+                    for j in range(i + 1, K):
+                        val = P_raw[i][j]
+                        if val is None:
+                            continue
+                        w_ij = float(N_raw[i][j]) if (N_raw is not None and N_raw[i][j] is not None) else 1.0
+                        if w_ij > 0.0:
+                            m.add(i, j, float(val), weight=w_ij)
+            matrices[d] = m
+            method = coupling_map.get(d, "bt")
+            per_dim[d] = couple(m, method if method in VALID_COUPLINGS else "bt")
+
+        weights = {d: float(v) for d, v in (data.get("blend_weights") or {}).items()}
+        norm = (data.get("config") or {}).get("norm", "z")
+        blend = B.LinearBlend(weights=weights or None, norm=norm if norm in B.NORMALIZERS else "z")
+        fused, Z, w_arr = blend.fuse(per_dim, dims)
+        if not weights:
+            weights = {d: float(x) for d, x in zip(dims, w_arr)}
+
+        id_to_idx = {it.id: i for i, it in enumerate(items)}
+        ranking_rows = data.get("ranking") or []
+        saved_ls = data.get("fused_log_strength")
+        if saved_ls is not None and len(saved_ls) == K:
+            ls = np.asarray(saved_ls, dtype=float)
+            ls = ls - ls.mean()
+            ex = np.exp(ls - ls.max())
+            full_post = ex / ex.sum()
+            fused = Coupled(
+                full_post,
+                str(data.get("fusion", fused.method)),
+                log_strength=ls,
+                stderr=fused.stderr,
+                cov=fused.cov,
+            )
+        if ranking_rows and len(ranking_rows) == K and all(r.get("id") in id_to_idx for r in ranking_rows):
+            order = [id_to_idx[r["id"]] for r in ranking_rows]
+            # Fallback for older JSON files saved without fused_log_strength when meta changed posteriors.
+            if saved_ls is None and data.get("meta"):
+                post = np.array([float(r["fused"]) for r in ranking_rows], dtype=float)
+                if post.sum() > 0:
+                    full_post = np.empty(K, dtype=float)
+                    for idx, val in zip(order, post):
+                        full_post[idx] = val
+                    full_post /= full_post.sum()
+                    ls = np.log(np.maximum(full_post, 1e-12))
+                    fused = Coupled(
+                        full_post,
+                        str(data.get("fusion", fused.method)),
+                        log_strength=ls - ls.mean(),
+                        stderr=fused.stderr,
+                        cov=fused.cov,
+                    )
+        else:
+            order = [int(i) for i in fused.order]
+
+        metas = [B.MetaResult(**m) if isinstance(m, dict) and "kind" in m else m for m in (data.get("meta") or [])]
+        return cls(
+            items=items,
+            dims=dims,
+            order=order,
+            fused=fused,
+            per_dim=per_dim,
+            matrices=matrices,
+            features=Z,
+            weights=weights,
+            abstained=bool(data.get("abstained", False)),
+            reason=str(data.get("reason", "")),
+            audit=list(data.get("audit") or []),
+            usage=dict(data.get("usage") or {}),
+            config=dict(data.get("config") or {}),
+            meta=metas,
+            originals=[it.text for it in items],
+        )
+
+    @classmethod
+    def load(cls, path: str | Path) -> "SortResult":
+        """Load a :class:`SortResult` saved by :meth:`save`."""
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 class PairSorter:
@@ -419,6 +524,7 @@ class PairSorter:
         pair_strategy: str = "auto",
         max_pairs: int | None = None,
         focus_top_k: int | None = None,
+        stop_confidence: float | None = None,
         adaptive: bool | None = None,
         tau_threshold: float = 0.98,
         patience: int = 2,
@@ -459,6 +565,9 @@ class PairSorter:
         if focus_top_k is not None and focus_top_k < 1:
             raise ValueError(f"focus_top_k must be >= 1, got {focus_top_k!r}")
         self.focus_top_k = focus_top_k
+        if stop_confidence is not None and not (0.5 < float(stop_confidence) < 1.0):
+            raise ValueError(f"stop_confidence must be in (0.5, 1.0), got {stop_confidence!r}")
+        self.stop_confidence = float(stop_confidence) if stop_confidence is not None else None
         self.adaptive = adaptive
         self.tau_threshold = tau_threshold
         self.patience = patience
@@ -756,6 +865,7 @@ class PairSorter:
                 "pair_strategy": strategy,
                 "max_pairs": budget,
                 "focus_top_k": self.focus_top_k,
+                "stop_confidence": self.stop_confidence,
                 "adaptive": adaptive,
                 "tau_threshold": self.tau_threshold,
                 "patience": self.patience,
@@ -801,6 +911,155 @@ class PairSorter:
             usage_before=usage_before,
         )
 
+    def _top_k_separation_confidence(self, fused: Coupled) -> float:
+        """Worst-case Laplace posterior probability that every top-k item beats every non-top-k item."""
+        K = len(fused.posterior)
+        if K < 2:
+            return 1.0
+        k = min(max(1, self.focus_top_k or 1), K - 1)
+        order = fused.order
+        top_idx = order[:k]
+        rest_idx = order[k:]
+        ls = fused.log_strength
+        diff = ls[top_idx, None] - ls[None, rest_idx]
+        if fused.cov is not None and fused.cov.shape == (K, K):
+            diag = np.diag(fused.cov)
+            var = np.maximum(diag[top_idx, None] + diag[None, rest_idx] - 2.0 * fused.cov[np.ix_(top_idx, rest_idx)], 1e-12)
+            se = np.sqrt(var)
+        elif fused.stderr is not None:
+            se = np.sqrt(np.maximum(fused.stderr[top_idx, None] ** 2 + fused.stderr[None, rest_idx] ** 2, 1e-12))
+        else:
+            return float("nan")
+        z_min = float(np.min(diff / se))
+        return float(NormalDist().cdf(z_min)) if math.isfinite(z_min) else float("nan")
+
+    def _init_sort_plan(self, K: int, pairs, rng):
+        strategy = "fixed" if pairs is not None else self._strategy(K)
+        total = K * (K - 1) // 2
+        if pairs is not None:
+            norm_pairs = [(min(a, b), max(a, b)) for a, b in pairs]
+            budget = len(set(norm_pairs))
+        else:
+            norm_pairs = None
+            budget = min(self.max_pairs if self.max_pairs is not None else S.default_budget(K, strategy), total)
+        default_adaptive = (strategy != "round_robin") and (self.stop_confidence is None)
+        adaptive = (self.adaptive if self.adaptive is not None else default_adaptive) and strategy != "fixed"
+        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
+        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
+        rr_queue = S.round_robin(K) if strategy == "round_robin" else []
+        if strategy == "round_robin" and budget < total:
+            rng.shuffle(rr_queue)
+        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
+        return {
+            "strategy": strategy,
+            "total": total,
+            "pairs": norm_pairs,
+            "budget": budget,
+            "adaptive": adaptive,
+            "batch": batch,
+            "min_pairs": min_pairs,
+            "rr_queue": rr_queue,
+            "rnd_queue": rnd_queue,
+        }
+
+    def _pick_non_referee_batch(self, plan: dict, K: int, asked: set, first: bool, fused_now: Coupled | None, rng) -> list[tuple[int, int]]:
+        strategy = plan["strategy"]
+        budget = plan["budget"]
+        batch = plan["batch"]
+        if strategy == "fixed":
+            return [p for p in dict.fromkeys(plan["pairs"]) if p not in asked]
+        if strategy == "round_robin":
+            n = (budget - len(asked)) if not plan["adaptive"] else batch
+            return [p for p in plan["rr_queue"] if p not in asked][:n]
+        if strategy == "random":
+            return [p for p in plan["rnd_queue"] if p not in asked][:batch]
+        if first:
+            init_n = min(budget, max(batch, K // 2))
+            return self._warm_start_pairs(K, init_n, rng)
+        assert fused_now is not None
+        n = min(batch, budget - len(asked))
+        if strategy == "swiss":
+            nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
+        else:  # active
+            nxt = S.active_pairs(fused_now, asked, n, focus_top_k=self.focus_top_k)
+        return nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+
+    def _after_round(
+        self,
+        mats: dict[str, PairwiseMatrix],
+        asked: set,
+        plan: dict,
+        K: int,
+        prev_ls: np.ndarray | None,
+        stable: int,
+        history: list[dict],
+        audit: list[dict],
+    ) -> tuple[Coupled, np.ndarray, int, str | None]:
+        per_dim_now = self._couple_all_bt(mats)
+        fused_now = self._fuse(per_dim_now)[0]
+        ls = fused_now.log_strength
+        if self.on_round:
+            self.on_round(len(asked), fused_now)
+        tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
+        topk = min(self.focus_top_k or 3, K)
+        prev_order = np.argsort(-prev_ls, kind="stable") if prev_ls is not None else None
+        cur_order = np.argsort(-ls, kind="stable")
+        overlap = (
+            len(set(prev_order[:topk].tolist()) & set(cur_order[:topk].tolist())) / topk
+            if prev_order is not None
+            else float("nan")
+        )
+        # When focus_top_k is set, measure top-focused RBO stability instead of waiting on bottom ranks.
+        stability_metric = tau
+        if self.focus_top_k is not None and prev_order is not None:
+            w = min(K, max(2 * self.focus_top_k, self.focus_top_k + 3))
+            stability_metric = rbo(prev_order[:w].tolist(), cur_order[:w].tolist(), p=0.85)
+
+        total = plan["total"]
+        history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
+        audit.append({
+            "stage": "round",
+            "pairs_used": len(asked),
+            "pairs_possible": total,
+            "tau_vs_prev": tau,
+            "top3_overlap": overlap,
+        })
+        self._emit("round", pairs_used=len(asked), pairs_possible=total, tau_vs_prev=tau, top3_overlap=overlap)
+        self.progress(
+            f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}"
+            if prev_ls is not None
+            else f"  {len(asked):>4}/{total} pairs"
+        )
+
+        stop_reason = None
+        if len(asked) >= plan["min_pairs"]:
+            if self.stop_confidence is not None:
+                conf = self._top_k_separation_confidence(fused_now)
+                if math.isfinite(conf) and conf >= self.stop_confidence:
+                    k_lbl = self.focus_top_k or 1
+                    stop_reason = f"statistical confidence: top-{k_lbl} separation {conf:.1%} >= {self.stop_confidence:.1%}"
+            if stop_reason is None and plan["adaptive"] and not math.isnan(stability_metric):
+                stable = stable + 1 if stability_metric >= self.tau_threshold else 0
+                if stable >= self.patience:
+                    metric_name = f"top-{self.focus_top_k} RBO" if self.focus_top_k is not None else "Kendall tau between successive rankings"
+                    stop_reason = (
+                        f"diminishing returns: {metric_name} >= {self.tau_threshold} for {self.patience} rounds"
+                    )
+        return fused_now, ls, stable, stop_reason
+
+    def _fresh_refine_pairs(self, fused: Coupled, asked: set, budget: int) -> tuple[list[tuple[int, int]], int]:
+        remaining = budget - len(asked)
+        if remaining <= 0:
+            return [], 0
+        top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
+        fresh = [
+            (min(a, b), max(a, b))
+            for n_idx, a in enumerate(top)
+            for b in top[n_idx + 1 :]
+            if (min(a, b), max(a, b)) not in asked
+        ][:remaining]
+        return fresh, len(top)
+
     # ------------------------------------------------------------------
     def sort(self, items, pairs=None) -> SortResult:
         """Sort ``items``. ``pairs`` (optional) fixes the exact set of (i, j) index pairs to judge —
@@ -817,25 +1076,17 @@ class PairSorter:
             return self._single_item_result(items, originals, mats, pairs, usage_before)
 
         rng = np.random.default_rng(self.seed)
+        plan = self._init_sort_plan(K, pairs, rng)
+        strategy, total, budget, adaptive = plan["strategy"], plan["total"], plan["budget"], plan["adaptive"]
         audit: list[dict] = []
         asked: set[tuple[int, int]] = set()
-        strategy = "fixed" if pairs is not None else self._strategy(K)
-        total = K * (K - 1) // 2
-        if pairs is not None:
-            pairs = [(min(a, b), max(a, b)) for a, b in pairs]
-            budget = len(set(pairs))
-        else:
-            budget = min(self.max_pairs if self.max_pairs is not None else S.default_budget(K, strategy), total)
-        adaptive = (self.adaptive if self.adaptive is not None else strategy != "round_robin") and strategy != "fixed"
-        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
-        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
         self.progress(
             f"{K} items, {len(self.dims)} question{'s' if len(self.dimensions) > 1 else ''}, strategy={strategy}, "
             f"max {budget}/{total} pairs, adaptive={'on' if adaptive else 'off'}"
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
-        def run(batch_pairs):
+        def run(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
             self._judge(items, batch_pairs, mats, audit, rng)
             asked.update(batch_pairs)
@@ -846,81 +1097,30 @@ class PairSorter:
         fused_now: Coupled | None = None
         stable = 0
         stop_reason = None
-        rr_queue = S.round_robin(K) if strategy == "round_robin" else []
-        if strategy == "round_robin" and budget < total:
-            rng.shuffle(rr_queue)
-        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
         first = True
         while len(asked) < budget:
-            if strategy == "fixed":
-                nxt = [p for p in dict.fromkeys(pairs) if p not in asked]
-            elif strategy == "round_robin":
-                n = (budget - len(asked)) if not adaptive else batch
-                nxt = [p for p in rr_queue if p not in asked][:n]
-            elif strategy == "random":
-                nxt = [p for p in rnd_queue if p not in asked][:batch]
-            elif first:
-                init_n = min(budget, max(batch, K // 2))
-                nxt = self._warm_start_pairs(K, init_n, rng)
-            else:
+            if strategy == "referee" and not first:
                 assert fused_now is not None
-                n = min(batch, budget - len(asked))
-                if strategy == "swiss":
-                    nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
-                elif strategy == "active":
-                    nxt = S.active_pairs(fused_now, asked, n, focus_top_k=self.focus_top_k)
-                else:  # referee
-                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
-                    nxt, verdict = B.referee(
-                        self.backend, self.objective, items, fused_now, cands, asked, total, history, n
-                    )
-                    audit.append({"stage": "referee", **verdict})
-                    self._emit("referee", **verdict)
-                    if verdict["stop"]:
-                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
-                        break
-                if not nxt:
-                    nxt = S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+                n = min(plan["batch"], budget - len(asked))
+                cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                nxt, verdict = B.referee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
+                audit.append({"stage": "referee", **verdict})
+                self._emit("referee", **verdict)
+                if verdict["stop"]:
+                    stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                    break
+                nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+            else:
+                nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
             first = False
             if not nxt:
                 stop_reason = "no unasked pairs left"
                 break
             run(nxt)
-            per_dim_now = self._couple_all_bt(mats)
-            fused_now = self._fuse(per_dim_now)[0]
-            ls = fused_now.log_strength
-            if self.on_round:
-                self.on_round(len(asked), fused_now)
-            tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
-            topk = min(3, K)
-            overlap = (
-                len(set(np.argsort(-prev_ls, kind="stable")[:topk]) & set(np.argsort(-ls, kind="stable")[:topk])) / topk
-                if prev_ls is not None
-                else float("nan")
-            )
-            history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
-            audit.append({
-                "stage": "round",
-                "pairs_used": len(asked),
-                "pairs_possible": total,
-                "tau_vs_prev": tau,
-                "top3_overlap": overlap,
-            })
-            self._emit("round", pairs_used=len(asked), pairs_possible=total, tau_vs_prev=tau, top3_overlap=overlap)
-            self.progress(
-                f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}"
-                if prev_ls is not None
-                else f"  {len(asked):>4}/{total} pairs"
-            )
-            prev_ls = ls
-            if adaptive and not math.isnan(tau) and len(asked) >= min_pairs:
-                stable = stable + 1 if tau >= self.tau_threshold else 0
-                if stable >= self.patience:
-                    stop_reason = (
-                        f"diminishing returns: Kendall tau between successive rankings >= "
-                        f"{self.tau_threshold} for {self.patience} rounds"
-                    )
-                    break
+            fused_now, prev_ls, stable, stop_reason = self._after_round(mats, asked, plan, K, prev_ls, stable, history, audit)
+            if stop_reason is not None:
+                break
+
         if stop_reason is None:
             stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
@@ -937,18 +1137,9 @@ class PairSorter:
         can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
         while abstained and rounds < self.refine_rounds:
             rounds += 1
-            remaining = budget - len(asked)
-            fresh = []
-            if remaining > 0:
-                top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
-                fresh = [
-                    (min(a, b), max(a, b))
-                    for n_idx, a in enumerate(top)
-                    for b in top[n_idx + 1 :]
-                    if (min(a, b), max(a, b)) not in asked
-                ][:remaining]
+            fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
             if fresh:
-                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {len(top)}")
+                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
                 run(fresh)
                 per_dim = self._couple_all(mats)
                 fused, Z, w = self._fuse(per_dim)
@@ -987,25 +1178,17 @@ class PairSorter:
             return self._single_item_result(items, originals, mats, pairs, usage_before)
 
         rng = np.random.default_rng(self.seed)
+        plan = self._init_sort_plan(K, pairs, rng)
+        strategy, total, budget, adaptive = plan["strategy"], plan["total"], plan["budget"], plan["adaptive"]
         audit: list[dict] = []
         asked: set[tuple[int, int]] = set()
-        strategy = "fixed" if pairs is not None else self._strategy(K)
-        total = K * (K - 1) // 2
-        if pairs is not None:
-            pairs = [(min(a, b), max(a, b)) for a, b in pairs]
-            budget = len(set(pairs))
-        else:
-            budget = min(self.max_pairs if self.max_pairs is not None else S.default_budget(K, strategy), total)
-        adaptive = (self.adaptive if self.adaptive is not None else strategy != "round_robin") and strategy != "fixed"
-        batch = self.batch_size or max(2, K // 4 if strategy == "referee" else K // 2)
-        min_pairs = min(self.min_pairs if self.min_pairs is not None else K, budget)
         self.progress(
             f"{K} items, {len(self.dims)} question{'s' if len(self.dimensions) > 1 else ''}, strategy={strategy}, "
             f"max {budget}/{total} pairs, adaptive={'on' if adaptive else 'off'}"
         )
         self._emit("start", k=K, dims=self.dims, strategy=strategy, budget=budget, total_pairs=total, adaptive=adaptive)
 
-        async def arun(batch_pairs):
+        async def arun(batch_pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
             batch_pairs = [p for p in batch_pairs if p not in asked][: max(0, budget - len(asked))]
             await self._ajudge(items, batch_pairs, mats, audit, rng)
             asked.update(batch_pairs)
@@ -1016,81 +1199,30 @@ class PairSorter:
         fused_now: Coupled | None = None
         stable = 0
         stop_reason = None
-        rr_queue = S.round_robin(K) if strategy == "round_robin" else []
-        if strategy == "round_robin" and budget < total:
-            rng.shuffle(rr_queue)
-        rnd_queue = S.random_pairs(K, budget, seed=self.seed) if strategy == "random" else []
         first = True
         while len(asked) < budget:
-            if strategy == "fixed":
-                nxt = [p for p in dict.fromkeys(pairs) if p not in asked]
-            elif strategy == "round_robin":
-                n = (budget - len(asked)) if not adaptive else batch
-                nxt = [p for p in rr_queue if p not in asked][:n]
-            elif strategy == "random":
-                nxt = [p for p in rnd_queue if p not in asked][:batch]
-            elif first:
-                init_n = min(budget, max(batch, K // 2))
-                nxt = self._warm_start_pairs(K, init_n, rng)
-            else:
+            if strategy == "referee" and not first:
                 assert fused_now is not None
-                n = min(batch, budget - len(asked))
-                if strategy == "swiss":
-                    nxt = S.swiss_pairs(fused_now.log_strength, asked, n, seed=int(rng.integers(1 << 31)))
-                elif strategy == "active":
-                    nxt = S.active_pairs(fused_now, asked, n, focus_top_k=self.focus_top_k)
-                else:  # referee
-                    cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
-                    nxt, verdict = await B.areferee(
-                        self.backend, self.objective, items, fused_now, cands, asked, total, history, n
-                    )
-                    audit.append({"stage": "referee", **verdict})
-                    self._emit("referee", **verdict)
-                    if verdict["stop"]:
-                        stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
-                        break
-                if not nxt:
-                    nxt = S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+                n = min(plan["batch"], budget - len(asked))
+                cands = S.active_pairs(fused_now, asked, self.referee_candidates, focus_top_k=self.focus_top_k)
+                nxt, verdict = await B.areferee(self.backend, self.objective, items, fused_now, cands, asked, total, history, n)
+                audit.append({"stage": "referee", **verdict})
+                self._emit("referee", **verdict)
+                if verdict["stop"]:
+                    stop_reason = f"referee said STOP (P={verdict['p_stop']:.2f})"
+                    break
+                nxt = nxt or S.random_pairs(K, n, seed=int(rng.integers(1 << 31)), exclude=asked)
+            else:
+                nxt = self._pick_non_referee_batch(plan, K, asked, first, fused_now, rng)
             first = False
             if not nxt:
                 stop_reason = "no unasked pairs left"
                 break
             await arun(nxt)
-            per_dim_now = self._couple_all_bt(mats)
-            fused_now = self._fuse(per_dim_now)[0]
-            ls = fused_now.log_strength
-            if self.on_round:
-                self.on_round(len(asked), fused_now)
-            tau = kendall_tau(prev_ls, ls) if prev_ls is not None else float("nan")
-            topk = min(3, K)
-            overlap = (
-                len(set(np.argsort(-prev_ls, kind="stable")[:topk]) & set(np.argsort(-ls, kind="stable")[:topk])) / topk
-                if prev_ls is not None
-                else float("nan")
-            )
-            history.append({"pairs": len(asked), "tau_vs_prev": tau, "top3_overlap": overlap})
-            audit.append({
-                "stage": "round",
-                "pairs_used": len(asked),
-                "pairs_possible": total,
-                "tau_vs_prev": tau,
-                "top3_overlap": overlap,
-            })
-            self._emit("round", pairs_used=len(asked), pairs_possible=total, tau_vs_prev=tau, top3_overlap=overlap)
-            self.progress(
-                f"  {len(asked):>4}/{total} pairs  tau(prev)={tau:.3f}"
-                if prev_ls is not None
-                else f"  {len(asked):>4}/{total} pairs"
-            )
-            prev_ls = ls
-            if adaptive and not math.isnan(tau) and len(asked) >= min_pairs:
-                stable = stable + 1 if tau >= self.tau_threshold else 0
-                if stable >= self.patience:
-                    stop_reason = (
-                        f"diminishing returns: Kendall tau between successive rankings >= "
-                        f"{self.tau_threshold} for {self.patience} rounds"
-                    )
-                    break
+            fused_now, prev_ls, stable, stop_reason = self._after_round(mats, asked, plan, K, prev_ls, stable, history, audit)
+            if stop_reason is not None:
+                break
+
         if stop_reason is None:
             stop_reason = "all pairs judged" if len(asked) >= total else f"max_pairs budget ({budget}) reached"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
@@ -1107,18 +1239,9 @@ class PairSorter:
         can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
         while abstained and rounds < self.refine_rounds:
             rounds += 1
-            remaining = budget - len(asked)
-            fresh = []
-            if remaining > 0:
-                top = [int(x) for x in fused.order[: max(self.meta_top_m, 3)]]
-                fresh = [
-                    (min(a, b), max(a, b))
-                    for n_idx, a in enumerate(top)
-                    for b in top[n_idx + 1 :]
-                    if (min(a, b), max(a, b)) not in asked
-                ][:remaining]
+            fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
             if fresh:
-                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {len(top)}")
+                self.progress(f"abstain ({reason}); fetching {len(fresh)} more pairs among the top {top_n}")
                 await arun(fresh)
                 per_dim = self._couple_all(mats)
                 fused, Z, w = self._fuse(per_dim)

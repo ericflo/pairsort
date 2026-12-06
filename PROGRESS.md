@@ -20,8 +20,8 @@ _Last updated: 2026-12-05_
 - **Eval + figures** (Addendum 1): `pairsort/eval.py` (synthetic offline + real-judge, AUC-ROC per dimension
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
-- **CLI**: `pairsort sort | judge | calibrate | eval | backends | serve | demo`.
-- **Tests**: 104 passing (`pytest`, offline, ~3.8 s).
+- **CLI**: `pairsort sort | insert | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
+- **Tests**: 109 passing (`pytest`, offline, ~4.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -96,6 +96,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - Incremental $O(M \log K)$ insertion (`pairsort.insert` / `ainsert` / `PairSorter.insert`) expanding existing `PairwiseMatrix` objects without re-judging old pairs.
   - Zero-dependency duck-typed `pairsort.sort_dataframe` (Pandas, Polars, list-of-dicts), CLI `--format jsonl|csv|markdown`, and `pairsort cache stats|clear`.
   - Refreshed `open_models.py` against the live December 2026 **Jev Decision Index** (edition 0.4.1, 300+ models): added `reax-1.4`, `karpo-31b`, `glide-27b/9b`, `strands-31b`, `d3-ultra/nano`, `nimble-27b`, `decider-31b`, `meteor-9b`, new `hf_systemone_judge` / `d3_judge` / `meteor_judge` adapters, and live `fetch_decision_index()` (`pairsort backends --leaderboard`).
+- **Cycle 5 — Lossless Persistence, Statistical Confidence Stopping, CV Calibration & Architecture Deduplication**:
+  - `sorter.py`: lossless `SortResult.save()` / `load()` / `from_dict()` persisting `pairwise_counts` and `fused_log_strength`; Bayesian Laplace top-$k$ separation stopping (`stop_confidence`) + top-$k$ RBO adaptive stopping when `focus_top_k` is set; shared sync/async state-machine helpers eliminating ~140 lines of duplication between `sort()` and `asort()`.
+  - `calibrate.py` & `cli.py`: added `calibrate_profile()` with item-level out-of-fold cross-validated ECE, adaptive ECE, NLL, and Brier reporting (accepting both array and `{id: value}` dict labels) and wired into `pairsort calibrate --cv-folds`; added `pairsort insert RESULT.json NEW_ITEMS QUESTION...` stateful CLI subcommand and `--stop-confidence` across CLI, `Sorter`, and `pairsort/tools.py`.
+  - `backends/providers.py`, `backends/open_models.py`, `backends/jev.py`: extracted `_HTTPJudgeBase` deduplicating sync/async HTTP client lifecycle across OpenAI-compat, Anthropic, and Gemini; added direct `karpo_judge` (`--judge karpo`, Decision Index #3) and `strands_judge` (`--judge strands`, Decision Index #9); fixed `parse_answer()` and `InProcessSystemOne` to handle direct `{option: prob}` maps and `"decisions"`/`"results"` response envelopes without silently falling back to uniform 0.5.
+  - Typing craft: achieved 0 missing public return-type annotations across all modules (`109` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -104,4 +109,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Summary Showdown + Pages site + agreement).
+Last commit: see `git log -1` (Audit cycle 5).

@@ -20,12 +20,12 @@ import numpy as np
 EPS = 1e-3
 
 
-def clip(p, eps: float = EPS):
+def clip(p, eps: float = EPS) -> np.ndarray | float:
     """Clip probabilities to ``[eps, 1 - eps]``."""
     return np.clip(p, eps, 1.0 - eps)
 
 
-def symmetrize(q_ij, q_ji):
+def symmetrize(q_ij, q_ji) -> np.ndarray | float:
     """Debias a pair asked in both orders.
 
     ``q_ij`` is the judge's P(first-shown wins) when i is shown first, ``q_ji``
@@ -36,7 +36,7 @@ def symmetrize(q_ij, q_ji):
     return (np.asarray(q_ij, dtype=float) + 1.0 - np.asarray(q_ji, dtype=float)) / 2.0
 
 
-def position_bias(q_ij, q_ji):
+def position_bias(q_ij, q_ji) -> np.ndarray | float:
     """Estimate first-slot position bias ``b`` from both orders.
 
     When ``q_ij = p + b`` and ``q_ji = (1 - p) + b``, returns ``b`` exactly

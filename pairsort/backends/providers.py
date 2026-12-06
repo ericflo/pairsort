@@ -272,52 +272,27 @@ class _LogprobsRejected(RuntimeError):
     """Internal signal that a provider returned HTTP 400 rejecting ``logprobs``."""
 
 
-# ----------------------------------------------------------------------------
-# OpenAI-compatible Chat Completions judge
+class _HTTPJudgeBase(JudgeBackend):
+    """Shared sync/async ``httpx`` client lifecycle & probe-locking base for REST judges."""
 
-
-class OpenAICompatJudge(JudgeBackend):
-    """Any OpenAI Chat Completions API (OpenAI, DeepSeek, Groq, Ollama, vLLM, SGLang, Together, Fireworks, ...)."""
-
-    name = "openai-compat"
     prefers_shared_state = False
     max_questions_per_request = 1
 
     def __init__(
         self,
-        model: str,
         *,
-        base_url: str = "https://api.openai.com/v1",
-        api_key: str | None = None,
-        provider_name: str = "openai-compat",
-        require_api_key: bool = True,
-        mode: str = "auto",  # auto | logprobs | verbal
         max_concurrency: int = 16,
         timeout: float = 90.0,
         max_retries: int = 6,
         cache_dir=None,
-        extra_headers: dict[str, str] | None = None,
-        extra_body: dict | None = None,
-        is_local: bool = False,
         pricing: tuple[float, float] | None = None,
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
         super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
-        self.model = model
-        self.base_url = base_url.rstrip("/")
-        self._endpoint = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
-        self._key = api_key
-        self.provider_name = provider_name
-        self.name = provider_name
-        self._require_api_key = require_api_key
-        self.mode = mode
         self.max_concurrency = max_concurrency
         self.timeout = timeout
         self.max_retries = max_retries
-        self._extra_headers = dict(extra_headers or {})
-        self._extra_body = dict(extra_body or {})
-        self._is_local = is_local
         self.pricing = pricing
         self._client: httpx.Client | None = None
         self._aclient: httpx.AsyncClient | None = None
@@ -326,7 +301,9 @@ class OpenAICompatJudge(JudgeBackend):
         self._probe_lock = threading.Lock()
         self._aprobe_lock: asyncio.Lock | None = None
         self._aprobe_loop = None
-        self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
+
+    def _headers(self) -> dict[str, str]:
+        return {"Content-Type": "application/json"}
 
     def _get_aprobe_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -334,28 +311,6 @@ class OpenAICompatJudge(JudgeBackend):
             self._aprobe_lock = asyncio.Lock()
             self._aprobe_loop = loop
         return self._aprobe_lock
-
-    def _is_openai_reasoning(self) -> bool:
-        bare = self.model.strip().lower().split("/")[-1]
-        return self.provider_name == "openai" and bare.startswith(("o1", "o3", "o4", "gpt-5"))
-
-    @property
-    def cache_id(self) -> str:
-        return f"{self.provider_name}:{self.model}:{self.mode}:{PROMPT_VERSION}"
-
-    def describe(self) -> str:
-        return f"{self.model} via {self.provider_name}"
-
-    def available(self) -> bool:
-        return (not self._require_api_key) or bool(self._key)
-
-    def _headers(self) -> dict[str, str]:
-        if self._require_api_key and not self._key:
-            raise BackendUnavailable(f"{self.provider_name}: API key is not set")
-        h = {"Content-Type": "application/json", **self._extra_headers}
-        if self._key:
-            h["Authorization"] = f"Bearer {self._key}"
-        return h
 
     def _http(self) -> httpx.Client:
         if self._client is None:
@@ -390,6 +345,80 @@ class OpenAICompatJudge(JudgeBackend):
         if self._aclient is not None:
             client, self._aclient, self._aclient_loop = self._aclient, None, None
             await client.aclose()
+
+
+# ----------------------------------------------------------------------------
+# OpenAI-compatible Chat Completions judge
+
+
+class OpenAICompatJudge(_HTTPJudgeBase):
+    """Any OpenAI Chat Completions API (OpenAI, DeepSeek, Groq, Ollama, vLLM, SGLang, Together, Fireworks, ...)."""
+
+    name = "openai-compat"
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "https://api.openai.com/v1",
+        api_key: str | None = None,
+        provider_name: str = "openai-compat",
+        require_api_key: bool = True,
+        mode: str = "auto",  # auto | logprobs | verbal
+        max_concurrency: int = 16,
+        timeout: float = 90.0,
+        max_retries: int = 6,
+        cache_dir=None,
+        extra_headers: dict[str, str] | None = None,
+        extra_body: dict | None = None,
+        is_local: bool = False,
+        pricing: tuple[float, float] | None = None,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        super().__init__(
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            max_retries=max_retries,
+            cache_dir=cache_dir,
+            pricing=pricing,
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self._endpoint = self.base_url if self.base_url.endswith("/chat/completions") else f"{self.base_url}/chat/completions"
+        self._key = api_key
+        self.provider_name = provider_name
+        self.name = provider_name
+        self._require_api_key = require_api_key
+        self.mode = mode
+        self._extra_headers = dict(extra_headers or {})
+        self._extra_body = dict(extra_body or {})
+        self._is_local = is_local
+        self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
+
+    def _is_openai_reasoning(self) -> bool:
+        bare = self.model.strip().lower().split("/")[-1]
+        return self.provider_name == "openai" and bare.startswith(("o1", "o3", "o4", "gpt-5"))
+
+    @property
+    def cache_id(self) -> str:
+        return f"{self.provider_name}:{self.model}:{self.mode}:{PROMPT_VERSION}"
+
+    def describe(self) -> str:
+        return f"{self.model} via {self.provider_name}"
+
+    def available(self) -> bool:
+        return (not self._require_api_key) or bool(self._key)
+
+    def _headers(self) -> dict[str, str]:
+        if self._require_api_key and not self._key:
+            raise BackendUnavailable(f"{self.provider_name}: API key is not set")
+        h = {"Content-Type": "application/json", **self._extra_headers}
+        if self._key:
+            h["Authorization"] = f"Bearer {self._key}"
+        return h
 
     def _record_usage(self, data: dict) -> None:
         self.usage.add(requests=1)
@@ -630,7 +659,7 @@ def make_preset_judge(
 # Anthropic Messages API judge (with ephemeral prompt caching + forced tool use)
 
 
-class AnthropicJudge(JudgeBackend):
+class AnthropicJudge(_HTTPJudgeBase):
     """Direct Anthropic Claude Messages API judge.
 
     Uses ephemeral prompt caching on invariant ``<state>``/``<question>`` blocks
@@ -638,8 +667,6 @@ class AnthropicJudge(JudgeBackend):
     """
 
     name = "anthropic"
-    prefers_shared_state = False
-    max_questions_per_request = 1
     DEFAULT_MODEL = "claude-haiku-4-5-20251001"
     API_URL = "https://api.anthropic.com/v1/messages"
     API_VERSION = "2023-06-01"
@@ -659,19 +686,19 @@ class AnthropicJudge(JudgeBackend):
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
-        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        super().__init__(
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            max_retries=max_retries,
+            cache_dir=cache_dir,
+            pricing=pricing,
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
         self.model = model or os.environ.get("ANTHROPIC_MODEL") or self.DEFAULT_MODEL
         self._key = api_key or os.environ.get("ANTHROPIC_API_KEY")
         self._endpoint = f"{base_url.rstrip('/')}/v1/messages" if base_url else self.API_URL
         self.prompt_cache = prompt_cache
-        self.pricing = pricing
-        self.max_concurrency = max_concurrency
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self._client: httpx.Client | None = None
-        self._aclient: httpx.AsyncClient | None = None
-        self._aclient_loop = None
-        self._http_lock = threading.Lock()
 
     @property
     def cache_id(self) -> str:
@@ -691,40 +718,6 @@ class AnthropicJudge(JudgeBackend):
             "anthropic-version": self.API_VERSION,
             "content-type": "application/json",
         }
-
-    def _http(self) -> httpx.Client:
-        if self._client is None:
-            with self._http_lock:
-                if self._client is None:
-                    self._client = httpx.Client(
-                        timeout=self.timeout,
-                        headers=self._headers(),
-                        limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-                    )
-        return self._client
-
-    def _ahttp(self) -> httpx.AsyncClient:
-        loop = asyncio.get_running_loop()
-        if self._aclient is None or self._aclient_loop is not loop:
-            self._aclient = httpx.AsyncClient(
-                timeout=self.timeout,
-                headers=self._headers(),
-                limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-            )
-            self._aclient_loop = loop
-        return self._aclient
-
-    def close(self) -> None:
-        with self._http_lock:
-            if self._client is not None:
-                self._client.close()
-                self._client = None
-
-    async def aclose(self) -> None:
-        self.close()
-        if self._aclient is not None:
-            client, self._aclient, self._aclient_loop = self._aclient, None, None
-            await client.aclose()
 
     def _build_body(self, state, q: Choice) -> tuple[dict, list[str], str]:
         prefix, opts_block, keys = render_prompt_parts(state, q)
@@ -901,12 +894,10 @@ def _extract_gemini_logprob_mass(cand: dict, letters: str) -> dict[str, float] |
     return None
 
 
-class GeminiJudge(JudgeBackend):
+class GeminiJudge(_HTTPJudgeBase):
     """Direct Google Gemini REST API judge (``responseLogprobs`` with structured JSON fallback)."""
 
     name = "gemini"
-    prefers_shared_state = False
-    max_questions_per_request = 1
     DEFAULT_MODEL = "gemini-2.5-flash-lite"
     BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -925,31 +916,21 @@ class GeminiJudge(JudgeBackend):
         max_cost_usd: float | None = None,
         max_requests: int | None = None,
     ):
-        super().__init__(cache_dir=cache_dir, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        super().__init__(
+            max_concurrency=max_concurrency,
+            timeout=timeout,
+            max_retries=max_retries,
+            cache_dir=cache_dir,
+            pricing=pricing,
+            max_cost_usd=max_cost_usd,
+            max_requests=max_requests,
+        )
         self.model = model or os.environ.get("GEMINI_MODEL") or self.DEFAULT_MODEL
         self._key = api_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         self._base_url = (base_url or self.BASE_URL).rstrip("/")
         self._endpoint = f"{self._base_url}/models/{self.model}:generateContent"
         self.mode = mode
-        self.pricing = pricing
-        self.max_concurrency = max_concurrency
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self._client: httpx.Client | None = None
-        self._aclient: httpx.AsyncClient | None = None
-        self._aclient_loop = None
-        self._http_lock = threading.Lock()
-        self._probe_lock = threading.Lock()
-        self._aprobe_lock: asyncio.Lock | None = None
-        self._aprobe_loop = None
         self._logprobs_ok: bool | None = None if mode == "auto" else (mode == "logprobs")
-
-    def _get_aprobe_lock(self) -> asyncio.Lock:
-        loop = asyncio.get_running_loop()
-        if self._aprobe_lock is None or self._aprobe_loop is not loop:
-            self._aprobe_lock = asyncio.Lock()
-            self._aprobe_loop = loop
-        return self._aprobe_lock
 
     @property
     def cache_id(self) -> str:
@@ -965,40 +946,6 @@ class GeminiJudge(JudgeBackend):
         if not self._key:
             raise BackendUnavailable("GEMINI_API_KEY (or GOOGLE_API_KEY) is not set")
         return {"x-goog-api-key": self._key, "Content-Type": "application/json"}
-
-    def _http(self) -> httpx.Client:
-        if self._client is None:
-            with self._http_lock:
-                if self._client is None:
-                    self._client = httpx.Client(
-                        timeout=self.timeout,
-                        headers=self._headers(),
-                        limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-                    )
-        return self._client
-
-    def _ahttp(self) -> httpx.AsyncClient:
-        loop = asyncio.get_running_loop()
-        if self._aclient is None or self._aclient_loop is not loop:
-            self._aclient = httpx.AsyncClient(
-                timeout=self.timeout,
-                headers=self._headers(),
-                limits=httpx.Limits(max_connections=max(16, self.max_concurrency * 2)),
-            )
-            self._aclient_loop = loop
-        return self._aclient
-
-    def close(self) -> None:
-        with self._http_lock:
-            if self._client is not None:
-                self._client.close()
-                self._client = None
-
-    async def aclose(self) -> None:
-        self.close()
-        if self._aclient is not None:
-            client, self._aclient, self._aclient_loop = self._aclient, None, None
-            await client.aclose()
 
     def _record_usage(self, data: dict) -> None:
         self.usage.add(requests=1)

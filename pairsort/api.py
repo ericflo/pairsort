@@ -650,7 +650,7 @@ def sort_dataframe(
     rank_col: str = "pairsort_rank",
     return_result: bool = False,
     **sort_kwargs,
-):
+) -> Any:
     """Sort a Pandas DataFrame, Polars DataFrame, or list of dicts with zero extra dependencies.
 
     Attaches calibrated ``score_col`` (``P(best)``) and 1-based ``rank_col`` columns
@@ -765,6 +765,10 @@ class Sorter:
     def focus_top_k(self, k: int) -> "Sorter":
         """Focus active pair selection on the top-k boundary."""
         return self.option(focus_top_k=int(k))
+
+    def stop_confidence(self, conf: float) -> "Sorter":
+        """Stop early once Laplace posterior separation of the top-k items reaches ``conf`` (e.g. 0.95)."""
+        return self.option(stop_confidence=float(conf))
 
     def norm(self, name: str) -> "Sorter":
         """Per-dimension normalization before blending: 'z', 'rankgauss', or 'none'."""

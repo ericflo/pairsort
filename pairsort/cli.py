@@ -1,10 +1,13 @@
 """pairsort command line.
 
     pairsort sort ITEMS [--objective ...] [--preset papers | --dim NAME="QUESTION" ...]
-    pairsort judge --a TEXT --b TEXT --question Q
+    pairsort insert RESULT.json NEW_ITEMS QUESTION...
+    pairsort compare A B [QUESTION]
     pairsort calibrate LABELED.json --out profile.json
     pairsort eval --synthetic | --data LABELED.json
-    pairsort backends
+    pairsort backends [--leaderboard]
+    pairsort estimate N_ITEMS
+    pairsort mcp
     pairsort serve --backend openrouter
     pairsort demo
 """
@@ -128,9 +131,10 @@ def _common(p, backend=True):
     if backend:
         g = p.add_argument_group("judge backend")
         g.add_argument("--judge", "--backend", dest="backend", default="openrouter",
-                       help="openrouter (Jev) | llm[:MODEL] | openai[:MODEL] | anthropic[:MODEL] | gemini[:MODEL] | "
-                            "deepseek | groq | cerebras | together | fireworks | xai | mistral | ollama[:MODEL] | "
-                            "vllm | sglang | openai-compat:URL#MODEL | jury:A+B | typesafe | jev-wire:URL | hf:REPO")
+                       help="openrouter (Jev) | fastino (GLiDE) | llm[:MODEL] | openai[:MODEL] | anthropic[:MODEL] | "
+                            "gemini[:MODEL] | deepseek | groq | cerebras | together | fireworks | xai | mistral | "
+                            "ollama[:MODEL] | vllm | sglang | openai-compat:URL#MODEL | jury:A+B | "
+                            "karpo | strands | d3 | meteor | typesafe | jev-wire:URL | hf:REPO")
         g.add_argument("--model", default=None,
                        help=f"model id (default: Jev = {DEFAULT_MODEL}; a non-Jev id selects the generic LLM fallback judge)")
         g.add_argument("--no-fallback", action="store_true",
@@ -143,6 +147,59 @@ def _common(p, backend=True):
 
 
 # ----------------------------------------------------------------------------
+def _render_result(res, args, objective: str = "") -> int:
+    if getattr(args, "json", None):
+        res.save(args.json)
+    if getattr(args, "audit", None):
+        with open(args.audit, "w", encoding="utf-8") as f:
+            for row in res.audit:
+                f.write(json.dumps(row) + "\n")
+    fmt = getattr(args, "format", "table")
+    top = getattr(args, "top", None)
+    if fmt == "json":
+        print(res.to_json(indent=2))
+        return 0
+    rows = res.rows()[:top] if top else res.rows()
+    ranked = res.ranked[:top] if top else res.ranked
+    if fmt == "jsonl":
+        by_id = {it.id: it.text for it in res.items}
+        for r in rows:
+            print(json.dumps({**r, "text": by_id[r["id"]]}, ensure_ascii=False))
+        return 0
+    if fmt == "csv":
+        import csv as _csv
+        import io as _io
+
+        by_id = {it.id: it.text for it in res.items}
+        buf = _io.StringIO()
+        fields = ["rank", "id", "fused"] + list(res.dims) + ["text"]
+        writer = _csv.DictWriter(buf, fieldnames=fields)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({**{f: r.get(f) for f in fields if f != "text"}, "text": by_id[r["id"]]})
+        print(buf.getvalue(), end="")
+        return 0
+    if fmt == "markdown":
+        print(res.markdown(top=top))
+        return 0
+    if fmt == "ids":
+        print("\n".join(it.id for it in ranked))
+        return 0
+    if fmt == "text":
+        print("\n".join(it.text for it in ranked))
+        return 0
+    if getattr(args, "quiet", False):
+        print(res.table(top=top) if not top else "\n".join(f"{n + 1}. {it.text}" for n, it in enumerate(ranked)))
+        return 0
+    print()
+    if objective:
+        print(f"\033[1mObjective:\033[0m {objective}\n")
+    print(res.table(top=top))
+    print()
+    _summary(res)
+    return 0
+
+
 def cmd_sort(args) -> int:
     items, extra = _read_items(args.items)
     objective = args.objective or extra.get("objective", "")
@@ -165,7 +222,8 @@ def cmd_sort(args) -> int:
         sorter = PairSorter(
             backend, dims, objective,
             coupling=args.coupling, pair_strategy=args.pair_strategy, max_pairs=budget,
-            focus_top_k=args.focus_top_k, adaptive=args.adaptive, tau_threshold=args.tau_threshold,
+            focus_top_k=args.focus_top_k, stop_confidence=args.stop_confidence,
+            adaptive=args.adaptive, tau_threshold=args.tau_threshold,
             patience=args.patience, batch_size=args.batch_size, both_orders=not args.one_order,
             state_mode=args.state_mode, profile=profile, norm=args.norm, fusion=args.fusion,
             meta_top_m=args.top_m, tau=args.tau, delta=args.delta, seed=args.seed, progress=_progress(args.quiet),
@@ -173,54 +231,37 @@ def cmd_sort(args) -> int:
         res = sorter.sort(items)
     finally:
         backend.close()
-    if args.json:
-        Path(args.json).write_text(res.to_json(indent=2) + "\n", encoding="utf-8")
-    if args.audit:
-        with open(args.audit, "w", encoding="utf-8") as f:
-            for row in res.audit:
-                f.write(json.dumps(row) + "\n")
-    if args.format == "json":
-        print(res.to_json(indent=2))
-        return 0
-    rows = res.rows()[: args.top] if args.top else res.rows()
-    ranked = res.ranked[: args.top] if args.top else res.ranked
-    if args.format == "jsonl":
-        by_id = {it.id: it.text for it in res.items}
-        for r in rows:
-            print(json.dumps({**r, "text": by_id[r["id"]]}, ensure_ascii=False))
-        return 0
-    if args.format == "csv":
-        import csv as _csv
-        import io as _io
+    return _render_result(res, args, objective=objective)
 
-        by_id = {it.id: it.text for it in res.items}
-        buf = _io.StringIO()
-        fields = ["rank", "id", "fused"] + list(res.dims) + ["text"]
-        writer = _csv.DictWriter(buf, fieldnames=fields)
-        writer.writeheader()
-        for r in rows:
-            writer.writerow({**{f: r.get(f) for f in fields if f != "text"}, "text": by_id[r["id"]]})
-        print(buf.getvalue(), end="")
-        return 0
-    if args.format == "markdown":
-        print(res.markdown(top=args.top))
-        return 0
-    if args.format == "ids":
-        print("\n".join(it.id for it in ranked))
-        return 0
-    if args.format == "text":
-        print("\n".join(it.text for it in ranked))
-        return 0
-    if args.quiet:
-        print(res.table(top=args.top) if not args.top else "\n".join(f"{n + 1}. {it.text}" for n, it in enumerate(ranked)))
-        return 0
-    print()
-    if objective:
-        print(f"\033[1mObjective:\033[0m {objective}\n")
-    print(res.table(top=args.top))
-    print()
-    _summary(res)
-    return 0
+
+def cmd_insert(args) -> int:
+    from .sorter import SortResult
+
+    base_path = Path(args.result)
+    if not base_path.exists():
+        raise SystemExit(f"error: no such result file: {base_path}")
+    existing = SortResult.load(base_path)
+    new_items, extra = _read_items(args.new_items)
+    objective = args.objective if args.objective is not None else (extra.get("objective") or existing.config.get("objective", ""))
+    dims = _dims(args, extra)
+    profile = Profile.load(args.profile) if args.profile else None
+    backend = _backend(args)
+    try:
+        sorter = PairSorter(
+            backend, dims, objective,
+            coupling=args.coupling or existing.config.get("coupling", "auto"),
+            norm=args.norm or existing.config.get("norm", "z"),
+            both_orders=(not args.one_order) if args.one_order else bool(existing.config.get("both_orders", True)),
+            profile=profile,
+            seed=args.seed,
+            progress=_progress(args.quiet),
+        )
+        res = sorter.insert(existing, new_items, pairs_per_item=args.pairs_per_item)
+    finally:
+        backend.close()
+    if args.out:
+        res.save(args.out)
+    return _render_result(res, args, objective=objective)
 
 
 def _summary(res) -> None:
@@ -303,14 +344,8 @@ def cmd_judge(args) -> int:
 
 
 def cmd_calibrate(args) -> int:
-    import numpy as np
-
-    from .blend import LinearBlend
-    from .calibrate import apply_temperature, ece, fit_temperature
-    from .couple import couple
-    from .eval import pair_records
+    from .calibrate import calibrate_profile
     from .io import labels_of, load_items
-    from .pairwise import PairwiseMatrix
 
     items, extra = load_items(args.data)
     if not args.dim and not args.preset and not (extra.get("questions") or extra.get("dimensions") or extra.get("preset")):
@@ -318,31 +353,37 @@ def cmd_calibrate(args) -> int:
     dims = _dims(args, extra)
     backend = _backend(args)
     try:
-        res = PairSorter(backend, dims, args.objective or extra.get("objective", ""), pair_strategy="round_robin",
-                         progress=_progress(args.quiet)).sort(items)
+        res = PairSorter(
+            backend,
+            dims,
+            args.objective or extra.get("objective", ""),
+            pair_strategy="round_robin",
+            progress=_progress(args.quiet),
+        ).sort(items)
     finally:
         backend.close()
-    prof = Profile(meta={"backend": backend.describe(), "data": str(args.data), "k": len(items)})
-    coupled = {}
-    for d in [x.name for x in dims]:
-        t = labels_of(items, d)
-        rec = pair_records(res, d)
-        valid_rec = [r for r in rec if np.isfinite(t[r[0]]) and np.isfinite(t[r[1]]) and t[r[0]] != t[r[1]]]
-        p = np.array([r[4] for r in valid_rec], dtype=float)
-        y = np.array([t[r[0]] > t[r[1]] for r in valid_rec], dtype=float)
-        T = fit_temperature(p, y)
-        prof.temperatures[d] = T
-        print(f"{d:<14} T={T:5.2f}   ECE {ece(p, y):.3f} -> {ece(apply_temperature(p, T), y):.3f}   ({len(p)} labeled pairs)")
-        m = PairwiseMatrix(len(items))
-        for i, j, _, _, ps in rec:
-            m.add(i, j, float(apply_temperature(ps, T)))
-        coupled[d] = couple(m, "bt")
+    labels_by_dim = {x.name: labels_of(items, x.name) for x in dims}
     overall = labels_of(items, "overall")
-    if int(np.isfinite(overall).sum()) >= 2:
-        blend = LinearBlend().fit_pairwise(coupled, [x.name for x in dims], overall)
-        prof.blend_weights = blend.weights
-        print("blend weights (Option A, logistic regression on overall labels): "
-              + ", ".join(f"{d}={w:.2f}" for d, w in blend.weights.items()))
+    prof, report = calibrate_profile(
+        res,
+        labels_by_dim,
+        overall=overall,
+        cv_folds=args.cv_folds,
+        meta={"backend": backend.describe(), "data": str(args.data), "k": len(items)},
+    )
+    for d, st in report["per_dim"].items():
+        r_ece = st["raw"]["ece"]
+        cv_ece = st["calibrated_cv"]["ece"]
+        cv_aece = st["calibrated_cv"]["adaptive_ece"]
+        print(
+            f"{d:<14} T={st['T']:5.2f}   ECE {r_ece:.3f} -> {cv_ece:.3f} "
+            f"(CV adaptive={cv_aece:.3f}, {st['n_pairs']} labeled pairs)"
+        )
+    if prof.blend_weights:
+        print(
+            "blend weights (Option A, logistic regression on overall labels): "
+            + ", ".join(f"{d}={w:.2f}" for d, w in prof.blend_weights.items())
+        )
     prof.save(args.out)
     print(f"wrote {args.out}")
     return 0
@@ -582,6 +623,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--batch-size", type=int, default=None, help="pairs per round (default ~K/2)")
     g.add_argument("--focus-top-k", type=int, default=None, metavar="K",
                    help="focus active scheduling on identifying and ordering the top K items")
+    g.add_argument("--stop-confidence", type=float, default=None, metavar="CONF",
+                   help="stop early once Laplace top-k separation confidence reaches CONF (e.g. 0.95)")
     g = s.add_argument_group("coupling + fusion")
     g.add_argument("--coupling", default="auto", choices=["auto", "pkpd", "bt", "wlw"],
                    help="auto = PKPD Eq.7 if complete and K<=12, else Bradley-Terry (wlw = Wu-Lin-Weng)")
@@ -603,6 +646,31 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--dry-run", action="store_true", help="print the call estimate and exit")
     _common(s)
     s.set_defaults(fn=cmd_sort)
+
+    ins = sub.add_parser(
+        "insert",
+        help="incrementally insert new items into a saved SortResult JSON in O(M log K) pairs",
+        formatter_class=_Fmt,
+        description='  pairsort insert board.json new_items.txt "Which is more urgent?" --out board.json',
+    )
+    ins.add_argument("result", help="existing SortResult JSON saved with `pairsort sort --json` or `res.save()`")
+    ins.add_argument("new_items", help="new items: .txt, .csv, .jsonl, .json, or '-' for stdin")
+    ins.add_argument("questions", nargs="*", metavar="QUESTION", help="same pairwise question(s) used for RESULT")
+    ins.add_argument("--objective", default=None, help="override task objective (default: from RESULT)")
+    ins.add_argument("--preset", default=None, choices=sorted(PRESETS), help="built-in question preset")
+    ins.add_argument("--dim", action="append", metavar='[NAME=]QUESTION', help=argparse.SUPPRESS)
+    ins.add_argument("--pairs-per-item", type=int, default=None, help="comparisons per new item (default ~ceil(log2 K)+2)")
+    ins.add_argument("--coupling", default=None, choices=["auto", "pkpd", "bt", "wlw"])
+    ins.add_argument("--norm", default=None, choices=["z", "rankgauss", "none"])
+    ins.add_argument("--profile", help="optional calibration profile JSON")
+    ins.add_argument("--one-order", action="store_true", help="ask each new pair in one order only")
+    ins.add_argument("--seed", type=int, default=0)
+    ins.add_argument("--top", type=int, default=None, help="only show the best N")
+    ins.add_argument("--format", default="table", choices=["table", "text", "ids", "json", "jsonl", "csv", "markdown"])
+    ins.add_argument("--out", "--json", dest="out", metavar="FILE", help="write the updated SortResult JSON here")
+    ins.add_argument("--audit", metavar="FILE", help="write the audit log as JSONL")
+    _common(ins)
+    ins.set_defaults(fn=cmd_insert)
 
     cp = sub.add_parser("compare", help="P(A is better than B), asked both ways", formatter_class=_Fmt,
                         description='  pairsort compare "first draft" "second draft" "Which is clearer?"')
@@ -629,6 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--objective")
     c.add_argument("--preset", default=None, choices=sorted(PRESETS), help="question preset (default: from data file, else papers)")
     c.add_argument("--dim", action="append", metavar='NAME="QUESTION"')
+    c.add_argument("--cv-folds", type=int, default=2, help="item-level CV folds for honest out-of-fold ECE reporting")
     _common(c)
     c.set_defaults(fn=cmd_calibrate)
 

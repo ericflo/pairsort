@@ -192,15 +192,22 @@ def _safe_float(v, default: float = 0.0) -> float:
 
 def parse_answer(ans: dict, options) -> dict[str, float]:
     """Extract ``{option: prob}`` from a Choice answer (tolerates variants)."""
-    probs = ans.get("probabilities") or ans.get("probs")
+    if not isinstance(ans, dict):
+        return {k: 1.0 / max(1, len(options)) for k in options}
+    probs = ans.get("probabilities") or ans.get("probs") or ans.get("distribution") or ans.get("scores")
     if isinstance(probs, dict):
         return {k: _safe_float(probs.get(k, 0.0)) for k in options}
     if isinstance(probs, list):  # list aligned with option order
         return {k: _safe_float(p) for k, p in zip(options, probs)}
-    choice = ans.get("choice")
-    conf = min(max(_safe_float(ans.get("confidence"), 1.0), 0.0), 1.0)
-    rest = (1.0 - conf) / max(1, len(options) - 1)
-    return {k: (conf if k == choice else rest) for k in options}
+    if "choice" in ans:
+        choice = ans.get("choice")
+        conf = min(max(_safe_float(ans.get("confidence"), 1.0), 0.0), 1.0)
+        rest = (1.0 - conf) / max(1, len(options) - 1)
+        return {k: (conf if k == choice else rest) for k in options}
+    # Direct {option: probability} mapping returned by several open SystemOne engines.
+    if any(k in ans for k in options):
+        return {k: _safe_float(ans.get(k, 0.0)) for k in options}
+    return {k: 1.0 / max(1, len(options)) for k in options}
 
 
 class TypeSafeJevJudge(JevWireJudge):

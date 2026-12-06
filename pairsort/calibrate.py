@@ -16,17 +16,19 @@ import math
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from typing import Any
+
 import numpy as np
 
 from .pairwise import clip
 
 
-def logit(p, eps: float = 1e-6):
+def logit(p, eps: float = 1e-6) -> np.ndarray:
     p = np.clip(np.asarray(p, dtype=float), eps, 1.0 - eps)
     return np.log(p) - np.log1p(-p)
 
 
-def sigmoid(x):
+def sigmoid(x) -> np.ndarray | float:
     """Overflow-safe logistic sigmoid."""
     x = np.asarray(x, dtype=float)
     pos = x >= 0
@@ -44,13 +46,13 @@ def _check_temperature(T: float) -> float:
     return T
 
 
-def apply_temperature(p, T: float):
+def apply_temperature(p, T: float) -> np.ndarray | float:
     """Temperature-scale binary probabilities."""
     T = _check_temperature(T)
     return sigmoid(logit(p) / T)
 
 
-def apply_temperature_multi(p, T: float):
+def apply_temperature_multi(p, T: float) -> np.ndarray:
     """Temperature-scale a categorical distribution (last axis)."""
     T = _check_temperature(T)
     lp = np.log(np.clip(np.asarray(p, dtype=float), 1e-12, 1.0)) / T
@@ -283,3 +285,125 @@ class Profile:
         known = {f.name for f in fields(cls)}
         filtered = {k: v for k, v in data.items() if k in known}
         return cls(**filtered)
+
+
+def calibrate_profile(
+    result,
+    labels_by_dim: dict[str, Any],
+    overall=None,
+    *,
+    cv_folds: int = 2,
+    seed: int = 0,
+    meta: dict | None = None,
+) -> tuple[Profile, dict[str, Any]]:
+    """Fit per-dimension temperatures & blend weights with honest out-of-fold CV diagnostics.
+
+    Parameters
+    ----------
+    result: a :class:`~pairsort.sorter.SortResult` (typically from a round-robin run).
+    labels_by_dim: mapping ``{dim_name: array_of_K_truth_values}`` (NaNs allowed).
+    overall: optional array of K overall ground-truth values for fitting Option-A blend weights.
+    cv_folds: item-level folds for out-of-fold ECE / NLL / Brier reporting (default 2).
+
+    Returns ``(Profile, report)``.
+    """
+    from .blend import LinearBlend
+    from .couple import couple
+    from .pairwise import PairwiseMatrix
+
+    K = len(result.items)
+    idx_map = {it.id: n for n, it in enumerate(result.items)}
+    rng = np.random.default_rng(seed)
+    n_folds = max(2, min(int(cv_folds), K)) if K >= 4 else 1
+    fold_of = np.zeros(K, dtype=int)
+    if n_folds > 1:
+        perm = rng.permutation(K)
+        for rank_pos, item_idx in enumerate(perm):
+            fold_of[item_idx] = rank_pos % n_folds
+
+    prof = Profile(meta=dict(meta or {"k": K, "backend": result.config.get("backend")}))
+    report: dict[str, Any] = {"cv_folds": n_folds, "per_dim": {}, "blend_weights": {}}
+    coupled = {}
+
+    def _to_label_array(raw) -> np.ndarray:
+        if raw is None:
+            return np.full(K, np.nan, dtype=float)
+        if isinstance(raw, dict):
+            arr = np.full(K, np.nan, dtype=float)
+            for item_id, val in raw.items():
+                if item_id in idx_map and val is not None:
+                    arr[idx_map[item_id]] = float(val)
+            return arr
+        return np.asarray(raw, dtype=float)
+
+    for d in result.dims:
+        # Prefer raw symmetrized probabilities from audit log, falling back to matrix P.
+        recs: list[tuple[int, int, float]] = []
+        for a in result.audit:
+            if a.get("stage") == "pair" and a.get("dim") == d and a["a"] in idx_map and a["b"] in idx_map:
+                recs.append((idx_map[a["a"]], idx_map[a["b"]], float(a["p_sym"])))
+        if not recs:
+            m_orig = result.matrices[d]
+            iu, ju = np.where(np.triu(m_orig.observed, 1))
+            for i, j in zip(iu.tolist(), ju.tolist()):
+                recs.append((i, j, float(m_orig.P[i, j])))
+
+        t = _to_label_array(labels_by_dim.get(d))
+        valid_recs = [(i, j, p) for i, j, p in recs if np.isfinite(t[i]) and np.isfinite(t[j]) and t[i] != t[j]]
+        p_all = np.array([p for _, _, p in valid_recs], dtype=float)
+        y_all = np.array([float(t[i] > t[j]) for i, j, _ in valid_recs], dtype=float)
+        T_all = fit_temperature(p_all, y_all)
+        prof.temperatures[d] = T_all
+
+        # Out-of-fold calibrated predictions (items split into disjoint folds so no pair leaks).
+        if n_folds > 1 and len(valid_recs) > 0:
+            fold_T: dict[int, float] = {}
+            for f in range(n_folds):
+                tr = [(i, j, p) for i, j, p in valid_recs if fold_of[i] != f and fold_of[j] != f]
+                fold_T[f] = fit_temperature([p for _, _, p in tr], [float(t[i] > t[j]) for i, j, _ in tr]) if tr else T_all
+            p_cv = np.array(
+                [
+                    float(
+                        apply_temperature(
+                            p,
+                            fold_T[int(fold_of[i])]
+                            if fold_of[i] == fold_of[j]
+                            else math.sqrt(fold_T[int(fold_of[i])] * fold_T[int(fold_of[j])]),
+                        )
+                    )
+                    for i, j, p in valid_recs
+                ],
+                dtype=float,
+            )
+        else:
+            p_cv = np.asarray(apply_temperature(p_all, T_all), dtype=float) if len(p_all) else np.empty(0, dtype=float)
+
+        report["per_dim"][d] = {
+            "T": T_all,
+            "n_pairs": len(valid_recs),
+            "raw": {
+                "ece": ece(p_all, y_all) if len(p_all) else float("nan"),
+                "adaptive_ece": adaptive_ece(p_all, y_all) if len(p_all) else float("nan"),
+                "nll": nll(p_all, y_all) if len(p_all) else float("nan"),
+                "brier": brier(p_all, y_all) if len(p_all) else float("nan"),
+            },
+            "calibrated_cv": {
+                "ece": ece(p_cv, y_all) if len(p_cv) else float("nan"),
+                "adaptive_ece": adaptive_ece(p_cv, y_all) if len(p_cv) else float("nan"),
+                "nll": nll(p_cv, y_all) if len(p_cv) else float("nan"),
+                "brier": brier(p_cv, y_all) if len(p_cv) else float("nan"),
+            },
+        }
+
+        m_cal = PairwiseMatrix(K)
+        for i, j, p_sym in recs:
+            m_cal.add(i, j, float(apply_temperature(p_sym, T_all)))
+        coupled[d] = couple(m_cal, "bt")
+
+    if overall is not None:
+        ov = _to_label_array(overall)
+        if int(np.isfinite(ov).sum()) >= 2:
+            blend = LinearBlend().fit_pairwise(coupled, list(result.dims), ov)
+            prof.blend_weights = blend.weights or {}
+            report["blend_weights"] = dict(prof.blend_weights)
+    return prof, report

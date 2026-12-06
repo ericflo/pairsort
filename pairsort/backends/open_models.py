@@ -49,9 +49,9 @@ class ModelSpec:
 # Use `fetch_decision_index()` / `pairsort backends --leaderboard` for live rankings.
 REGISTRY: list[ModelSpec] = [
     ModelSpec("reax-1.4", "decisionmodels/REAX-1.4", "88.6B", "Multi-backbone ensemble (Gemma-4 + Qwen3.5), MIT engine", "jev-wire:URL", "Decision Index #1 (74.8 Full); serve via REAX Engine `/v1/systemone`"),
-    ModelSpec("karpo-31b", "MachinePulseAI/karpo-decision-31B", "31.3B", "Gemma-4-31B full fine-tune (Apache-2.0)", "jev-wire:URL", "Decision Index #3 (73.9 Full); self-host or platform.karpo.ai"),
+    ModelSpec("karpo-31b", "MachinePulseAI/karpo-decision-31B", "31.3B", "Gemma-4-31B full fine-tune (Apache-2.0)", "karpo", "Decision Index #3 (73.9 Full); `karpo_decision` in-process, `jev-wire:URL`, or platform.karpo.ai"),
     ModelSpec("glide-27b", "fastino/GLiDE-27B", "26.1B", "Qwen3.8-27B single-pass calibrated decision model", "fastino", "Decision Index #5 (73.4 Full); hosted `api.fastino.ai/v1/systemone` (FASTINO_API_KEY) or self-host"),
-    ModelSpec("strands-31b", "StrandsAgents/strands-decider-31B-gemma4-v2-2611", "31.3B", "Gemma-4-31B decision model (`pip install strands-decider`)", "jev-wire:URL", "Decision Index #9 (72.1 Full); also 26B-A4B MoE variant"),
+    ModelSpec("strands-31b", "StrandsAgents/strands-decider-31B-gemma4-v2-2611", "31.3B", "Gemma-4-31B decision model (`pip install strands-decider`)", "strands", "Decision Index #9 (72.1 Full); `strands-decider` in-process or `strands-decider serve` + `jev-wire`"),
     ModelSpec("d3-ultra", "vllm-sr/d3-ultra", "26.1B", "Decision 3.0 multimodal System One model (Apache-2.0)", "d3:ultra", "Decision Index #21 (70.2 Full); in-process `AutoModel(..., trust_remote_code=True).system_one()` or free API"),
     ModelSpec("nimble-27b", "bespokelabs/Nimble-v4-max", "27B", "Bespoke Labs calibrated decision model", "jev-wire:URL", "Decision Index #23 (70.0 Full)"),
     ModelSpec("decider-31b", "Mapika/decider-31b", "31B NVFP4", "Gemma-4-31B multimodal System One (Apache-2.0)", "decider:Mapika/decider-31b", "in-process via `decider.infer.Decider`, or `decider.serve_vllm` + `jev-wire`"),
@@ -129,7 +129,10 @@ class InProcessSystemOne(JudgeBackend):
         wire = {k: q.to_wire() for k, q in questions.items()}
         res = self._fn(state, wire)
         self.usage.add(requests=1)
-        answers = res.get("answers", res) if isinstance(res, dict) else res
+        if isinstance(res, dict):
+            answers = res.get("answers") or res.get("decisions") or res.get("results") or res
+        else:
+            answers = res
         return {k: parse_answer(answers[k], q.options) for k, q in questions.items()}
 
 
@@ -170,6 +173,50 @@ def meteor_judge(path: str | None = None, *, device: str | None = None, cache_di
         kw["device"] = device
     model = mod.Meteor(**kw) if kw else mod.Meteor()
     return InProcessSystemOne(model.decide, f"meteor:{path or 'default'}", cache_dir)
+
+
+def karpo_judge(
+    repo: str = "MachinePulseAI/karpo-decision-31B",
+    *,
+    device: str = "cuda",
+    cache_dir=None,
+) -> InProcessSystemOne:
+    """MachinePulse karpo-decision-31B (Decision Index #3, Apache-2.0) in process."""
+    from pathlib import Path
+
+    mod = _need(
+        "karpo_decision.decider",
+        'pip install "karpo-decision @ git+https://github.com/machinepulse-ai/karpo-decision"',
+    )
+    path = repo
+    if not Path(repo).exists():
+        hub = _need("huggingface_hub", "pip install huggingface_hub")
+        path = hub.snapshot_download(repo)
+    decider = mod.Decider.from_pretrained(path, device=device)
+
+    def fn(state, questions):
+        return decider.decide({"state": state, "questions": questions})
+
+    return InProcessSystemOne(fn, f"karpo:{repo}", cache_dir)
+
+
+def strands_judge(
+    repo: str = "StrandsAgents/strands-decider-31B-gemma4-v2-2611",
+    *,
+    device: str = "cuda",
+    cache_dir=None,
+) -> InProcessSystemOne:
+    """Strands Agents Decider v2 (Decision Index #9) via ``pip install strands-decider``."""
+    core = _need("strands_decider.core", "pip install strands-decider")
+    decision = _need("strands_decider.decision", "pip install strands-decider")
+    engine = decision.load_decision_engine(repo, device=device)
+
+    def fn(state, questions):
+        req = core.Request.model_validate({"state": state, "questions": questions})
+        resp = engine.evaluate(req)
+        return resp.model_dump() if hasattr(resp, "model_dump") else resp
+
+    return InProcessSystemOne(fn, f"strands:{repo}", cache_dir)
 
 
 def laya_judge(cache_dir=None, model: str | None = None) -> InProcessSystemOne:

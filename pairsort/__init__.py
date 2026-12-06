@@ -47,7 +47,7 @@ from .backends import (
     make_backend,
 )
 from .blend import LinearBlend
-from .calibrate import Profile, adaptive_ece, apply_temperature, ece, fit_temperature
+from .calibrate import Profile, adaptive_ece, apply_temperature, calibrate_profile, ece, fit_temperature
 from .couple import Coupled, bradley_terry, couple, pkpd, wlw
 from .pairwise import PairwiseMatrix, clip, position_bias, symmetrize
 from .sorter import PAPER_DIMENSIONS, Dimension, Item, PairSorter, SortResult
@@ -85,6 +85,7 @@ __all__ = [
     "Profile",
     "adaptive_ece",
     "apply_temperature",
+    "calibrate_profile",
     "ece",
     "fit_temperature",
     "Coupled",

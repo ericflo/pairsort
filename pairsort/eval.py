@@ -51,7 +51,7 @@ def _rel(p, y, n_bins=10) -> dict:
             "counts": r.counts.tolist(), "ece": r.ece}
 
 
-def pair_records(result, dim: str):
+def pair_records(result, dim: str) -> list[tuple[int, int, float, float, float]]:
     """(i, j, q_ab, q_ba, p_sym) for every judged pair in one dimension."""
     idx = {it.id: n for n, it in enumerate(result.items)}
     out = []
@@ -107,7 +107,7 @@ def _matrix(records, k, T=1.0):
 # synthetic world
 
 
-def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 0.2), prefix: str = "s"):
+def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 0.2), prefix: str = "s") -> tuple[list[Item], dict, dict, np.ndarray, np.ndarray]:
     """K items with 3 correlated latent dimensions; overall = w_true . latent."""
     rng = np.random.default_rng(seed)
     g = rng.normal(size=k)
@@ -119,7 +119,7 @@ def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 
     return items, latent, ov, lat, overall
 
 
-def sampled_outcomes(lat, seed: int = 0):
+def sampled_outcomes(lat, seed: int = 0) -> np.ndarray:
     """Stochastic 'human preference' labels per dimension: for each pair,
     y_ij ~ Bernoulli(sigmoid(x_i - x_j)). Calibration is measured against these
     (a perfectly calibrated judge reports exactly sigmoid(x_i - x_j))."""
@@ -134,7 +134,7 @@ def sampled_outcomes(lat, seed: int = 0):
     return Y
 
 
-def synthetic_judge(latent, overall, seed=0, **kw):
+def synthetic_judge(latent, overall, seed=0, **kw) -> SyntheticJudge:
     return SyntheticJudge(latent, {d.name: d.question for d in PAPER_DIMENSIONS}, overall=overall, seed=seed, **kw)
 
 

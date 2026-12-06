@@ -42,7 +42,7 @@ from pathlib import Path
 import numpy as np
 
 from .calibrate import sigmoid
-from .couple import bradley_terry
+from .couple import Coupled, bradley_terry
 from .metrics import kendall_tau, spearman
 from .pairwise import PairwiseMatrix
 
@@ -162,7 +162,7 @@ def judge_prob(judge: dict, dim: str, a: str, b: str) -> float | None:
     return float(sigmoid(float(ls[a]) - float(ls[b])))
 
 
-def human_bt(votes: list[Vote], ids: list[str]):
+def human_bt(votes: list[Vote], ids: list[str]) -> tuple[Coupled, PairwiseMatrix]:
     """Bradley–Terry fit to human votes over ``ids`` (light prior)."""
     idx = {s: n for n, s in enumerate(ids)}
     m = PairwiseMatrix(len(ids))

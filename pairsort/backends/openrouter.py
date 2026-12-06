@@ -232,7 +232,7 @@ class FallbackJudge(JudgeBackend):
                 return self.fallback.system_one(p_state, p_qs, _allow_pool=_allow_pool)
             return self.fallback.system_one(state, questions, _allow_pool=_allow_pool)
 
-    def system_one_many(self, requests):
+    def system_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
             return [self.system_one(s, q) for s, q in requests]
         if self.active is self.primary:
@@ -243,7 +243,7 @@ class FallbackJudge(JudgeBackend):
             return [first] + self.active.system_one_many(rest_reqs)
         return self.active.system_one_many(requests)
 
-    async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None):
+    async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
         cur = self.active
         try:
             return await cur.asystem_one(state, questions, _sem=_sem)
@@ -257,7 +257,7 @@ class FallbackJudge(JudgeBackend):
                 return await self.fallback.asystem_one(p_state, p_qs, _sem=_sem)
             return await self.fallback.asystem_one(state, questions, _sem=_sem)
 
-    async def asystem_one_many(self, requests):
+    async def asystem_one_many(self, requests) -> list[dict[str, dict[str, float]]]:
         if len(requests) <= 1:
             return [await self.asystem_one(s, q) for s, q in requests]
         if self.active is self.primary:

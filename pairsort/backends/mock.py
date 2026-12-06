@@ -63,7 +63,7 @@ class SyntheticJudge(JudgeBackend):
         self._rng = np.random.default_rng(seed)
 
     @property
-    def cache_id(self):
+    def cache_id(self) -> str:
         return f"synthetic:{self.seed}"
 
     def _dim(self, instructions) -> str | None:

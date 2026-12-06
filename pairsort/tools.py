@@ -65,6 +65,12 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                     "minimum": 1,
                     "description": "Focus active comparison budget on identifying and ordering the top K items.",
                 },
+                "stop_confidence": {
+                    "type": "number",
+                    "exclusiveMinimum": 0.5,
+                    "exclusiveMaximum": 1.0,
+                    "description": "Optional Bayesian separation confidence in (0.5, 1) for statistical early stopping (e.g. 0.95).",
+                },
                 "top": {
                     "type": "integer",
                     "minimum": 1,
@@ -286,7 +292,7 @@ def dispatch_tool(
         judge = args.get("judge", default_judge)
         max_cost = args.get("max_cost_usd", default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
-        for opt in ("focus_top_k", "coupling", "both_orders"):
+        for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:
                 extra_kw[opt] = args[opt]
         res = sort(
@@ -331,7 +337,7 @@ async def adispatch_tool(
         judge = args.get("judge", default_judge)
         max_cost = args.get("max_cost_usd", default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
-        for opt in ("focus_top_k", "coupling", "both_orders"):
+        for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:
                 extra_kw[opt] = args[opt]
         res = await asort(

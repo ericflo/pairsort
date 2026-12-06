@@ -296,7 +296,7 @@ def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta
 
 
 def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
-               meta_temperature: float = 2.0):
+               meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Option B. Returns (new fused Coupled, MetaResult)."""
     order = list(fused.order[: min(top_m, len(items))])
     if len(order) < 2:
@@ -313,7 +313,7 @@ def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: 
 
 
 async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
-                      meta_temperature: float = 2.0):
+                      meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Async counterpart to :func:`meta_judge`."""
     order = list(fused.order[: min(top_m, len(items))])
     if len(order) < 2:
@@ -466,7 +466,7 @@ def pairwise_meta(
     fused: Coupled,
     pairs: list[tuple[int, int]],
     meta_weight: float = 3.0,
-):
+) -> tuple[Coupled, MetaResult, list[dict]]:
     """Option C. Returns (re-coupled Coupled, MetaResult, audit rows)."""
     if not pairs:
         return fused, MetaResult("pairwise-meta"), []
@@ -484,7 +484,7 @@ async def apairwise_meta(
     fused: Coupled,
     pairs: list[tuple[int, int]],
     meta_weight: float = 3.0,
-):
+) -> tuple[Coupled, MetaResult, list[dict]]:
     """Async counterpart to :func:`pairwise_meta`."""
     if not pairs:
         return fused, MetaResult("pairwise-meta"), []
@@ -565,14 +565,14 @@ def _referee_post(items, ans: dict, info: dict, n_pick: int):
     return picks, verdict
 
 
-def referee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int):
+def referee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int) -> tuple[list[tuple[int, int]], dict]:
     """One referee call. Returns (chosen pairs, verdict dict for the audit log)."""
     state, options, info = _referee_prep(objective, items, fused, candidates, asked, total, history)
     ans = backend.system_one(state, {"referee": Choice(REFEREE_QUESTION, options)})["referee"]
     return _referee_post(items, ans, info, n_pick)
 
 
-async def areferee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int):
+async def areferee(backend, objective, items, fused: Coupled, candidates, asked, total: int, history, n_pick: int) -> tuple[list[tuple[int, int]], dict]:
     """Async counterpart to :func:`referee`."""
     state, options, info = _referee_prep(objective, items, fused, candidates, asked, total, history)
     ans = (await backend.asystem_one(state, {"referee": Choice(REFEREE_QUESTION, options)}))["referee"]

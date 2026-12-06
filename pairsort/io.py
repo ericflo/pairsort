@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+from typing import Any
 
 from .sorter import Item
 
@@ -69,7 +70,7 @@ def load_items(path) -> tuple[list[Item], dict]:
     return items, extra
 
 
-def labels_of(items: list[Item], key: str):
+def labels_of(items: list[Item], key: str) -> Any:
     """Ground-truth label vector for ``key`` (e.g. a dimension or "overall")."""
     import numpy as np
 

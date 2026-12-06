@@ -73,7 +73,7 @@ class Coupled:
         r[self.order] = np.arange(len(self.posterior))
         return r
 
-    def implied(self, i=None, j=None):
+    def implied(self, i=None, j=None) -> np.ndarray | float:
         """Coupled pairwise probabilities ``P_i / (P_i + P_j)``."""
         ls = self.log_strength
         if i is not None and j is not None:

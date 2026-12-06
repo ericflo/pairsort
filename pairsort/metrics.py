@@ -38,7 +38,7 @@ def roc_auc(scores, labels) -> float:
     return float((r[labels].sum() - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg))
 
 
-def roc_curve(scores, labels):
+def roc_curve(scores, labels) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(fpr, tpr, thresholds), thresholds descending, starting at (0, 0)."""
     scores = np.asarray(scores, dtype=float)
     labels = np.asarray(labels).astype(bool)
@@ -146,7 +146,7 @@ def pairwise_accuracy(P, truth) -> float:
     return hit / tot if tot else float("nan")
 
 
-def pair_scores_labels(P, truth, pairs=None):
+def pair_scores_labels(P, truth, pairs=None) -> tuple[np.ndarray, np.ndarray]:
     """Flatten a pairwise matrix into (score, label) for ROC analysis.
 
     For every unordered pair with a strict finite true order, emits ``P[i, j]``

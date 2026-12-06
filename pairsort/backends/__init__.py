@@ -52,7 +52,9 @@ from .open_models import (
     d3_judge,
     fetch_decision_index,
     hf_systemone_judge,
+    karpo_judge,
     meteor_judge,
+    strands_judge,
 )
 from .openrouter import DEFAULT_MODEL, FALLBACK_LLM, JEV_MODEL, FallbackJudge, OpenRouterJevJudge, OpenRouterJudge
 from .providers import (
@@ -85,7 +87,9 @@ __all__ = [
     "VerdictJudge",
     "d3_judge",
     "hf_systemone_judge",
+    "karpo_judge",
     "meteor_judge",
+    "strands_judge",
     "fetch_decision_index",
     "OpenRouterJudge",
     "OpenRouterJevJudge",
@@ -203,6 +207,10 @@ def make_backend(
         b = om.hf_systemone_judge(arg, cache_dir=cache_dir)
     elif kind == "meteor":
         b = om.meteor_judge(path=arg, cache_dir=cache_dir)
+    elif kind in ("karpo", "karpo-decision"):
+        b = om.karpo_judge(repo=arg or "MachinePulseAI/karpo-decision-31B", cache_dir=cache_dir)
+    elif kind in ("strands", "strands-decider"):
+        b = om.strands_judge(repo=arg or "StrandsAgents/strands-decider-31B-gemma4-v2-2611", cache_dir=cache_dir)
     elif kind == "nanojev":
         b = om.nanojev_judge(path=arg, cache_dir=cache_dir)
     elif kind == "verdict":
