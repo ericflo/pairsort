@@ -170,18 +170,31 @@ def _extract_logprob_mass(content: list[dict], letters: str) -> tuple[dict[str, 
     return dist, leading_ws
 
 
+_THINK_BLOCK_RE = re.compile(
+    r"<(?:think|thought|reasoning)>.*?</(?:think|thought|reasoning)>",
+    re.I | re.S,
+)
+
+
 def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
-    """Robustly parse verbalized probability JSON or letter choice from free text."""
+    """Robustly parse verbalized probability JSON or letter choice from free text.
+
+    Strips reasoning/thinking trace blocks (``<think>...</think>``, ``<thought>...</thought>``,
+    ``<reasoning>...</reasoning>``) before extraction so scratchpad discussion cannot override
+    the final verdict.
+    """
+    visible = _THINK_BLOCK_RE.sub("", text).strip()
+    search_text = visible if visible else text
     decoder = json.JSONDecoder()
     valid_set = set(letters)
     best_dist: dict[str, float] = {}
     pos = 0
-    while pos < len(text):
-        brace = text.find("{", pos)
+    while pos < len(search_text):
+        brace = search_text.find("{", pos)
         if brace == -1:
             break
         try:
-            obj, end = decoder.raw_decode(text, brace)
+            obj, end = decoder.raw_decode(search_text, brace)
             pos = end
         except ValueError:
             pos = brace + 1
@@ -222,11 +235,41 @@ def _parse_verbal_response(text: str, letters: str) -> dict[str, float]:
                 best_dist = parsed
 
     if not best_dist:
-        pat_explicit = re.compile(rf"(?:option|choice|answer)\s*[:#=]?\s*([{re.escape(letters)}])\b", re.I)
-        m = pat_explicit.search(text)
-        if not m:
-            m = re.search(rf"\b([{re.escape(letters)}])\b", text)
-        chosen = m.group(1).upper() if m else None
+        L_pat = re.escape(letters)
+        chosen: str | None = None
+        # 1) Explicit verdict markers (prefer last verdict; require uppercase unless punctuated so "answer a question" never matches).
+        verdict_kw = r"(?:final\s+answer|answer|verdict|winner|choice|selected|best(?:\s+option)?|prefer(?:red)?)"
+        pat_verdict = re.compile(
+            rf"(?i:\b{verdict_kw})"
+            rf"(?:(?:\s*[:#=]\s*(?i:option\s+)?[*_`\"'(\[]*(?i:([{L_pat}]))\b)"
+            rf"|(?:\s+(?:(?i:is)\s+)?(?:(?i:option)\s+)?[*_`\"'(\[]*([{L_pat}])\b))"
+        )
+        verdicts = list(pat_verdict.finditer(search_text))
+        if verdicts:
+            m = verdicts[-1]
+            chosen = (m.group(1) or m.group(2)).upper()
+        # 2) Bare single-letter visible reply (e.g. "B", "**B**.", "(b)").
+        if chosen is None:
+            bare = search_text.strip(" \t\r\n*_`\"'()[]{}.!?;:")
+            if len(bare) == 1 and bare.upper() in valid_set:
+                chosen = bare.upper()
+        # 3) Last explicit "Option <LETTER>" reference.
+        if chosen is None:
+            pat_opt = re.compile(
+                rf"(?i:\boption)"
+                rf"(?:(?:\s*[:#=]\s*[*_`\"'(\[]*(?i:([{L_pat}]))\b)"
+                rf"|(?:\s+[*_`\"'(\[]*([{L_pat}])\b))"
+            )
+            opts = list(pat_opt.finditer(search_text))
+            if opts:
+                m = opts[-1]
+                chosen = (m.group(1) or m.group(2)).upper()
+        # 4) Last standalone uppercase option letter (avoids English sentence-initial article "A ... is B").
+        if chosen is None:
+            singles = list(re.finditer(rf"\b([{L_pat}])\b", search_text))
+            if singles:
+                chosen = singles[-1].group(1).upper()
+
         if chosen in valid_set:
             rest = 0.1 / max(1, len(letters) - 1)
             best_dist = {L: (0.9 if L == chosen else rest) for L in letters}
@@ -384,14 +427,25 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self._extra_headers = dict(extra_headers or {})
         self._extra_body = dict(extra_body or {})
         self._is_local = is_local
-        if mode == "auto" and self._is_openai_reasoning():
-            self._logprobs_ok: bool | None = False  # OpenAI reasoning models don't support logprobs; skip failing probe
+        if mode == "auto" and (self._is_openai_reasoning() or self._is_thinking_model()):
+            self._logprobs_ok: bool | None = False  # Reasoning/thinking models don't emit option logprobs at token 0; skip probe
         else:
             self._logprobs_ok = None if mode == "auto" else (mode == "logprobs")
 
     def _is_openai_reasoning(self) -> bool:
         bare = self.model.strip().lower().split("/")[-1]
         return self.provider_name == "openai" and bare.startswith(("o1", "o3", "o4", "gpt-5"))
+
+    def _is_thinking_model(self) -> bool:
+        """Detect non-OpenAI dedicated reasoning/thinking models that emit thought traces before answering."""
+        if self._is_openai_reasoning():
+            return False
+        bare = self.model.strip().lower().split("/")[-1]
+        return (
+            bare.startswith(("deepseek-reasoner", "deepseek-r1", "qwq", "magistral", "minimax-m1"))
+            or any(tok in bare for tok in ("-thinking", "_thinking", "-reasoning", "_reasoning", "-r1-", "-r1:"))
+            or bare.endswith(("-r1", "_r1"))
+        )
 
     @property
     def cache_id(self) -> str:
@@ -501,9 +555,11 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         body = self._base_body(SYSTEM_VERBAL, prompt)
         if self._is_openai_reasoning():
             body.setdefault("reasoning_effort", "low")
-            body["max_completion_tokens"] = max(512, 24 * n_options + 256)
+            body.setdefault("max_completion_tokens", max(512, 24 * n_options + 256))
+        elif self._is_thinking_model():
+            body.setdefault("max_tokens", max(1024, 24 * n_options + 512))
         else:
-            body["max_tokens"] = max(160, 24 * n_options + 64)
+            body.setdefault("max_tokens", max(160, 24 * n_options + 64))
         return body
 
     def _via_logprobs(self, prompt: str, letters: str) -> dict[str, float] | None:

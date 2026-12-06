@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 272 passing (`pytest`, offline, ~6.2 s).
+- **Tests**: 277 passing (`pytest`, offline, ~6.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -230,6 +230,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `result.py`: validated finite `Dimension.weight` in `Dimension.__post_init__` (catching `NaN`/`Inf` weights at construction time) and `n_samples >= 1` in `SortResult.rank_intervals()`.
   - `backends/providers.py`: made `AnthropicJudge` tool-output probability key lookup case-insensitive (`"a"`/`"A"`) and skipped the doomed 1-token `responseLogprobs` probe on `gemini-2.5-pro` thinking models in `mode="auto"` to save a wasted round-trip and latency.
   - `cli.py`: fail-fast `SystemExit` on empty item files/stdin in `cmd_sort`, `cmd_insert`, and `cmd_calibrate` before initializing judge backends (`272` tests passing).
+- **Cycle 37 — Thinking-Model Verbal Parsing, Zero-Config vLLM Model Auto-Discovery, Reserved Dim-Name Safety & Safe `cache clear`**:
+  - `backends/providers.py`: stripped `<think>`/`<thought>`/`<reasoning>` scratchpad blocks in `_parse_verbal_response()`, fixed prose fallback verdict priority + last-match + case-safe keyword matching (preventing `"Option A ... Answer: B"`, `"answer a question"`, and sentence-initial `"A ... is B"` inversions), and added `_is_thinking_model()` to `OpenAICompatJudge` (skipping doomed 1-token logprobs probes in `mode="auto"`, raising verbal `max_tokens` headroom, and respecting caller `extra_body` overrides).
+  - `backends/jev.py`: added lazy one-shot `GET /v1/models` served-model auto-discovery (sync + async) to `VLLMJudge` when `--model` / `VLLM_MODEL` is omitted (fixing out-of-the-box HTTP 404s and `default` cache collisions), and distinguished model-not-found HTTP 404s from route-not-found 404s in `JevWireJudge` so typos fail fast without pointless fallback probes.
+  - `result.py`, `cli.py`, `docs/judges.md`: protected reserved keys (`rank`, `id`, `fused`, `ranks`, `text`) from dimension-name collisions across `SortResult.rows()`, `table()`, `markdown()`, and CLI `--format csv|jsonl`; made `compare_text()` format each correlation metric independently; hardened `pairsort cache clear` to delete only verified pairsort cache entries (`<2-hex>/<hex>.json`) and never recursively delete arbitrary non-cache directories (`277` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -238,4 +242,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 36).
+Last commit: see `git log -1` (Audit cycle 37).

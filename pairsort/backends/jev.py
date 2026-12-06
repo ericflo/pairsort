@@ -108,7 +108,12 @@ class JevWireJudge(_HTTPJudgeBase):
             except Exception:  # noqa: BLE001
                 pass
             if r.status_code in (404, 405, 501):
-                raise _EndpointUnsupported(f"{self.name} HTTP {r.status_code}: {msg}", r.status_code)
+                low = msg.lower()
+                is_missing_model = r.status_code == 404 and "model" in low and any(
+                    phrase in low for phrase in ("does not exist", "not found", "unknown model", "invalid model")
+                )
+                if not is_missing_model:
+                    raise _EndpointUnsupported(f"{self.name} HTTP {r.status_code}: {msg}", r.status_code)
             raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
         data = r.json()
         if not isinstance(data, dict):
@@ -515,6 +520,7 @@ class VLLMJudge(JudgeBackend):
         self.base_url = raw_url
         self._root_url = _strip_v1_suffix(raw_url)
         self._chat_url = raw_url if raw_url.endswith("/v1") else f"{raw_url}/v1"
+        self._model_resolved = bool(model or os.environ.get("VLLM_MODEL"))
         self.model = model or os.environ.get("VLLM_MODEL") or "default"
         self._key = api_key if api_key is not None else os.environ.get("VLLM_API_KEY")
         self.protocol = protocol
@@ -650,13 +656,56 @@ class VLLMJudge(JudgeBackend):
         finally:
             self._sync_usage(proto)
 
+    def _apply_discovered_model(self, model_id: str) -> None:
+        self.model = model_id
+        self._sys1.model = model_id
+        self._dec.model = model_id
+        self._chat.model = model_id
+
+    def _discover_model_sync(self) -> None:
+        """Auto-discover the served model ID from ``GET /v1/models`` once when ``model`` was omitted."""
+        if self._model_resolved:
+            return
+        self._model_resolved = True
+        try:
+            r = self._sys1._http().get(f"{self._root_url}/v1/models", timeout=min(5.0, self._sys1.timeout))
+            if r.status_code == 200:
+                data = r.json()
+                entries = data.get("data") if isinstance(data, dict) else None
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and entry.get("id"):
+                            self._apply_discovered_model(str(entry["id"]))
+                            return
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            pass
+
+    async def _discover_model_async(self) -> None:
+        """Async counterpart to :meth:`_discover_model_sync`."""
+        if self._model_resolved:
+            return
+        self._model_resolved = True
+        try:
+            r = await self._sys1._ahttp().get(f"{self._root_url}/v1/models", timeout=min(5.0, self._sys1.timeout))
+            if r.status_code == 200:
+                data = r.json()
+                entries = data.get("data") if isinstance(data, dict) else None
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and entry.get("id"):
+                            self._apply_discovered_model(str(entry["id"]))
+                            return
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            pass
+
     def system_one(self, state, questions: dict[str, Choice], *, _allow_pool: bool = True) -> dict[str, dict[str, float]]:
         self._check_budget()
         proto = self.active_protocol
-        if proto is not None:
+        if proto is not None and self._model_resolved:
             return self._call_proto_sync(proto, state, questions, _allow_pool)
-        # Auto-negotiate once: /v1/systemone -> /v1/decisions -> /v1/chat/completions
+        # Discover served model (when omitted) and auto-negotiate once: /v1/systemone -> /v1/decisions -> /v1/chat/completions
         with self._proto_lock:
+            self._discover_model_sync()
             if self.active_protocol is not None:
                 return self._call_proto_sync(self.active_protocol, state, questions, _allow_pool)
             for cand in ("systemone", "decisions", "chat"):
@@ -695,9 +744,10 @@ class VLLMJudge(JudgeBackend):
     async def asystem_one(self, state, questions: dict[str, Choice], *, _sem: asyncio.Semaphore | None = None) -> dict[str, dict[str, float]]:
         self._check_budget()
         proto = self.active_protocol
-        if proto is not None:
+        if proto is not None and self._model_resolved:
             return await self._call_proto_async(proto, state, questions, _sem)
         async with self._get_aproto_lock():
+            await self._discover_model_async()
             if self.active_protocol is not None:
                 return await self._call_proto_async(self.active_protocol, state, questions, _sem)
             for cand in ("systemone", "decisions", "chat"):

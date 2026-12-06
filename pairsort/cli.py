@@ -229,19 +229,50 @@ def _render_result(res, args, objective: str = "") -> int:
     if fmt == "jsonl":
         by_id = {it.id: it.text for it in res.items}
         for r in rows:
-            print(json.dumps(_sanitize_json({**r, "text": by_id[r["id"]]}), ensure_ascii=False, allow_nan=False))
+            rec = dict(r)
+            if "text" in rec:
+                alt = "dim_text"
+                n = 2
+                while alt in rec:
+                    alt = f"dim_text_{n}"
+                    n += 1
+                rec[alt] = rec.pop("text")
+            rec["text"] = by_id[r["id"]]
+            print(json.dumps(_sanitize_json(rec), ensure_ascii=False, allow_nan=False))
         return 0
     if fmt == "csv":
         import csv as _csv
         import io as _io
 
-        by_id = {it.id: it.text for it in res.items}
+        order_slice = res.order[:top] if top else res.order
+        reserved_csv = {"rank", "id", "fused", "text"}
+        dim_cols: list[tuple[str, str]] = []
+        used_cols = set(reserved_csv)
+        for d in res.dims:
+            col = d
+            if col in used_cols:
+                col = f"dim_{d}"
+                n = 2
+                while col in used_cols:
+                    col = f"dim_{d}_{n}"
+                    n += 1
+            used_cols.add(col)
+            dim_cols.append((d, col))
         buf = _io.StringIO()
-        fields = ["rank", "id", "fused"] + list(res.dims) + ["text"]
+        fields = ["rank", "id", "fused"] + [col for _, col in dim_cols] + ["text"]
         writer = _csv.DictWriter(buf, fieldnames=fields)
         writer.writeheader()
-        for r in rows:
-            writer.writerow({**{f: r.get(f) for f in fields if f != "text"}, "text": by_id[r["id"]]})
+        for rank_num, idx in enumerate(order_slice, 1):
+            it = res.items[idx]
+            out_row: dict = {
+                "rank": rank_num,
+                "id": it.id,
+                "fused": float(res.fused.posterior[idx]),
+                "text": it.text,
+            }
+            for d, col in dim_cols:
+                out_row[col] = float(res.per_dim[d].posterior[idx])
+            writer.writerow(out_row)
         print(buf.getvalue(), end="")
         return 0
     if fmt == "markdown":
@@ -656,17 +687,61 @@ def cmd_mcp(args) -> int:
     return serve_stdio(default_judge=args.judge, default_max_cost_usd=args.max_cost)
 
 
-def cmd_cache(args) -> int:
-    import shutil
+_CACHE_BUCKET_RE = re.compile(r"^[0-9a-f]{2}$")
+_CACHE_ENTRY_RE = re.compile(r"^[0-9a-f]{4,64}\.json(?:\.\d+\.\d+\.tmp)?$")
 
+
+def cmd_cache(args) -> int:
     root = Path(args.cache_dir)
     if args.action == "clear":
         if not root.exists():
             print(f"cache directory {root} does not exist")
             return 0
-        count = sum(1 for p in root.rglob("*.json") if p.is_file())
-        shutil.rmtree(root)
-        print(f"cleared {count} cached judgment(s) from {root}")
+        if not root.is_dir():
+            raise SystemExit(f"error: cache path {root} is not a directory")
+        # Safely remove only genuine pairsort cache entries (<2-hex>/<64-hex>.json) without
+        # risking recursive deletion of arbitrary directories if --cache-dir was mis-specified.
+        count = 0
+        for sub in list(root.iterdir()):
+            if sub.is_symlink() or not sub.is_dir() or not _CACHE_BUCKET_RE.match(sub.name):
+                continue
+            for entry in list(sub.iterdir()):
+                if (
+                    entry.is_symlink()
+                    or not entry.is_file()
+                    or not entry.name.startswith(sub.name)
+                    or not _CACHE_ENTRY_RE.match(entry.name)
+                ):
+                    continue
+                entry.unlink()
+                if entry.name.endswith(".json"):
+                    count += 1
+            try:
+                if not any(sub.iterdir()):
+                    sub.rmdir()
+            except OSError:
+                pass
+        preserved = False
+        try:
+            remaining = any(root.iterdir())
+        except OSError:
+            remaining = True
+        if not remaining:
+            try:
+                resolved = root.resolve()
+                protected = {Path("/").resolve()}
+                try:
+                    protected.add(Path.home().resolve())
+                except RuntimeError:
+                    pass
+                if not root.is_symlink() and resolved not in protected:
+                    root.rmdir()
+            except OSError:
+                pass
+        else:
+            preserved = True
+        suffix = " (preserved non-cache files)" if preserved else ""
+        print(f"cleared {count} cached judgment(s) from {root}{suffix}")
         return 0
     if not root.exists():
         info = {"cache_dir": str(root), "exists": False, "entries": 0, "bytes": 0}

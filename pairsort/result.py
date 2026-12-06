@@ -168,13 +168,27 @@ class SortResult:
         head = f"<SortResult: {len(self.items)} items by {', '.join(self.dims)}; {self.usage.get('pairs', '?')} pairs>"
         return head + "\n" + self.table()
 
+    _RESERVED_ROW_KEYS = frozenset({"rank", "id", "fused", "ranks"})
+
     def rows(self) -> list[dict]:
         ranks = {d: {int(i): r for r, i in enumerate(np.argsort(-self.per_dim[d].posterior, kind="stable"), 1)} for d in self.dims}
+        dim_keys: list[tuple[str, str]] = []
+        used: set[str] = set(self._RESERVED_ROW_KEYS)
+        for d in self.dims:
+            k = d
+            if k in used:
+                k = f"dim_{d}"
+                n = 2
+                while k in used:
+                    k = f"dim_{d}_{n}"
+                    n += 1
+            used.add(k)
+            dim_keys.append((d, k))
         out = []
         for rank, i in enumerate(self.order, 1):
-            row = {"rank": rank, "id": self.items[i].id, "fused": float(self.fused.posterior[i])}
-            for d in self.dims:
-                row[d] = float(self.per_dim[d].posterior[i])
+            row: dict[str, Any] = {"rank": rank, "id": self.items[i].id, "fused": float(self.fused.posterior[i])}
+            for d, k in dim_keys:
+                row[k] = float(self.per_dim[d].posterior[i])
             row["ranks"] = {d: ranks[d][int(i)] for d in self.dims}
             out.append(row)
         return out
@@ -777,15 +791,24 @@ class SortResult:
             f"  A: {c['backend_a'] or 'result A'}",
             f"  B: {c['backend_b'] or 'result B'}",
         ]
+        stat_parts: list[str] = []
         if c["kendall_tau"] is not None:
-            lines.append(
-                f"  Kendall tau={c['kendall_tau']:.3f}  Spearman={c['spearman']:.3f}  "
-                f"RBO={c['rbo']:.3f}  top-{c['top_k']} overlap={c['top_k_overlap']:.1%}"
-            )
+            stat_parts.append(f"Kendall tau={c['kendall_tau']:.3f}")
+        if c["spearman"] is not None:
+            stat_parts.append(f"Spearman={c['spearman']:.3f}")
+        if c["rbo"] is not None:
+            stat_parts.append(f"RBO={c['rbo']:.3f}")
+        if c["top_k_overlap"] is not None:
+            stat_parts.append(f"top-{c['top_k']} overlap={c['top_k_overlap']:.1%}")
+        if stat_parts:
+            lines.append("  " + "  ".join(stat_parts))
+        pw_parts: list[str] = []
         if c["pairwise_agreement"] is not None:
-            lines.append(
-                f"  pairwise agreement={c['pairwise_agreement']:.1%}  mean |ΔP|={c['mean_prob_diff']:.3f}"
-            )
+            pw_parts.append(f"pairwise agreement={c['pairwise_agreement']:.1%}")
+        if c["mean_prob_diff"] is not None:
+            pw_parts.append(f"mean |ΔP|={c['mean_prob_diff']:.3f}")
+        if pw_parts:
+            lines.append("  " + "  ".join(pw_parts))
         if c["biggest_rank_shifts"]:
             lines.append("  biggest rank shifts (A -> B):")
             for s in c["biggest_rank_shifts"]:
