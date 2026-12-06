@@ -30,7 +30,7 @@ import time
 import warnings
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -45,6 +45,34 @@ _SKIP_CACHE_CUR: contextvars.ContextVar[bool] = contextvars.ContextVar("_pairsor
 _BUDGET_SLOT_CUR: contextvars.ContextVar[tuple["Usage", list[bool]] | None] = contextvars.ContextVar(
     "_pairsort_budget_slot", default=None
 )
+
+
+def _map_fail_fast(workers: int, fn: Any, items: list[Any]) -> list[Any]:
+    """Run ``fn`` across ``items`` on a thread pool, cancelling queued work immediately on the first exception."""
+    abort = threading.Event()
+
+    def _wrapped(idx: int, item: Any) -> tuple[int, Any]:
+        if abort.is_set():
+            raise RuntimeError("cancelled after sibling failure")
+        return idx, fn(item)
+
+    ex = ThreadPoolExecutor(max_workers=workers)
+    futs: list[Future[tuple[int, Any]]] = []
+    try:
+        futs = [ex.submit(_wrapped, idx, item) for idx, item in enumerate(items)]
+        out: list[Any] = [None] * len(items)
+        for fut in as_completed(futs):
+            idx, val = fut.result()
+            out[idx] = val
+        return out
+    except BaseException:
+        abort.set()
+        for f in futs:
+            f.cancel()
+        ex.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        ex.shutdown(wait=True)
 
 
 async def _gather_fail_fast(coros: list[Any]) -> list[Any]:
@@ -127,6 +155,8 @@ class Usage:
         with self.lock:
             req_inc = 0
             for k, v in kw.items():
+                if isinstance(v, bool):
+                    continue
                 if k == "cost_usd":
                     try:
                         fv = float(v)
@@ -395,8 +425,7 @@ class JudgeBackend(ABC):
                 results = [_run_chunk(c) for c in chunks]
             else:
                 workers = min(self.max_concurrency, len(chunks))
-                with ThreadPoolExecutor(max_workers=workers) as ex:
-                    results = list(ex.map(_run_chunk, chunks))
+                results = _map_fail_fast(workers, _run_chunk, chunks)
 
             for res in results:
                 for k, norm in res.items():
@@ -412,8 +441,7 @@ class JudgeBackend(ABC):
         if len(requests) <= 1 or self.max_concurrency <= 1:
             return [self.system_one(s, q, _allow_pool=True) for s, q in requests]
         workers = min(self.max_concurrency, len(requests))
-        with ThreadPoolExecutor(max_workers=workers) as ex:
-            return list(ex.map(lambda r: self.system_one(r[0], r[1], _allow_pool=False), requests))
+        return _map_fail_fast(workers, lambda r: self.system_one(r[0], r[1], _allow_pool=False), requests)
 
     def judge(self, state, question, candidates) -> np.ndarray:
         """``f(state, question, candidates) -> P(candidate)`` — the PKPD brief's

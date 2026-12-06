@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 490 passing (`pytest`, offline, ~12.0 s).
+- **Tests**: 494 passing (`pytest`, offline, ~12.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -428,6 +428,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 98 — Balanced `eval._cal_pairs()`, `agreement.py` CLI & `wilson()`/`cohen_kappa()` Guards**:
   - `eval.py`: made `_cal_pairs()` alternate pair orientation on kept-pair count (`len(p) % 2`) for both deterministic `truth` and antisymmetric `outcomes`, preventing pre-sorted datasets from collapsing reliability diagrams onto `[0.5, 1]` or `[0, 0.5]`; rejected negative `seed` in `synthetic_world()` and `synthetic_suite()`.
   - `agreement.py`: rejected non-integer float `k`/`n` in `wilson()` and non-1D arrays in `cohen_kappa()`; hardened `agreement.main()` to accept omitted `summaries`/`dimensions` fields and exit cleanly with an actionable error when malformed (`490` tests passing).
+- **Cycle 99 — Sync Fail-Fast Cancellation (`_map_fail_fast`), `SortResult` Merge/Serialization Hardening, Clean Wheel Smoke-Test & Docs Sync**:
+  - `backends/base.py`: replaced `ThreadPoolExecutor.map` in `system_one()` and `system_one_many()` with `_map_fail_fast()` (`as_completed` + shared abort event + `cancel_futures=True`) so a fast failure (`BudgetExceededError` or API error) behind a slow straggler immediately cancels queued work instead of draining the batch; ignored booleans in `Usage.add()`.
+  - `result.py`, `docs/usage.md` & `docs/how-it-works.md`: updated `merged.config["delta"]` and `merged.config["fusion"]` in `SortResult.merge()`; validated `SortResult` type in `compare_with()`, `bool`/`str` flags in `win_prob()`/`to_records()`/`to_dataframe()`, and non-blank ids/dims, non-bool matrices, and non-negative finite `pairwise_counts` in `from_dict()`; verified wheel/sdist build in a clean isolated venv (`site-packages`); synced test count & matrix-free `wlw` notes in docs (`494` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -435,4 +438,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 98).
+Last commit: see `git log -1` (Audit cycle 99).

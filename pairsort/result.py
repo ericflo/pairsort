@@ -132,6 +132,16 @@ def _finite_or_none(v: float) -> float | None:
     return float(v) if math.isfinite(float(v)) else None
 
 
+def _contains_bool(obj: Any) -> bool:
+    if isinstance(obj, (bool, np.bool_)):
+        return True
+    if isinstance(obj, np.ndarray):
+        return obj.dtype == np.bool_ or (obj.dtype == object and any(_contains_bool(x) for x in obj.flat))
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_bool(x) for x in obj)
+    return False
+
+
 @dataclass
 class SortResult:
     items: list[Item]
@@ -427,6 +437,8 @@ class SortResult:
         ia, ib = self._index_of(a), self._index_of(b)
         diff = float(self.fused.log_strength[ia] - self.fused.log_strength[ib])
         p = float(sigmoid(diff))
+        if not isinstance(ci, bool):
+            raise ValueError(f"ci must be a boolean, got {ci!r}")
         if not ci:
             return p
         if isinstance(level, bool) or not (0.0 < level < 1.0):
@@ -819,6 +831,8 @@ class SortResult:
 
         Useful for evaluating two judges (e.g. Jev vs Claude), two prompts, or active vs round-robin.
         """
+        if not isinstance(other, SortResult):
+            raise TypeError(f"expected SortResult, got {type(other).__name__}")
         if isinstance(top_k, (bool, float)):
             raise ValueError(f"top_k must be an integer >= 1, got {top_k!r}")
         tk = int(top_k)
@@ -1016,6 +1030,8 @@ class SortResult:
         if isinstance(cfg.get("dimension_specs"), list):
             shared_set = set(shared_dims)
             cfg["dimension_specs"] = [s for s in cfg["dimension_specs"] if isinstance(s, dict) and s.get("name") in shared_set]
+        cfg["delta"] = delta
+        cfg["fusion"] = "linear"
         cfg["merged_from"] = [self.config.get("backend"), other.config.get("backend")]
         cfg["merge_weight"] = w
         cfg["stop_reason"] = f"merged ({n_pairs_obs}/{total_pairs} unique pairs observed)"
@@ -1040,6 +1056,8 @@ class SortResult:
 
     def to_records(self, *, include_ci: bool = False, level: float = 0.95) -> list[dict[str, Any]]:
         """Tidy list-of-dicts table ordered best-first (ideal for Pandas, Polars, DuckDB, or CSV export)."""
+        if not isinstance(include_ci, bool):
+            raise ValueError(f"include_ci must be a boolean, got {include_ci!r}")
         if isinstance(level, bool) or not (0.0 < level < 1.0):
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         dim_ranks = {
@@ -1089,6 +1107,8 @@ class SortResult:
         library: ``"auto"`` (prefers Pandas if installed, else Polars), ``"pandas"``, or ``"polars"``.
         include_ci: include 95% credible rank bounds (``rank_lo``, ``rank_hi``, ``p_best``) and statistical ``tier``.
         """
+        if not isinstance(library, str):
+            raise ValueError(f"library must be 'auto', 'pandas', or 'polars', got {library!r}")
         lib = library.strip().lower()
         if lib not in ("auto", "pandas", "polars"):
             raise ValueError(f"library must be 'auto', 'pandas', or 'polars', got {library!r}")
@@ -1153,13 +1173,25 @@ class SortResult:
         for idx, it in enumerate(raw_items):
             if not isinstance(it, dict) or "id" not in it or "text" not in it:
                 raise ValueError(f"items[{idx}] must be a JSON object with 'id' and 'text' fields")
-            iid = str(it["id"])
+            raw_id = it["id"]
+            if isinstance(raw_id, bool) or not isinstance(raw_id, (str, int, np.integer)):
+                raise ValueError(f"items[{idx}]['id'] must be a non-empty string or integer, got {raw_id!r}")
+            iid = str(raw_id)
+            if not iid.strip():
+                raise ValueError(f"items[{idx}]['id'] must be non-empty")
+            raw_text = it["text"]
+            if raw_text is None or isinstance(raw_text, (bool, dict, list)):
+                raise ValueError(f"items[{idx}]['text'] must be a string, got {type(raw_text).__name__}")
             if iid in seen_ids:
                 raise ValueError(f"duplicate item id {iid!r} in SortResult JSON")
             seen_ids.add(iid)
-            items.append(Item(iid, str(it["text"])))
+            items.append(Item(iid, str(raw_text)))
         K = len(items)
-        dims = [str(d) for d in raw_dims]
+        dims: list[str] = []
+        for idx_d, d in enumerate(raw_dims):
+            if not isinstance(d, str) or not d.strip():
+                raise ValueError(f"dimensions[{idx_d}] must be a non-empty string, got {d!r}")
+            dims.append(d)
         if len(set(dims)) != len(dims):
             raise ValueError("duplicate dimension names in SortResult JSON")
         def _opt_dict(key: str) -> dict[str, Any]:
@@ -1195,6 +1227,8 @@ class SortResult:
             P_raw = pw_map.get(d)
             N_raw = cnt_map.get(d)
             if P_raw is not None:
+                if _contains_bool(P_raw):
+                    raise ValueError(f"pairwise matrix for {d!r} must contain numbers or null, not booleans")
                 try:
                     P_arr = np.array(P_raw, dtype=float)
                 except (TypeError, ValueError) as exc:
@@ -1202,12 +1236,16 @@ class SortResult:
                 if P_arr.shape != (K, K):
                     raise ValueError(f"pairwise matrix for {d!r} has shape {P_arr.shape}, expected ({K}, {K})")
                 if N_raw is not None:
+                    if _contains_bool(N_raw):
+                        raise ValueError(f"pairwise_counts for {d!r} must contain numbers, not booleans")
                     try:
                         N_arr = np.array(N_raw, dtype=float)
                     except (TypeError, ValueError) as exc:
                         raise ValueError(f"pairwise_counts for {d!r} must be a {K}x{K} numeric array") from exc
                     if N_arr.shape != (K, K):
                         raise ValueError(f"pairwise_counts for {d!r} has shape {N_arr.shape}, expected ({K}, {K})")
+                    if np.any(np.isinf(N_arr)) or np.any(N_arr < 0.0):
+                        raise ValueError(f"pairwise_counts for {d!r} must be finite and >= 0")
                     N_arr = np.where(np.isfinite(N_arr) & (N_arr > 0.0), N_arr, 0.0)
                 else:
                     N_arr = np.ones((K, K), dtype=float)
