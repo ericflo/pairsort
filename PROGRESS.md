@@ -352,6 +352,8 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `blend.py`: validated finite `l2 >= 0` and `iters >= 1` in `_logreg()`, and rejected booleans in `_validate_meta_params()` and `close_pairs()` (`392` tests passing).
 - **Cycle 70 — Shared-State `insert()` Commit Chunking, `tie_break` String Support & Early-Stop Guard**:
   - `sorter.py`: shared `_commit_chunk_size()` across `sort()`, `asort()`, `insert()`, and `ainsert()` so paid shared-state HTTP request chunks commit immediately to `mats` and survive mid-batch `BudgetExceededError` in `exc.partial_result`; normalized single-string `tie_break="dim"` and validated active dimension names upfront; rejected bool/float indices in `_validate_pairs()`; guarded non-finite `stderr`/`cov` in `_top_k_separation_confidence()` (`395` tests passing).
+- **Cycle 71 — Monotonic `max_requests` Circuit Breaker Across Agent Tools & MCP Server**:
+  - `tools.py`, `mcp.py`, `cli.py` & `docs/usage.md`: added strictly monotonic `_effective_max_requests()` (agent tool calls can tighten `default_max_requests` down to `0` for cache-only replay, never raise or bypass operator caps) so local (`ollama`, `vllm`, `sglang`) and unpriced direct providers are protected from runaway agent loops; exposed `max_requests` in OpenAI/Anthropic/Gemini/MCP tool schemas, wired `default_max_requests` through `dispatch_tool()`/`adispatch_tool()`/`handle_rpc_message()`/`serve_stdio()`, and added `pairsort mcp --max-requests N` (`398` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -359,4 +361,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 70).
+Last commit: see `git log -1` (Audit cycle 71).

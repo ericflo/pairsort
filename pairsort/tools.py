@@ -100,6 +100,11 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                     "minimum": 0.0,
                     "description": "Optional hard spend cap in USD (aborts before exceeding).",
                 },
+                "max_requests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional hard judge request cap (0 = cache-only replay; aborts before exceeding).",
+                },
                 "coupling": {
                     "type": "string",
                     "enum": ["auto", "pkpd", "bt", "wlw"],
@@ -135,6 +140,11 @@ _TOOL_SPECS: list[dict[str, Any]] = [
                 "objective": {"type": "string", "description": "Optional shared context."},
                 "judge": {"type": "string", "description": "Optional judge backend spec."},
                 "max_cost_usd": {"type": "number", "minimum": 0.0, "description": "Optional hard spend cap in USD."},
+                "max_requests": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Optional hard judge request cap (0 = cache-only replay).",
+                },
             },
             "required": ["a", "b"],
         },
@@ -324,6 +334,26 @@ def _effective_max_cost(arg_val: Any, default_cap: float | None) -> float | None
     return cap
 
 
+def _effective_max_requests(arg_val: Any, default_cap: int | None) -> int | None:
+    """Enforce monotonic request caps: caller args can tighten ``default_cap``, never bypass or raise it."""
+    cap: int | None = None
+    if default_cap is not None:
+        if isinstance(default_cap, (bool, float)):
+            raise ValueError(f"default_max_requests must be an integer >= 0, got {default_cap!r}")
+        dc = int(default_cap)
+        if dc < 0:
+            raise ValueError(f"default_max_requests must be an integer >= 0, got {default_cap!r}")
+        cap = dc
+    if arg_val is not None:
+        if isinstance(arg_val, (bool, float)):
+            raise ValueError(f"max_requests must be an integer >= 0, got {arg_val!r}")
+        ac = int(arg_val)
+        if ac < 0:
+            raise ValueError(f"max_requests must be an integer >= 0, got {arg_val!r}")
+        cap = ac if cap is None else min(ac, cap)
+    return cap
+
+
 def _reject_bool_int(val: Any, name: str) -> int:
     if isinstance(val, bool):
         raise ValueError(f"{name} must be an integer, got {val!r}")
@@ -458,6 +488,7 @@ def dispatch_tool(
     *,
     default_judge=None,
     default_max_cost_usd: float | None = None,
+    default_max_requests: int | None = None,
 ) -> dict[str, Any]:
     """Execute one pairsort agent tool call synchronously and return a JSON-serializable dict."""
     args = _parse_args(arguments)
@@ -483,6 +514,7 @@ def dispatch_tool(
             raise ValueError("pairsort_compare requires 'a' and 'b'")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
         q = str(_opt(args, "question", "Which is better?") or "Which is better?")
         p = compare(
             args["a"],
@@ -491,6 +523,7 @@ def dispatch_tool(
             judge=judge,
             objective=str(_opt(args, "objective", "") or ""),
             max_cost_usd=max_cost,
+            max_requests=max_req,
         )
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
@@ -504,6 +537,7 @@ def dispatch_tool(
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:
@@ -515,6 +549,7 @@ def dispatch_tool(
             objective=args.get("objective"),
             budget=args.get("budget"),
             max_cost_usd=max_cost,
+            max_requests=max_req,
             **extra_kw,
         )
         return _format_sort_output(res, top_arg)
@@ -527,16 +562,24 @@ async def adispatch_tool(
     *,
     default_judge=None,
     default_max_cost_usd: float | None = None,
+    default_max_requests: int | None = None,
 ) -> dict[str, Any]:
     """Async counterpart to :func:`dispatch_tool`."""
     args = _parse_args(arguments)
     if name in ("pairsort_backends", "pairsort_estimate"):
-        return dispatch_tool(name, args, default_judge=default_judge, default_max_cost_usd=default_max_cost_usd)
+        return dispatch_tool(
+            name,
+            args,
+            default_judge=default_judge,
+            default_max_cost_usd=default_max_cost_usd,
+            default_max_requests=default_max_requests,
+        )
     if name == "pairsort_compare":
         if args.get("a") is None or args.get("b") is None:
             raise ValueError("pairsort_compare requires 'a' and 'b'")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
         q = str(_opt(args, "question", "Which is better?") or "Which is better?")
         p = await acompare(
             args["a"],
@@ -545,6 +588,7 @@ async def adispatch_tool(
             judge=judge,
             objective=str(_opt(args, "objective", "") or ""),
             max_cost_usd=max_cost,
+            max_requests=max_req,
         )
         verdict = "a" if p > 0.5 else ("b" if p < 0.5 else "tie")
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
@@ -558,6 +602,7 @@ async def adispatch_tool(
             raise ValueError(f"top must be >= 1, got {top_arg!r}")
         judge = _resolve_judge_arg(args.get("judge"), default_judge)
         max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
+        max_req = _effective_max_requests(args.get("max_requests"), default_max_requests)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:
@@ -569,6 +614,7 @@ async def adispatch_tool(
             objective=args.get("objective"),
             budget=args.get("budget"),
             max_cost_usd=max_cost,
+            max_requests=max_req,
             **extra_kw,
         )
         return _format_sort_output(res, top_arg)

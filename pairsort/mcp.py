@@ -29,6 +29,7 @@ def handle_rpc_message(
     *,
     default_judge=None,
     default_max_cost_usd: float | None = None,
+    default_max_requests: int | None = None,
 ) -> dict[str, Any] | None:
     """Process one JSON-RPC 2.0 request/notification. Returns a response dict or ``None`` for notifications."""
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
@@ -96,6 +97,7 @@ def handle_rpc_message(
                     arguments,
                     default_judge=default_judge,
                     default_max_cost_usd=default_max_cost_usd,
+                    default_max_requests=default_max_requests,
                 )
             )
             return ok({
@@ -177,6 +179,7 @@ def serve_stdio(
     stdout: BinaryIO | None = None,
     default_judge=None,
     default_max_cost_usd: float | None = None,
+    default_max_requests: int | None = None,
 ) -> int:
     """Run the MCP server loop over stdio until EOF."""
     in_stream = stdin or sys.stdin.buffer
@@ -215,6 +218,7 @@ def serve_stdio(
                                 item,
                                 default_judge=default_judge,
                                 default_max_cost_usd=default_max_cost_usd,
+                                default_max_requests=default_max_requests,
                             )
                         )
                         is not None
@@ -225,6 +229,7 @@ def serve_stdio(
                     msg,
                     default_judge=default_judge,
                     default_max_cost_usd=default_max_cost_usd,
+                    default_max_requests=default_max_requests,
                 )
         if resp is not None:
             try:

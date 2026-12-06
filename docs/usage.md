@@ -32,7 +32,7 @@ Items can be `.txt` (one per line), `.csv`, `.tsv`, `.jsonl` or `.json` (`[{id, 
 | `pairsort audit [--judge SPEC]` | fast 12-judgment judge diagnostic (accuracy, position bias, order-flip rate, calibration spread, latency) |
 | `pairsort calibrate LABELED.json` | fit per-question temperatures + blend weights with out-of-fold CV ECE reporting → `profile.json` |
 | `pairsort estimate N_ITEMS [--dims D]` | offline pre-flight estimate of pairs, judgments, and approximate token usage |
-| `pairsort mcp [--judge SPEC]` | zero-dependency stdio MCP server exposing `pairsort_sort`, `pairsort_compare`, `pairsort_estimate`, `pairsort_backends` |
+| `pairsort mcp [--judge SPEC] [--max-cost USD] [--max-requests N]` | zero-dependency stdio MCP server exposing `pairsort_sort`, `pairsort_compare`, `pairsort_estimate`, `pairsort_backends` |
 | `pairsort cache stats\|clear` | inspect or clear the content-addressed disk judgment cache |
 | `pairsort eval --synthetic` / `--data FILE` | AUC-ROC, calibration, τ-vs-pairs ([Evaluation](evaluation.md)) |
 | `pairsort backends [--leaderboard]` | which judges are ready locally, or live Jev Decision Index rankings ([Judges](judges.md)) |
@@ -148,7 +148,7 @@ Drop `pairsort` straight into Claude Code, Cursor, Codex, Windsurf, or Antigravi
   "mcpServers": {
     "pairsort": {
       "command": "pairsort",
-      "args": ["mcp", "--max-cost", "0.50"]
+      "args": ["mcp", "--max-cost", "0.50", "--max-requests", "100"]
     }
   }
 }

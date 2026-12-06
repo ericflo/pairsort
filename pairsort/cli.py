@@ -711,7 +711,11 @@ def cmd_mcp(args) -> int:
     from .mcp import serve_stdio
 
     _validate_run_args(args)
-    return serve_stdio(default_judge=args.judge, default_max_cost_usd=args.max_cost)
+    return serve_stdio(
+        default_judge=args.judge,
+        default_max_cost_usd=args.max_cost,
+        default_max_requests=args.max_requests,
+    )
 
 
 _CACHE_BUCKET_RE = re.compile(r"^[0-9a-f]{2}$")
@@ -1110,6 +1114,13 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_p = sub.add_parser("mcp", help="run a zero-dependency stdio MCP server for coding & research agents", formatter_class=_Fmt)
     mcp_p.add_argument("--judge", default=None, help="default judge spec for MCP tool calls")
     mcp_p.add_argument("--max-cost", type=float, default=None, metavar="USD", help="default hard spend cap per MCP call")
+    mcp_p.add_argument(
+        "--max-requests",
+        type=int,
+        default=None,
+        metavar="N",
+        help="default hard judge request cap per MCP call (0 = cache-only replay)",
+    )
     mcp_p.set_defaults(fn=cmd_mcp)
 
     cache_p = sub.add_parser("cache", help="inspect or clear the disk judgment cache", formatter_class=_Fmt)
