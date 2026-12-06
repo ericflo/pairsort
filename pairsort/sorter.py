@@ -128,6 +128,7 @@ class SortResult:
     config: dict
     meta: list = field(default_factory=list)
     originals: list | None = None  # the objects the caller passed in (strings, dicts...), same order as items
+    _bt_cov_cache: Coupled | None = field(default=None, init=False, repr=False, compare=False)
 
     # ---- easy access ----------------------------------------------------------------------------------
     @property
@@ -329,6 +330,17 @@ class SortResult:
                 return idx
         raise KeyError(f"unknown item id {item_ref!r}")
 
+    def _bt_fallback_fused(self) -> Coupled:
+        """Lazily fit and cache a BT covariance model when ``self.fused`` lacks uncertainty (e.g. PKPD/WLW)."""
+        if self._bt_cov_cache is None:
+            K = len(self.items)
+            bt_dims = {d: bradley_terry(self.matrices[d], compute_cov=(K <= 256)) for d in self.dims}
+            norm = str(self.config.get("norm", "z"))
+            if norm not in B.NORMALIZERS:
+                norm = "z"
+            self._bt_cov_cache = B.LinearBlend(weights=self.weights or None, norm=norm).fuse(bt_dims, self.dims)[0]
+        return self._bt_cov_cache
+
     def win_prob(self, a: str | int, b: str | int, *, ci: bool = False, level: float = 0.95) -> float | tuple[float, float, float]:
         """Coupled probability ``P(a beats b)``; with ``ci=True`` returns ``(p, lo, hi)`` via Laplace delta method."""
         from .calibrate import sigmoid
@@ -342,10 +354,7 @@ class SortResult:
             raise ValueError(f"level must be in (0, 1), got {level!r}")
         se = self.fused.pair_stderr(ia, ib)
         if not math.isfinite(se):
-            # Fall back to BT fit on the stored matrices if fused came from PKPD without covariance.
-            bt_dims = {d: couple(self.matrices[d], "bt") for d in self.dims}
-            bt_fused = B.LinearBlend(weights=self.weights or None).fuse(bt_dims, self.dims)[0]
-            se = bt_fused.pair_stderr(ia, ib)
+            se = self._bt_fallback_fused().pair_stderr(ia, ib)
         z = NormalDist().inv_cdf(0.5 + level / 2.0)
         return p, float(sigmoid(diff - z * se)), float(sigmoid(diff + z * se))
 
@@ -368,8 +377,7 @@ class SortResult:
         cov = fused.cov
         stderr = fused.stderr
         if cov is None and stderr is None:
-            bt_dims = {d: couple(self.matrices[d], "bt") for d in self.dims}
-            bt_fused = B.LinearBlend(weights=self.weights or None).fuse(bt_dims, self.dims)[0]
+            bt_fused = self._bt_fallback_fused()
             cov, stderr = bt_fused.cov, bt_fused.stderr
 
         rng = np.random.default_rng(seed)
@@ -865,6 +873,76 @@ class SortResult:
             meta=[],
             originals=merged_origs,
         )
+
+    def to_records(self, *, include_ci: bool = False, level: float = 0.95) -> list[dict[str, Any]]:
+        """Tidy list-of-dicts table ordered best-first (ideal for Pandas, Polars, DuckDB, or CSV export)."""
+        dim_ranks = {
+            d: {int(i): r for r, i in enumerate(np.argsort(-self.per_dim[d].posterior, kind="stable"), 1)}
+            for d in self.dims
+        }
+        intervals = self.rank_intervals(level=level) if include_ci else None
+        tier_by_id: dict[str, int] = {}
+        if include_ci:
+            for t in self.tiers(level=level):
+                for iid in t["ids"]:
+                    tier_by_id[iid] = int(t["tier"])
+        stderr = self.fused.stderr
+        if stderr is None and include_ci and len(self.items) >= 2:
+            stderr = self._bt_fallback_fused().stderr
+        multi = len(self.dims) > 1
+        records: list[dict[str, Any]] = []
+        for rank, idx in enumerate(self.order, 1):
+            it = self.items[idx]
+            se_val = float(stderr[idx]) if (stderr is not None and math.isfinite(float(stderr[idx]))) else None
+            rec: dict[str, Any] = {
+                "rank": rank,
+                "id": it.id,
+                "text": it.text,
+                "posterior": float(self.fused.posterior[idx]),
+                "log_strength": float(self.fused.log_strength[idx]),
+                "stderr": se_val,
+            }
+            if multi:
+                for d in self.dims:
+                    rec[f"{d}_posterior"] = float(self.per_dim[d].posterior[idx])
+                    rec[f"{d}_rank"] = dim_ranks[d][int(idx)]
+            if include_ci and intervals is not None:
+                ri = intervals.get(it.id) or {}
+                rec["rank_lo"] = ri.get("lo")
+                rec["rank_hi"] = ri.get("hi")
+                rec["p_best"] = ri.get("p_best")
+                rec["tier"] = tier_by_id.get(it.id)
+            records.append(rec)
+        return records
+
+    def to_dataframe(self, *, library: str = "auto", include_ci: bool = False, level: float = 0.95) -> Any:
+        """Convert this ranking into a Pandas or Polars DataFrame without adding runtime dependencies.
+
+        Parameters
+        ----------
+        library: ``"auto"`` (prefers Pandas if installed, else Polars), ``"pandas"``, or ``"polars"``.
+        include_ci: include 95% credible rank bounds (``rank_lo``, ``rank_hi``, ``p_best``) and statistical ``tier``.
+        """
+        lib = library.strip().lower()
+        if lib not in ("auto", "pandas", "polars"):
+            raise ValueError(f"library must be 'auto', 'pandas', or 'polars', got {library!r}")
+        records = self.to_records(include_ci=include_ci, level=level)
+        if lib in ("auto", "pandas"):
+            try:
+                import pandas as pd  # type: ignore[import-not-found]
+
+                return pd.DataFrame(records)
+            except ImportError:
+                if lib == "pandas":
+                    raise ImportError("pandas is not installed — `pip install pandas` or pass library='polars'") from None
+        try:
+            import polars as pl  # type: ignore[import-not-found]
+
+            return pl.DataFrame(records)
+        except ImportError:
+            raise ImportError(
+                "neither pandas nor polars is installed — use result.to_records() or install pandas/polars"
+            ) from None
 
     def to_dict(self) -> dict[str, Any]:
         return _sanitize_json({
@@ -1391,8 +1469,9 @@ class PairSorter:
             "tau": self.tau,
             "delta": self.delta,
         }
-        if hasattr(self.backend, "disagreement_summary"):
-            cfg["jury_disagreement"] = self.backend.disagreement_summary()
+        root_backend = getattr(self.backend, "_inner", self.backend)
+        if hasattr(root_backend, "disagreement_summary"):
+            cfg["jury_disagreement"] = root_backend.disagreement_summary()
 
         res = SortResult(
             originals=originals,
@@ -1682,7 +1761,8 @@ class PairSorter:
 
         abstained, reason = self._abstain(fused)
         rounds = 0
-        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
+        root_backend = getattr(self.backend, "_inner", self.backend)
+        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
         while abstained and rounds < self.refine_rounds:
             rounds += 1
             fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
@@ -1802,7 +1882,8 @@ class PairSorter:
 
         abstained, reason = self._abstain(fused)
         rounds = 0
-        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(self.backend, FunctionJudge))
+        root_backend = getattr(self.backend, "_inner", self.backend)
+        can_pair_meta = ("pairwise" in self.fusion) or (len(self.dims) > 1 and not isinstance(root_backend, FunctionJudge))
         while abstained and rounds < self.refine_rounds:
             rounds += 1
             fresh, top_n = self._fresh_refine_pairs(fused, asked, budget)
@@ -2006,6 +2087,14 @@ class PairSorter:
         total = K * (K - 1) // 2
         batch = self.batch_size or max(2, (K - K0) * 2)
         prev_per_dim: dict[str, Coupled] | None = None
+        self.progress(
+            f"inserting {K - K0} item(s) into {K0} existing ({len(self.dims)} question{'s' if len(self.dims) > 1 else ''}, "
+            f"budget {new_budget} new pairs)"
+        )
+        self._emit(
+            "start", k=K, k0=K0, new_items=K - K0, dims=self.dims, strategy="insert",
+            budget=new_budget, total_pairs=total, adaptive=False,
+        )
 
         try:
             # Round 1: quantile anchor placement (chunked by batch so mid-round budget caps preserve progress)
@@ -2015,6 +2104,7 @@ class PairSorter:
                 self._judge(all_items, chunk, mats, audit, rng)
                 asked.update(chunk)
                 new_asked += len(chunk)
+                self._emit("round", strategy="insert", phase="anchors", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
 
             # Subsequent rounds: active D-optimal refinement strictly touching new items
             while new_asked < new_budget:
@@ -2026,6 +2116,7 @@ class PairSorter:
                 self._judge(all_items, nxt, mats, audit, rng)
                 asked.update(nxt)
                 new_asked += len(nxt)
+                self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
                 per_dim_p = self._couple_all(mats)
@@ -2033,6 +2124,7 @@ class PairSorter:
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
                 audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                self._emit("stop", reason=sr_p, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
                 partial = self._build_result(
                     items=all_items, originals=all_originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
                     abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
@@ -2045,6 +2137,8 @@ class PairSorter:
 
         stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
+        self.progress(stop_reason)
         per_dim = self._couple_all(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []
@@ -2069,6 +2163,14 @@ class PairSorter:
         total = K * (K - 1) // 2
         batch = self.batch_size or max(2, (K - K0) * 2)
         prev_per_dim: dict[str, Coupled] | None = None
+        self.progress(
+            f"inserting {K - K0} item(s) into {K0} existing ({len(self.dims)} question{'s' if len(self.dims) > 1 else ''}, "
+            f"budget {new_budget} new pairs)"
+        )
+        self._emit(
+            "start", k=K, k0=K0, new_items=K - K0, dims=self.dims, strategy="insert",
+            budget=new_budget, total_pairs=total, adaptive=False,
+        )
 
         try:
             init_pairs = self._insert_initial_pairs(result.order, K0, K, new_budget)
@@ -2077,6 +2179,7 @@ class PairSorter:
                 await self._ajudge(all_items, chunk, mats, audit, rng)
                 asked.update(chunk)
                 new_asked += len(chunk)
+                self._emit("round", strategy="insert", phase="anchors", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
 
             while new_asked < new_budget:
                 prev_per_dim = self._couple_all_bt(mats, init=prev_per_dim, compute_cov=(K <= 128))
@@ -2087,6 +2190,7 @@ class PairSorter:
                 await self._ajudge(all_items, nxt, mats, audit, rng)
                 asked.update(nxt)
                 new_asked += len(nxt)
+                self._emit("round", strategy="insert", phase="active", new_pairs=new_asked, pairs_used=len(asked), budget=new_budget)
         except BudgetExceededError as exc:
             if new_asked > 0:
                 per_dim_p = self._couple_all(mats)
@@ -2094,6 +2198,7 @@ class PairSorter:
                 ab_p, reas_p = self._abstain(fused_p)
                 sr_p = f"budget limit reached during insert ({new_asked} new pairs): {exc}"
                 audit.append({"stage": "stop", "reason": sr_p, "pairs_used": len(asked), "pairs_possible": total})
+                self._emit("stop", reason=sr_p, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
                 partial = self._build_result(
                     items=all_items, originals=all_originals, mats=mats, per_dim=per_dim_p, fused=fused_p, Z=Z_p, w=w_p,
                     abstained=ab_p, reason=reas_p, audit=audit, metas=[], asked=asked, total=total,
@@ -2106,6 +2211,8 @@ class PairSorter:
 
         stop_reason = f"inserted {K - K0} item(s) with {new_asked} new pairs"
         audit.append({"stage": "stop", "reason": stop_reason, "pairs_used": len(asked), "pairs_possible": total})
+        self._emit("stop", reason=stop_reason, pairs_used=len(asked), pairs_possible=total, new_pairs=new_asked)
+        self.progress(stop_reason)
         per_dim = self._couple_all(mats)
         fused, Z, w = self._fuse(per_dim)
         metas: list = []

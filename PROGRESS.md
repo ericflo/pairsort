@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 141 passing (`pytest`, offline, ~5.0 s).
+- **Tests**: 148 passing (`pytest`, offline, ~5.1 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -140,6 +140,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `backends/base.py`, `api.py`, `cli.py`: added `default_cache_dir()` (automatically falling back to `XDG_CACHE_HOME`/`~/.cache/pairsort` or `tempfile.gettempdir()` when CWD is read-only, such as Claude Desktop stdio MCP spawned in `/` or AWS Lambda) and graceful `OSError` degradation in `_cache_put()` (warns once per unwritable directory and continues with in-memory LRU without crashing).
   - `serve.py`: added `POST /v1/insert` (`handle_insert`) for polyglot stateful incremental ranking over HTTP, plus a 60 s per-connection socket `timeout` on `Handler` to prevent slowloris socket exhaustion.
   - `cli.py` & `docs/judges.md`: validated `--top >= 1`, added partial-result auto-save on `BudgetExceededError` inside `pairsort insert --json`, and aligned Anthropic/Gemini default models and added `hf-router`/`deepinfra`/`nebius`/`perplexity` presets in `docs/judges.md` (`141` tests passing).
+- **Cycle 14 — Budget Enforcement Security, PKPD Covariance Caching, MCP/HTTP Partial Results & Analytics DX**:
+  - `backends/base.py` & `api.py`: added non-mutating `BudgetedJudge` proxy so `as_judge(existing_backend, max_cost_usd=..., max_requests=...)` enforces per-call spend/request circuit breakers on pre-instantiated backends without mutating shared instances; preserved caller `originals` on `BudgetExceededError.partial_result` across `sort`/`asort`/`insert`/`ainsert`.
+  - `tools.py`, `mcp.py`, `serve.py`: fixed cost-cap bypass in `dispatch_tool`/`adispatch_tool` via monotonic `_effective_max_cost()` (tool arguments can tighten `default_max_cost_usd`, never raise/clear it); preserved `BudgetExceededError.partial_result` in MCP `structuredContent` and HTTP `402 Payment Required` responses; added `redirect_stdout(sys.stderr)` stdio JSON-RPC framing guard in `mcp.py:serve_stdio`; added OpenAPI 3.0 sanitization in `gemini_tools()` and `top` score slicing in `pairsort_sort`.
+  - `sorter.py`, `api.py`, `providers.py`, `cli.py`: cached fallback BT covariance in `SortResult._bt_fallback_fused()` (eliminating $(K-1)\times D$ redundant BT fits during `tiers()`/`explain()` on PKPD/WLW results and honoring `norm`); emitted symmetric `start`/`round`/`stop` `on_event` hooks & progress in `insert()`/`ainsert()`; added `SortResult.to_records()`, zero-dep `SortResult.to_dataframe()`, and fluent `Sorter.insert()`/`ainsert()`; added Gemini 2.5 `thinkingConfig` / `maxOutputTokens` safeguards in `GeminiJudge` (`148` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -148,4 +152,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 13).
+Last commit: see `git log -1` (Audit cycle 14).

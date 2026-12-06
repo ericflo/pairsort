@@ -15,6 +15,7 @@ Zero extra dependencies. Drop pairsort straight into any agent loop:
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import Any
 
@@ -206,13 +207,38 @@ def anthropic_tools() -> list[dict[str, Any]]:
     ]
 
 
+def _to_gemini_schema(node: Any) -> Any:
+    """Convert JSON Schema draft-07 constructs into Google Gemini's OpenAPI 3.0 subset."""
+    if not isinstance(node, dict):
+        return node
+    out: dict[str, Any] = {}
+    for k, v in node.items():
+        if k == "exclusiveMinimum":
+            out["minimum"] = v
+        elif k == "exclusiveMaximum":
+            out["maximum"] = v
+        elif k == "properties" and isinstance(v, dict):
+            out["properties"] = {pk: _to_gemini_schema(pv) for pk, pv in v.items()}
+        elif k == "items" and isinstance(v, dict):
+            child = _to_gemini_schema(v)
+            if "type" not in child:
+                child["type"] = "string"
+            out["items"] = child
+        else:
+            out[k] = _to_gemini_schema(v) if isinstance(v, dict) else v
+    # Gemini FunctionDeclaration requires an explicit 'type' on parameter schemas.
+    if "type" not in out and ("description" in out or "properties" in out):
+        out["type"] = "object" if "properties" in out else "string"
+    return out
+
+
 def gemini_tools() -> list[dict[str, Any]]:
-    """Function declarations formatted for Google Gemini API."""
+    """Function declarations formatted for Google Gemini API (OpenAPI 3.0 subset)."""
     return [
         {
             "name": s["name"],
             "description": s["description"],
-            "parameters": s["inputSchema"],
+            "parameters": _to_gemini_schema(s["inputSchema"]),
         }
         for s in _TOOL_SPECS
     ]
@@ -261,18 +287,41 @@ def _backends_snapshot() -> dict[str, Any]:
     }
 
 
+def _effective_max_cost(arg_val: Any, default_cap: float | None) -> float | None:
+    """Enforce monotonic cost caps: caller args can tighten ``default_cap``, never bypass or raise it."""
+    cap: float | None = None
+    if default_cap is not None:
+        dc = float(default_cap)
+        if not math.isfinite(dc) or dc < 0.0:
+            raise ValueError(f"default_max_cost_usd must be >= 0 and finite, got {default_cap!r}")
+        cap = dc
+    if arg_val is not None:
+        ac = float(arg_val)
+        if not math.isfinite(ac) or ac < 0.0:
+            raise ValueError(f"max_cost_usd must be >= 0 and finite, got {arg_val!r}")
+        cap = ac if cap is None else min(ac, cap)
+    return cap
+
+
 def _format_sort_output(res, top: int | None) -> dict[str, Any]:
     rows = res.rows()
     if top is not None:
-        rows = rows[: int(top)]
+        n_top = int(top)
+        if n_top < 1:
+            raise ValueError(f"top must be >= 1, got {top!r}")
+        rows = rows[:n_top]
     items_by_id = {it.id: it.text for it in res.items}
     for r in rows:
         r["text"] = items_by_id[r["id"]]
     ov = res.explain()
+    scores = {r["id"]: r["fused"] for r in rows} if top is not None else res.scores
+    best_val = res.best
+    if hasattr(best_val, "id") and hasattr(best_val, "text"):
+        best_val = best_val.text
     return {
-        "best": res.best,
+        "best": best_val,
         "ranking": rows,
-        "scores": res.scores,
+        "scores": scores,
         "top2": ov.get("top2"),
         "tiers_95": ov.get("tiers_95"),
         "abstained": res.abstained,
@@ -307,7 +356,7 @@ def dispatch_tool(
         )
     if name == "pairsort_compare":
         judge = args.get("judge", default_judge)
-        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         q = str(args.get("question") or "Which is better?")
         p = compare(
             args["a"],
@@ -321,7 +370,7 @@ def dispatch_tool(
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
         judge = args.get("judge", default_judge)
-        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:
@@ -352,7 +401,7 @@ async def adispatch_tool(
         return dispatch_tool(name, args, default_judge=default_judge, default_max_cost_usd=default_max_cost_usd)
     if name == "pairsort_compare":
         judge = args.get("judge", default_judge)
-        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         q = str(args.get("question") or "Which is better?")
         p = await acompare(
             args["a"],
@@ -366,7 +415,7 @@ async def adispatch_tool(
         return {"question": q, "p_a_better": p, "p_b_better": 1.0 - p, "verdict": verdict}
     if name == "pairsort_sort":
         judge = args.get("judge", default_judge)
-        max_cost = args.get("max_cost_usd", default_max_cost_usd)
+        max_cost = _effective_max_cost(args.get("max_cost_usd"), default_max_cost_usd)
         extra_kw: dict[str, Any] = {}
         for opt in ("focus_top_k", "stop_confidence", "coupling", "both_orders"):
             if opt in args and args[opt] is not None:

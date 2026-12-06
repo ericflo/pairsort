@@ -887,32 +887,43 @@ class GeminiJudge(_HTTPJudgeBase):
         return await self._apost_with_retry(self._endpoint, body, "gemini", self._handle_gemini_response)
 
     def _lp_body(self, prompt: str, letters: str) -> dict:
+        gen_cfg: dict = {
+            "temperature": 0.0,
+            "maxOutputTokens": 1,
+            "responseLogprobs": True,
+            "logprobs": min(20, max(5, len(letters) + 3)),
+        }
+        # Disable hidden thinking on Gemini 2.5 Flash/Flash-Lite so maxOutputTokens=1 reads the letter logit directly.
+        if self.model.lower().startswith("gemini-2.5-flash"):
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.0,
-                "maxOutputTokens": 1,
-                "responseLogprobs": True,
-                "logprobs": min(20, max(5, len(letters) + 3)),
-            },
+            "generationConfig": gen_cfg,
         }
 
     def _verbal_body(self, prompt: str, n_options: int = 2, letters: str | None = None) -> dict:
         eff_letters = letters if letters is not None else LETTERS[: max(1, int(n_options))]
+        m_low = self.model.lower()
+        max_out = max(160, 24 * len(eff_letters) + 64)
+        gen_cfg: dict = {
+            "temperature": 0.0,
+            "maxOutputTokens": max_out,
+            "responseMimeType": "application/json",
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": {L: {"type": "NUMBER"} for L in eff_letters},
+                "required": list(eff_letters),
+            },
+        }
+        if m_low.startswith("gemini-2.5-flash"):
+            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+        elif "2.5-pro" in m_low or m_low.startswith("gemini-3"):
+            gen_cfg["maxOutputTokens"] = max(512, max_out)
         return {
             "systemInstruction": {"parts": [{"text": SYSTEM_VERBAL}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "temperature": 0.0,
-                "maxOutputTokens": max(160, 24 * len(eff_letters) + 64),
-                "responseMimeType": "application/json",
-                "responseSchema": {
-                    "type": "OBJECT",
-                    "properties": {L: {"type": "NUMBER"} for L in eff_letters},
-                    "required": list(eff_letters),
-                },
-            },
+            "generationConfig": gen_cfg,
         }
 
     def _extract_text(self, data: dict) -> str:

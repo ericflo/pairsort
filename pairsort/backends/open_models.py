@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from .base import LETTERS, BackendUnavailable, Choice, JudgeBackend
+from .base import LETTERS, BackendUnavailable, JudgeBackend
 from .jev import parse_answer
 
 DECISION_INDEX_DATASET = "multimodalart/decision-index-leaderboard"

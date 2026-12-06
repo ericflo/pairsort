@@ -476,3 +476,58 @@ def _normalize(dist: dict, options: dict, floor: float = 1e-6) -> dict[str, floa
     vals = np.array(raw, dtype=float)
     vals = vals / vals.sum()
     return {k: float(v) for k, v in zip(options, vals)}
+
+
+class BudgetedJudge(JudgeBackend):
+    """Non-mutating per-call spend/request circuit-breaker proxy around an existing :class:`JudgeBackend`."""
+
+    def __init__(
+        self,
+        inner: JudgeBackend,
+        *,
+        max_cost_usd: float | None = None,
+        max_requests: int | None = None,
+    ):
+        super().__init__(cache_dir=None, max_cost_usd=max_cost_usd, max_requests=max_requests)
+        self._inner = inner
+        self.name = inner.name
+        self.prefers_shared_state = inner.prefers_shared_state
+        self.max_questions_per_request = inner.max_questions_per_request
+        self.max_concurrency = inner.max_concurrency
+        self._sync_lock = threading.Lock()
+        self._synced = inner.usage.as_dict()
+
+    @property
+    def cache_id(self) -> str:
+        return self._inner.cache_id
+
+    def describe(self) -> str:
+        return self._inner.describe()
+
+    def available(self) -> bool:
+        return self._inner.available()
+
+    def _sync_usage(self) -> None:
+        with self._sync_lock:
+            cur = self._inner.usage.as_dict()
+            deltas = {k: max(0, cur[k] - self._synced[k]) for k in cur}
+            self._synced = cur
+        self.usage.add(
+            requests=int(deltas["requests"]),
+            cache_hits=int(deltas["cache_hits"]),
+            input_tokens=int(deltas["input_tokens"]),
+            output_tokens=int(deltas["output_tokens"]),
+            cost_usd=float(deltas["cost_usd"]),
+        )
+
+    def _answer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
+        try:
+            return self._inner.system_one(state, questions, _allow_pool=False)
+        finally:
+            self._sync_usage()
+
+    async def _aanswer(self, state, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
+        try:
+            return await self._inner.asystem_one(state, questions)
+        finally:
+            self._sync_usage()

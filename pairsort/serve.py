@@ -18,7 +18,7 @@ import json
 import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .backends.base import Choice, JudgeBackend
+from .backends.base import BudgetExceededError, Choice, JudgeBackend
 from .sorter import _sanitize_json
 
 DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB
@@ -268,6 +268,12 @@ def serve(
                     self._send(200, handle_estimate(body))
             except ValueError as e:
                 self._send(400, {"error": str(e)})
+            except BudgetExceededError as e:
+                payload = {"error": str(e), "budget_exceeded": True}
+                if e.partial_result is not None:
+                    payload["partial"] = True
+                    payload["result"] = e.partial_result.to_dict()
+                self._send(402, payload)
             except Exception as e:  # noqa: BLE001 — report, don't crash the server
                 self._send(500, {"error": str(e)})
 
@@ -275,7 +281,10 @@ def serve(
             pass
 
     httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"pairsort: serving {backend.describe()} on http://{host}:{port} (/v1/systemone, /v1/sort, /v1/compare)")
+    print(
+        f"pairsort: serving {backend.describe()} on http://{host}:{port} "
+        f"(/v1/systemone, /v1/sort, /v1/insert, /v1/compare, /v1/estimate)"
+    )
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

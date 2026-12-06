@@ -10,13 +10,15 @@ Supports both newline-delimited JSON-RPC 2.0 (MCP stdio spec) and
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from typing import Any, BinaryIO
 
 from . import __version__
+from .backends.base import BudgetExceededError
 from .sorter import _sanitize_json
-from .tools import dispatch_tool, tool_schemas
+from .tools import _format_sort_output, dispatch_tool, tool_schemas
 
 PROTOCOL_VERSION = "2025-03-26"
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MiB guard against malformed Content-Length headers
@@ -77,6 +79,17 @@ def handle_rpc_message(
                 "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, allow_nan=False)}],
                 "structuredContent": result,
                 "isError": False,
+            })
+        except BudgetExceededError as exc:
+            err_payload: dict[str, Any] = {"error": str(exc), "budget_exceeded": True}
+            if exc.partial_result is not None:
+                top_arg = arguments.get("top") if isinstance(arguments, dict) else None
+                err_payload["partial"] = True
+                err_payload["result"] = _sanitize_json(_format_sort_output(exc.partial_result, top_arg))
+            return ok({
+                "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False, allow_nan=False)}],
+                "structuredContent": err_payload,
+                "isError": True,
             })
         except Exception as exc:  # noqa: BLE001 — surface cleanly as MCP tool error
             return ok({
@@ -149,10 +162,13 @@ def serve_stdio(
             continue
         if msg is None:
             return 0
-        resp = handle_rpc_message(
-            msg,
-            default_judge=default_judge,
-            default_max_cost_usd=default_max_cost_usd,
-        )
+        # Guard real stdio JSON-RPC framing from stray print() calls in custom judges/plugins.
+        guard = contextlib.redirect_stdout(sys.stderr) if stdout is None else contextlib.nullcontext()
+        with guard:
+            resp = handle_rpc_message(
+                msg,
+                default_judge=default_judge,
+                default_max_cost_usd=default_max_cost_usd,
+            )
         if resp is not None:
             _write_message(out_stream, resp, framing)

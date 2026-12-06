@@ -605,6 +605,8 @@ def cmd_diff(args) -> int:
 def cmd_merge(args) -> int:
     from .sorter import SortResult
 
+    if args.top is not None and args.top < 1:
+        raise SystemExit(f"error: --top must be >= 1 (got {args.top})")
     paths = [Path(p) for p in args.results]
     for p in paths:
         if not p.exists():

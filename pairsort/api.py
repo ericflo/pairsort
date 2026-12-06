@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from .backends import Choice, JudgeBackend, JuryJudge, make_backend
+from .backends import BudgetExceededError, Choice, JudgeBackend, JuryJudge, make_backend
 from .sorter import PRESETS, Dimension, Item, PairSorter, SortResult
 
 __all__ = [
@@ -283,10 +283,12 @@ def as_judge(
     max_requests: int | None = None,
 ) -> JudgeBackend:
     """None -> Jev via OpenRouter; str -> backend spec; list/tuple -> JuryJudge; callable -> FunctionJudge."""
-    from .backends.base import default_cache_dir
+    from .backends.base import BudgetedJudge, default_cache_dir
 
     cache_dir = default_cache_dir() if cache is True else (cache or None)
     if isinstance(judge, JudgeBackend):
+        if max_cost_usd is not None or max_requests is not None:
+            return BudgetedJudge(judge, max_cost_usd=max_cost_usd, max_requests=max_requests)
         return judge
     if isinstance(judge, (list, tuple)):
         members = [as_judge(j, cache=cache) for j in judge]
@@ -398,7 +400,12 @@ def sort(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        res = sorter_.sort(its)
+        try:
+            res = sorter_.sort(its)
+        except BudgetExceededError as exc:
+            if exc.partial_result is not None:
+                exc.partial_result.originals = originals
+            raise
         res.originals = originals
         return res
     finally:
@@ -439,7 +446,12 @@ async def asort(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        res = await sorter_.asort(its)
+        try:
+            res = await sorter_.asort(its)
+        except BudgetExceededError as exc:
+            if exc.partial_result is not None:
+                exc.partial_result.originals = originals
+            raise
         res.originals = originals
         return res
     finally:
@@ -624,9 +636,15 @@ def insert(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        res = sorter_.insert(result, new_its, pairs_per_item=pairs_per_item)
         base_origs = result.originals if result.originals is not None else [it.text for it in result.items]
-        res.originals = list(base_origs) + list(new_origs)
+        combined_origs = list(base_origs) + list(new_origs)
+        try:
+            res = sorter_.insert(result, new_its, pairs_per_item=pairs_per_item)
+        except BudgetExceededError as exc:
+            if exc.partial_result is not None:
+                exc.partial_result.originals = combined_origs
+            raise
+        res.originals = combined_origs
         return res
     finally:
         if owns_backend:
@@ -667,9 +685,15 @@ async def ainsert(
             progress=options.pop("progress", (lambda m: print(f"· {m}", file=sys.stderr)) if verbose else None),
             **options,
         )
-        res = await sorter_.ainsert(result, new_its, pairs_per_item=pairs_per_item)
         base_origs = result.originals if result.originals is not None else [it.text for it in result.items]
-        res.originals = list(base_origs) + list(new_origs)
+        combined_origs = list(base_origs) + list(new_origs)
+        try:
+            res = await sorter_.ainsert(result, new_its, pairs_per_item=pairs_per_item)
+        except BudgetExceededError as exc:
+            if exc.partial_result is not None:
+                exc.partial_result.originals = combined_origs
+            raise
+        res.originals = combined_origs
         return res
     finally:
         if owns_backend:
@@ -854,6 +878,18 @@ class Sorter:
 
     async def asort(self, items) -> SortResult:
         return await asort(items, self._dims or None, judge=self._judge, model=self._model, cache=self._cache, **self._opts)
+
+    def insert(self, result: SortResult, new_items, *, pairs_per_item: int | None = None) -> SortResult:
+        return insert(
+            result, new_items, self._dims or None, judge=self._judge, model=self._model,
+            cache=self._cache, pairs_per_item=pairs_per_item, **self._opts,
+        )
+
+    async def ainsert(self, result: SortResult, new_items, *, pairs_per_item: int | None = None) -> SortResult:
+        return await ainsert(
+            result, new_items, self._dims or None, judge=self._judge, model=self._model,
+            cache=self._cache, pairs_per_item=pairs_per_item, **self._opts,
+        )
 
 
 def sorter() -> Sorter:
