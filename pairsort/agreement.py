@@ -101,7 +101,11 @@ def ballots_from_files(patterns) -> list[dict]:
             p = Path(path)
             if not p.is_file():
                 continue
-            b = parse_ballot(p.read_text(encoding="utf-8"))
+            try:
+                raw_txt = p.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            b = parse_ballot(raw_txt)
             if b:
                 b.setdefault("ballot_id", p.stem)
                 out.append(b)
@@ -150,7 +154,7 @@ def votes_from_ballots(ballots: list[dict], valid_ids: set[str] | None = None, d
         for v in raw_votes:
             if not isinstance(v, dict):
                 continue
-            pick = str(v.get("pick", "")).upper()
+            pick = str(v.get("pick", "")).strip().upper()
             if pick not in ("A", "B"):
                 continue
             raw_a, raw_b, raw_d = v.get("a"), v.get("b"), v.get("dim")
@@ -436,7 +440,10 @@ def main(argv=None) -> int:
     judges = site["judges"]
     ballots = ballots_from_files(args.ballots)
     if args.github:
-        ballots += ballots_from_github(args.github)
+        try:
+            ballots += ballots_from_github(args.github)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            raise SystemExit(f"error: failed to load ballots from GitHub {args.github!r}: {exc}") from None
     raw_summaries = site.get("summaries")
     if raw_summaries is None:
         ids = None

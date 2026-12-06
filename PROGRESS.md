@@ -503,6 +503,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `schedule.py`: replaced the pure-Python Union-Find list comprehension in `_active_pairs_large()` with a vectorized NumPy `comp_cur` array, speeding up `K = 1000` / 500-component bridging from `1.839 s` to `0.076 s` (**24.2× faster**) while bridging all components in exact $C - 1$ picks.
   - `backends/jev.py`: distinguished valid finite `0.0` from invalid negative/NaN/bool entries in `_extract_dict_probs()` so `{"probabilities": {"A": 0.0}}` cleanly recovers `{"A": 0.0, "B": 1.0}` without awarding complementary mass to invalid inputs.
   - `calibrate.py`: guarded `calibrate_profile()` audit extraction against self-pairs and non-numeric/non-finite/out-of-range `p_sym` rows (`572` tests passing).
+- **Cycle 123 — Spaced CSV/TSV Header Normalization (Zero Label Leakage), Agreement Glob/CLI Resilience & `SyntheticJudge` Guards**:
+  - `io.py`: normalized padded CSV/TSV header names (`id, text, overall`) collision-safely in `load_items()`, preventing `_item_from()` from missing `"text"` and leaking ground-truth label columns into judge prompts (and fixing `labels_of()` returning `NaN`).
+  - `agreement.py`, `backends/mock.py` & `docs/usage.md`: read ballot files with `utf-8-sig` and skipped unreadable/non-UTF-8 files matched by globs, stripped whitespace on `pick` in `votes_from_ballots()`, surfaced `ballots_from_github()` failures as clean CLI `error:` exits, guarded non-dict `state` and empty `options` in `SyntheticJudge`, and updated `docs/usage.md` (`575` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -510,4 +513,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 122).
+Last commit: see `git log -1` (Audit cycle 123).

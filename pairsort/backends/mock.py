@@ -159,7 +159,8 @@ class SyntheticJudge(JudgeBackend):
     def _referee(self, state, q):
         """Simulated referee: prefers high-information pairs; says STOP once the
         ranking has been stable (Kendall tau vs previous >= 0.97 twice)."""
-        taus = [h.get("kendall_tau_vs_previous") for h in (state.get("stability") or [])]
+        stab = state.get("stability") if isinstance(state, dict) else None
+        taus = [h.get("kendall_tau_vs_previous") for h in (stab or []) if isinstance(h, dict)]
         taus = [t for t in taus if t is not None]
         stable = len(taus) >= 2 and min(taus[-2:]) >= 0.97
         infos: dict[str, float] = {}
@@ -194,6 +195,9 @@ class SyntheticJudge(JudgeBackend):
     def _answer(self, state, questions):
         out = {}
         for key, q in questions.items():
+            if not q.options:
+                out[key] = {}
+                continue
             if "STOP" in q.options:
                 out[key] = self._referee(state, q)
                 continue

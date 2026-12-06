@@ -75,9 +75,22 @@ def load_items(path) -> tuple[list[Item], dict]:
                 csv.field_size_limit(_MAX_CSV_FIELD_BYTES)
             with p.open(newline="", encoding="utf-8-sig") as f:
                 try:
+                    reader = csv.DictReader(f, delimiter=delim)
+                    raw_fields = list(reader.fieldnames or [])
+                    # Normalize padded CSV/TSV headers (e.g. "id, text, overall") safely without collisions.
+                    if raw_fields:
+                        counts: dict[str, int] = {}
+                        for fn in raw_fields:
+                            if isinstance(fn, str) and fn.strip():
+                                s = fn.strip()
+                                counts[s] = counts.get(s, 0) + 1
+                        reader.fieldnames = [
+                            (fn.strip() if (isinstance(fn, str) and fn.strip() and counts.get(fn.strip(), 0) == 1) else fn)
+                            for fn in raw_fields
+                        ]
                     rows = [
                         {k: v for k, v in r.items() if k is not None}
-                        for r in csv.DictReader(f, delimiter=delim)
+                        for r in reader
                         if any(v is not None and str(v).strip() != "" for k, v in r.items() if k is not None)
                     ]
                 except csv.Error as exc:
