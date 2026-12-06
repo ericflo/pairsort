@@ -23,6 +23,7 @@ from .api import acompare, asort, compare, estimate, resolve_default_judge, sort
 from .backends import (
     PROVIDER_PRESETS,
     AnthropicJudge,
+    CloudflareClefJudge,
     FastinoJudge,
     GeminiJudge,
     OpenAIDecisionsJudge,
@@ -283,6 +284,7 @@ def _backends_snapshot() -> dict[str, Any]:
     providers: dict[str, dict[str, Any]] = {
         "openrouter": {"ready": OpenRouterJevJudge().available(), "kind": "jev"},
         "fastino": {"ready": FastinoJudge().available(), "kind": "jev-glide"},
+        "cloudflare": {"ready": CloudflareClefJudge().available(), "kind": "jev-clef", "default_model": CloudflareClefJudge.DEFAULT_MODEL},
         "openai-decisions": {"ready": OpenAIDecisionsJudge().available(), "kind": "decisions", "default_model": OpenAIDecisionsJudge.DEFAULT_MODEL},
         "typesafe": {"ready": TypeSafeJevJudge().available(), "kind": "jev"},
         "anthropic": {"ready": AnthropicJudge().available(), "default_model": AnthropicJudge.DEFAULT_MODEL},

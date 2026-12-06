@@ -408,23 +408,36 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
     def _handle_response(self, r: httpx.Response, body: dict, attempt: int) -> tuple[dict | None, str | None, float | None]:
-        if r.status_code in (408, 409, 425, 429, 500, 502, 503, 504):
+        if r.status_code in (408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 402, 403, 404):
             msg = r.text[:300]
             try:
-                err = r.json().get("error")
+                parsed = r.json()
+                err = parsed.get("error") if isinstance(parsed, dict) else None
                 if err:
                     msg = str(err)[:300]
             except ValueError:
                 pass
             raise BackendUnavailable(f"{self.provider_name} HTTP {r.status_code}: {msg}")
-        data = r.json()
+        try:
+            data = r.json()
+        except ValueError:
+            if r.status_code >= 400:
+                err_txt = r.text[:300]
+                if r.status_code in (400, 422) and body.get("logprobs") and (self.mode == "auto" or "logprob" in err_txt.lower()):
+                    raise _LogprobsRejected(err_txt) from None
+                raise RuntimeError(f"{self.provider_name} HTTP {r.status_code}: {err_txt}") from None
+            raise
+        if not isinstance(data, dict):
+            if r.status_code >= 400:
+                raise RuntimeError(f"{self.provider_name} HTTP {r.status_code}: {str(data)[:300]}")
+            raise ValueError(f"{self.provider_name}: expected JSON object, got {type(data).__name__}")
         if r.status_code >= 400 or ("error" in data and not data.get("choices")):
             err = data.get("error", {})
             code = err.get("code") if isinstance(err, dict) else None
             err_str = str(err)[:300]
-            if code in (408, 429, 500, 502, 503, 504, 524, 529) and attempt < self.max_retries - 1:
+            if code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529) and attempt < self.max_retries - 1:
                 return None, err_str[:200], parse_retry_after(r.headers.get("Retry-After"))
             if r.status_code in (400, 422) and body.get("logprobs") and (self.mode == "auto" or "logprob" in err_str.lower()):
                 raise _LogprobsRejected(err_str)
@@ -763,13 +776,16 @@ class AnthropicJudge(_HTTPJudgeBase):
         return {keys[i]: dist[L] for i, L in enumerate(letters)}
 
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
-        if r.status_code in (408, 429, 500, 502, 503, 504, 529):
+        if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code in (401, 403, 404):
             raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
         if r.status_code >= 400:
             raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
-        return r.json(), None, None
+        data = r.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"anthropic: expected JSON object, got {type(data).__name__}")
+        return data, None, None
 
     def _post(self, body: dict) -> dict:
         return self._post_with_retry(self._endpoint, body, "anthropic", self._handle_anthropic_response)
@@ -888,7 +904,7 @@ class GeminiJudge(_HTTPJudgeBase):
         self.usage.add(input_tokens=in_tok, output_tokens=out_tok, cost_usd=cost)
 
     def _handle_gemini_response(self, r: httpx.Response, body: dict, attempt: int):
-        if r.status_code in (408, 429, 500, 502, 503, 504):
+        if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
             raise _LogprobsRejected(r.text[:200])
@@ -897,6 +913,8 @@ class GeminiJudge(_HTTPJudgeBase):
         if r.status_code >= 400:
             raise RuntimeError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"gemini: expected JSON object, got {type(data).__name__}")
         self._record_usage(data)
         return data, None, None
 

@@ -10,6 +10,7 @@ re-runs and re-analyses are free.
 |---|---|---|
 | `openrouter` *(default)* | **Jev via OpenRouter** — model `typesafe/jev-1.13` | Decisions API `POST /api/alpha/decisions` (or `PAIRSORT_JEV_SURFACE=systemone` for `POST /api/v1/systemone`); `OPENROUTER_API_KEY`. Lazily falls back to `llm` with a warning if Jev is unreachable (`--no-fallback` to fail instead). |
 | `fastino[:MODEL]` | **Fastino GLiDE System One API** (`fastino/GLiDE`) | Hosted GLiDE-27B (top-5 on the Jev Decision Index); `FASTINO_API_KEY`; native `/v1/systemone` shared-state batching. |
+| `cloudflare[:MODEL]` / `clef[:MODEL]` | **Cloudflare Workers AI Clef** (`@cf/cloudflare/clef-omni`, `clef`, `clef-flash`) | Apache-2.0 non-autoregressive multimodal decision models on Workers AI (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`); native System One batching. |
 | `llm[:MODEL]` | **generic LLM-as-judge fallback** on OpenRouter, default `deepseek/deepseek-v4.1-flash` | one output token + `logprobs` → P(letter); routes only to logprob-capable providers; verbalized-probability fallback when logprobs are unavailable. |
 | `openai[:MODEL]`, `deepseek`, `groq`, `cerebras`, `together`, `fireworks`, `xai`, `mistral`, `hf-router`, `deepinfra`, `nebius`, `perplexity` | **direct OpenAI-compatible REST providers** | Zero extra deps (`httpx` only); reads each provider's standard `*_API_KEY` / `HF_TOKEN` env var; logprob extraction + automatic verbal fallback. |
 | `anthropic[:MODEL]` | **Claude Messages API** (`claude-haiku-4-5-20251001`) | `ANTHROPIC_API_KEY`; ephemeral prompt caching + forced tool-use probability extraction. |
@@ -33,6 +34,7 @@ Open System One / Jev-style models (run `pairsort backends --leaderboard` to fet
 | [fastino/GLiDE-27B](https://huggingface.co/fastino/GLiDE-27B) (and 9B) | 26.1B (#5, 73.4) | `--judge fastino` (hosted API) or `jev-wire` |
 | [StrandsAgents/strands-decider-31B-gemma4-v2-2611](https://huggingface.co/StrandsAgents/strands-decider-31B-gemma4-v2-2611) | 31.3B (#9, 72.1) | `--judge strands` (`pip install strands-decider`) or `jev-wire` |
 | [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (turbo, base, d3.1-nano) | 0.6B–26.1B Apache-2.0 (#21, 70.2) | `--judge d3:ultra` (`AutoModel.system_one()`) or `jev-wire` |
+| [cloudflare/clef-omni](https://huggingface.co/cloudflare/clef-omni) (`clef`, `clef-flash`) | 9B–30B MoE (3B active) Apache-2.0 | `--judge cloudflare:clef-omni` (Workers AI) or `vllm` `/v1/systemone` |
 | [Mapika/decider-31b](https://huggingface.co/Mapika/decider-31b) (and decider-2b) | 2B–31B Apache-2.0 | `--judge decider` (`decider.infer.Decider`) or `jev-wire` |
 | [chiranko/PKU-KCL-Meteor-v1.5-9B](https://huggingface.co/chiranko/PKU-KCL-Meteor-v1.5-9B) (4B/2B/0.8B) | 0.8B–8.4B (top ≤10B, 63.6) | `--judge meteor` (`meteor.Meteor().decide`) or `jev-wire` |
 | [convaiinnovations/laya](https://huggingface.co/convaiinnovations/laya) | 421M ModernBERT-large, 100+ langs | `--judge laya` (`pip install laya`, its `Router`) |

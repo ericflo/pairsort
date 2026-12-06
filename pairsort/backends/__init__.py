@@ -8,6 +8,7 @@
 ``llm[:MODEL]``                    FALLBACK generic LLM-as-judge on OpenRouter
 ``typesafe[:MODEL]``               TypeSafe hosted Jev (needs TYPESAFE_API_KEY)
 ``fastino[:MODEL]``                Fastino hosted GLiDE System One API (FASTINO_API_KEY)
+``cloudflare[:MODEL]`` / ``clef``  Cloudflare Workers AI Clef decision models (clef-omni, clef, clef-flash)
 ``jev-wire:URL[#MODEL]``           any ``/v1/systemone`` server (REAX Engine, openjev-sglang,
                                    decider.serve, karpo, strands, ``pairsort serve``)
 ``openai[:MODEL]``                 OpenAI direct (OPENAI_API_KEY, logprobs / reasoning-aware)
@@ -55,7 +56,16 @@ from __future__ import annotations
 import os
 
 from .base import LETTERS, BackendUnavailable, BudgetExceededError, Choice, JudgeBackend, Usage
-from .jev import DecisionsJudge, FastinoJudge, JevWireJudge, OpenAIDecisionsJudge, TypeSafeJevJudge, VLLMJudge
+from .jev import (
+    CLOUDFLARE_CLEF_MODELS,
+    CloudflareClefJudge,
+    DecisionsJudge,
+    FastinoJudge,
+    JevWireJudge,
+    OpenAIDecisionsJudge,
+    TypeSafeJevJudge,
+    VLLMJudge,
+)
 from .jury import JuryJudge
 from .mock import SyntheticJudge
 from .open_models import (
@@ -96,6 +106,8 @@ __all__ = [
     "VLLMJudge",
     "TypeSafeJevJudge",
     "FastinoJudge",
+    "CloudflareClefJudge",
+    "CLOUDFLARE_CLEF_MODELS",
     "JuryJudge",
     "SyntheticJudge",
     "REGISTRY",
@@ -172,6 +184,9 @@ def make_backend(
         return TypeSafeJevJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
     if kind in ("fastino", "glide"):
         return FastinoJudge(model=model or arg, cache_dir=cache_dir, **budget_kw)
+    if kind in ("cloudflare", "cloudflare-clef", "clef", "clef-omni", "clef-flash"):
+        default_m = kind if kind in ("clef", "clef-omni", "clef-flash") else None
+        return CloudflareClefJudge(model=model or arg or default_m, cache_dir=cache_dir, **budget_kw)
     if kind in ("jev-wire", "wire", "openjev"):
         if not arg:
             raise ValueError("jev-wire needs a URL: --backend jev-wire:http://127.0.0.1:8000[#model]")

@@ -103,26 +103,41 @@ class JevWireJudge(_HTTPJudgeBase):
         return headers
 
     def _handle_jev_response(self, r: httpx.Response, body: dict, attempt: int):
-        if r.status_code in (408, 425, 429, 500, 502, 503, 504):  # 503 = cold start on scale-to-zero servers
+        if r.status_code in (408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529):  # 503 = cold start on scale-to-zero servers
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code >= 400:
             msg = r.text[:600]
             try:
-                err = r.json().get("error")
-                msg = err["message"] if isinstance(err, dict) and "message" in err else str(err or msg)
+                parsed = r.json()
+                if isinstance(parsed, dict):
+                    err = parsed.get("error") or parsed.get("errors")
+                    if isinstance(err, dict) and "message" in err:
+                        msg = str(err["message"])[:600]
+                    elif err:
+                        msg = str(err)[:600]
             except Exception:  # noqa: BLE001
                 pass
             if r.status_code in (404, 405, 501):
                 raise _EndpointUnsupported(f"{self.name} HTTP {r.status_code}: {msg}", r.status_code)
             raise BackendUnavailable(f"{self.name} HTTP {r.status_code}: {msg}")
-        return r.json(), None, None
+        data = r.json()
+        if not isinstance(data, dict):
+            raise ValueError(f"{self.name}: expected JSON object, got {type(data).__name__}")
+        return data, None, None
 
     def _build_body(self, state, questions: dict[str, Choice]) -> dict:
         return {"model": self.model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
 
     def _record_and_parse(self, data: dict, questions: dict[str, Choice]) -> dict[str, dict[str, float]]:
+        if data.get("success") is False:
+            errs = data.get("errors") or data.get("messages") or "request failed"
+            raise RuntimeError(f"{self.name}: {errs}")
+        payload = data
+        if isinstance(data.get("result"), dict) and not any(k in data for k in ("answers", "results", "decisions")):
+            payload = data["result"]
+
         self.usage.add(requests=1)
-        u = data.get("usage") or {}
+        u = payload.get("usage") or data.get("usage") or {}
         in_tok = int(u.get("input_tokens") if u.get("input_tokens") is not None else (u.get("prompt_tokens") or 0))
         out_tok = int(u.get("output_tokens") if u.get("output_tokens") is not None else (u.get("completion_tokens") or 0))
         self.usage.add(
@@ -130,7 +145,7 @@ class JevWireJudge(_HTTPJudgeBase):
             output_tokens=out_tok,
             cost_usd=float(u.get("cost") or 0.0),
         )
-        diag = data.get("diagnostics")
+        diag = payload.get("diagnostics") if isinstance(payload.get("diagnostics"), dict) else data.get("diagnostics")
         if isinstance(diag, dict) and diag.get("label_mass") is not None:
             lm = _safe_float(diag.get("label_mass"), default=float("nan"))
             if math.isfinite(lm):
@@ -139,8 +154,8 @@ class JevWireJudge(_HTTPJudgeBase):
 
         raw_answers = None
         for envelope_key in ("answers", "results", "decisions"):
-            if envelope_key in data and data[envelope_key] is not None:
-                raw_answers = data[envelope_key]
+            if envelope_key in payload and payload[envelope_key] is not None:
+                raw_answers = payload[envelope_key]
                 break
         if raw_answers is None:
             raw_answers = {}
@@ -160,7 +175,8 @@ class JevWireJudge(_HTTPJudgeBase):
         else:
             raise RuntimeError(f"{self.name}: unexpected response answers type {type(raw_answers).__name__}")
 
-        errors = data.get("errors") if isinstance(data.get("errors"), dict) else {}
+        raw_errors = payload.get("errors") if isinstance(payload.get("errors"), dict) else data.get("errors")
+        errors = raw_errors if isinstance(raw_errors, dict) else {}
         out: dict[str, dict[str, float]] = {}
         for k, q in questions.items():
             if k not in answers:
@@ -274,10 +290,6 @@ class FastinoJudge(JevWireJudge):
     def describe(self) -> str:
         return f"Fastino GLiDE ({self.model})"
 
-    @property
-    def cache_id(self) -> str:
-        return f"jev-wire:{self.model}"  # same Jev model -> share cache across TypeSafe & OpenRouter
-
     def available(self) -> bool:
         return bool(self._key)
 
@@ -289,6 +301,78 @@ class FastinoJudge(JevWireJudge):
     async def _aanswer(self, state, questions):
         if not self._key:
             raise BackendUnavailable("FASTINO_API_KEY is not set — get a key at https://agent.fastino.ai")
+        return await super()._aanswer(state, questions)
+
+
+CLOUDFLARE_API_URL = "https://api.cloudflare.com/client/v4"
+CLOUDFLARE_CLEF_MODELS: dict[str, str] = {
+    "clef-omni": "@cf/cloudflare/clef-omni",
+    "omni": "@cf/cloudflare/clef-omni",
+    "clef": "@cf/cloudflare/clef",
+    "clef-flash": "@cf/cloudflare/clef-flash",
+    "flash": "@cf/cloudflare/clef-flash",
+}
+
+
+class CloudflareClefJudge(JevWireJudge):
+    """Cloudflare Workers AI native Clef decision models (``@cf/cloudflare/clef-omni``, ``clef``, ``clef-flash``).
+
+    Apache-2.0 non-autoregressive System One decision models hosted on Cloudflare Workers AI.
+    Env: ``CLOUDFLARE_ACCOUNT_ID`` (required), ``CLOUDFLARE_API_TOKEN`` (or ``CLOUDFLARE_AUTH_TOKEN``),
+    ``CLOUDFLARE_CLEF_MODEL`` (default ``@cf/cloudflare/clef-omni``), ``CLOUDFLARE_BASE_URL`` (optional).
+    """
+
+    name = "cloudflare"
+    DEFAULT_MODEL = "@cf/cloudflare/clef-omni"
+
+    def __init__(
+        self,
+        model: str | None = None,
+        api_key: str | None = None,
+        account_id: str | None = None,
+        base_url: str | None = None,
+        **kw,
+    ):
+        raw_model = (model or os.environ.get("CLOUDFLARE_CLEF_MODEL") or self.DEFAULT_MODEL).strip()
+        resolved_model = CLOUDFLARE_CLEF_MODELS.get(raw_model.lower(), raw_model)
+        self.account_id = (account_id or os.environ.get("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+        key = api_key or os.environ.get("CLOUDFLARE_API_TOKEN") or os.environ.get("CLOUDFLARE_AUTH_TOKEN")
+        root = (base_url or os.environ.get("CLOUDFLARE_BASE_URL") or CLOUDFLARE_API_URL).strip().rstrip("/")
+        acct = self.account_id or "{account_id}"
+        super().__init__(
+            base_url=root,
+            model=resolved_model,
+            api_key=key,
+            path=f"/accounts/{acct}/ai/run/{resolved_model}",
+            **kw,
+        )
+
+    @property
+    def cache_id(self) -> str:
+        return f"cloudflare:{self.model}"
+
+    def describe(self) -> str:
+        return f"Cloudflare Workers AI ({self.model})"
+
+    def available(self) -> bool:
+        return bool(self._key and self.account_id)
+
+    def _build_body(self, state, questions: dict[str, Choice]) -> dict:
+        short_model = self.model.rsplit("/", 1)[-1]
+        return {"model": short_model, "state": state, "questions": {k: q.to_wire() for k, q in questions.items()}}
+
+    def _require_creds(self) -> None:
+        if not self.account_id:
+            raise BackendUnavailable("CLOUDFLARE_ACCOUNT_ID is not set")
+        if not self._key:
+            raise BackendUnavailable("CLOUDFLARE_API_TOKEN (or CLOUDFLARE_AUTH_TOKEN) is not set")
+
+    def _answer(self, state, questions):
+        self._require_creds()
+        return super()._answer(state, questions)
+
+    async def _aanswer(self, state, questions):
+        self._require_creds()
         return await super()._aanswer(state, questions)
 
 

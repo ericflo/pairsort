@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 187 passing (`pytest`, offline, ~5.2 s).
+- **Tests**: 194 passing (`pytest`, offline, ~5.5 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -178,6 +178,11 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `mcp.py` & `tools.py`: added MCP 2025-03-26 `initialize.instructions` guiding agents on pairwise ranking, `focus_top_k`, `stop_confidence`, and `top`; surfaced auto-selected `default_judge` / `default_judge_source` in `pairsort_backends` and listed `vllm` / `openai-decisions` in `pairsort_sort` schema docs.
   - `cli.py`: added TTY/`NO_COLOR`-aware ANSI styling (`_c`, `_use_color`) eliminating raw escape codes when piped or under `NO_COLOR=1`; fixed `pairsort compare` printing `"50% sure the second is better"` on exact `0.5` ties; added fail-fast validation to `cmd_compare` and `cmd_calibrate`.
   - `backends/base.py` & `docs/usage.md`: fixed read-only existing `$XDG_CACHE_HOME` bug in `default_cache_dir()` and added UID-scoped `tempfile.gettempdir()` fallback for serverless/Lambda containers; added copy-paste MCP server JSON snippet and env-var reference in `docs/usage.md` (`187` tests passing).
+- **Cycle 24 — Signed-Weight Explain/Table Alignment, Fastino Cache Isolation, HTTP Non-JSON Hardening, Cloudflare Clef Decision Models & Chunked Serve**:
+  - `result.py` & `eval.py`: fixed `SortResult.explain(item)` to weight observed per-dimension probabilities by `|weight|` and invert negative-weight dimensions (`1 - P`) so `p_observed`, `wins`/`losses`, and `strongest_wins`/`toughest_losses` honestly reflect the overall ranking objective (while preserving raw judge scores in `per_dim`); added `-` sign prefixes to negative-weight columns in `SortResult.table()` and `SortResult.markdown()`; replaced overflow-unsafe `1 / (1 + np.exp(...))` in `eval.py:sampled_outcomes()` with `sigmoid()`.
+  - `backends/jev.py` & `backends/providers.py`: removed duplicate `@property def cache_id` on `FastinoJudge` that was silently overwriting `fastino:{model}` with `jev-wire:{model}`; hardened `OpenAICompatJudge`, `AnthropicJudge`, `GeminiJudge`, and `JevWireJudge` against non-JSON/HTML 4xx/5xx error pages (eliminating 63s retry storms on permanent 413/400 errors, preserving `mode="auto"` logprobs fallback on plain-text 400/422, validating dict 2xx JSON, and adding transient gateway codes `520`/`522`/`524`/`529`).
+  - `backends/jev.py`, `backends/open_models.py`, `backends/__init__.py`, `api.py`, `tools.py`, `cli.py`, `docs/`: added native Cloudflare Workers AI **Clef** System One decision-model support (`CloudflareClefJudge`, `--judge cloudflare[:MODEL]` / `clef[:MODEL]` for `@cf/cloudflare/clef-omni`, `clef`, `clef-flash`, Cloudflare `{"result": ...}` envelope unwrapping, `resolve_default_judge()` auto-detection ahead of generic LLMs, `REGISTRY` entries, `pairsort backends`, `pairsort_backends`, and docs).
+  - `serve.py`: added bounded `_read_request_body()` supporting `Transfer-Encoding: chunked` alongside `Content-Length` with strict `max_body_bytes` enforcement (`194` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -186,4 +191,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 23).
+Last commit: see `git log -1` (Audit cycle 24).

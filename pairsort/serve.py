@@ -30,6 +30,57 @@ _SYSTEMONE_PATHS = frozenset({"/v1/systemone", "/api/v1/systemone", "/alpha/deci
 _DECISIONS_PATHS = frozenset({"/v1/decisions", "/api/v1/decisions"})
 
 
+class _BodyTooLarge(Exception):
+    pass
+
+
+def _read_request_body(rfile, headers, max_body_bytes: int) -> bytes:
+    """Read HTTP body from Content-Length or Transfer-Encoding: chunked, enforcing max_body_bytes."""
+    te = (headers.get("Transfer-Encoding") or "").lower()
+    if "chunked" in te:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            size_line = rfile.readline(65536)
+            if not size_line:
+                raise ValueError("unexpected EOF in chunked request body")
+            size_token = size_line.split(b";", 1)[0].strip()
+            try:
+                chunk_size = int(size_token, 16)
+            except ValueError as exc:
+                raise ValueError(f"invalid chunk size {size_token!r}") from exc
+            if chunk_size < 0:
+                raise ValueError("negative chunk size")
+            if chunk_size == 0:
+                while True:
+                    trailer = rfile.readline(65536)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            total += chunk_size
+            if total > max_body_bytes:
+                raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
+            data = rfile.read(chunk_size)
+            if len(data) < chunk_size:
+                raise ValueError("truncated chunk in request body")
+            chunks.append(data)
+            term = rfile.readline(4)
+            if term not in (b"\r\n", b"\n"):
+                raise ValueError("malformed chunk terminator")
+        return b"".join(chunks)
+
+    raw_len = headers.get("Content-Length")
+    try:
+        length = int(raw_len) if raw_len is not None else 0
+    except ValueError as exc:
+        raise ValueError("invalid Content-Length header") from exc
+    if length < 0:
+        raise ValueError("negative Content-Length header")
+    if length > max_body_bytes:
+        raise _BodyTooLarge(f"request body exceeds {max_body_bytes} bytes")
+    return rfile.read(length) if length > 0 else b""
+
+
 def _confidence(probs: dict) -> float:
     """1 - normalized entropy: 1 for a single peak, 0 for a flat distribution."""
     n = len(probs)
@@ -390,17 +441,14 @@ def serve(
             valid_paths = ("/v1/sort", "/v1/insert", "/v1/compare", "/v1/estimate")
             if path not in _SYSTEMONE_PATHS and path not in _DECISIONS_PATHS and path not in valid_paths:
                 return self._send(404, {"error": "POST /v1/systemone, /v1/decisions, /v1/sort, /v1/insert, /v1/compare, or /v1/estimate"})
-            raw_len = self.headers.get("Content-Length")
             try:
-                length = int(raw_len) if raw_len is not None else 0
-            except ValueError:
-                return self._send(400, {"error": "invalid Content-Length header"})
-            if length < 0:
-                return self._send(400, {"error": "negative Content-Length header"})
-            if length > max_body_bytes:
-                return self._send(413, {"error": f"request body exceeds {max_body_bytes} bytes"})
+                raw_body = _read_request_body(self.rfile, self.headers, max_body_bytes)
+            except _BodyTooLarge as e:
+                return self._send(413, {"error": str(e)})
+            except ValueError as e:
+                return self._send(400, {"error": str(e)})
             try:
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.loads(raw_body.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as e:
                 return self._send(400, {"error": f"invalid JSON: {e}"})
             try:

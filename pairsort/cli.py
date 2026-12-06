@@ -526,6 +526,7 @@ def cmd_backends(args) -> int:
     from .backends import (
         PROVIDER_PRESETS,
         AnthropicJudge,
+        CloudflareClefJudge,
         FastinoJudge,
         GeminiJudge,
         OpenAIDecisionsJudge,
@@ -563,6 +564,8 @@ def cmd_backends(args) -> int:
     print(f"{'llm[:MODEL]':<34}{('ready' if orj.available() else 'no key'):<14}FALLBACK generic LLM judge, default {FALLBACK_LLM} (logprobs)")
     fst = FastinoJudge()
     print(f"{'fastino[:MODEL]':<34}{('ready' if fst.available() else 'no key'):<14}Fastino GLiDE System One API (FASTINO_API_KEY; Decision Index #5)")
+    cf = CloudflareClefJudge()
+    print(f"{'cloudflare[:MODEL]':<34}{('ready' if cf.available() else 'no key'):<14}Cloudflare Workers AI Clef ({cf.DEFAULT_MODEL}, clef, clef-flash; CLOUDFLARE_ACCOUNT_ID+API_TOKEN)")
     ts = TypeSafeJevJudge()
     print(f"{'typesafe[:MODEL]':<34}{('ready' if ts.available() else 'no key'):<14}TypeSafe hosted Jev, early access (TYPESAFE_API_KEY)")
     oad = OpenAIDecisionsJudge()

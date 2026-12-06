@@ -155,7 +155,7 @@ Drop `pairsort` straight into Claude Code, Cursor, Codex, Windsurf, or Antigravi
 ```
 
 Key environment variables:
-- `PAIRSORT_JUDGE` — pin a global default judge across Python, CLI, and MCP (e.g. `vllm:http://127.0.0.1:8000#vllm-sr/d3` or `anthropic`). When unset, `pairsort` uses `OPENROUTER_API_KEY` (Jev) first and otherwise auto-detects any configured provider key (`TYPESAFE_API_KEY`, `FASTINO_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
+- `PAIRSORT_JUDGE` — pin a global default judge across Python, CLI, and MCP (e.g. `vllm:http://127.0.0.1:8000#vllm-sr/d3` or `anthropic`). When unset, `pairsort` uses `OPENROUTER_API_KEY` (Jev) first and otherwise auto-detects any configured provider key (`TYPESAFE_API_KEY`, `FASTINO_API_KEY`, `CLOUDFLARE_ACCOUNT_ID`+`CLOUDFLARE_API_TOKEN`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
 - `PAIRSORT_CACHE` — override the disk judgment cache path (empty string disables disk caching; automatically falls back to `$XDG_CACHE_HOME/pairsort` or `$TMPDIR` on read-only CWDs).
 - `NO_COLOR` — disable ANSI colors in CLI output (also automatically disabled when stdout/stderr is piped).
 

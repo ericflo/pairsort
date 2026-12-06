@@ -292,13 +292,22 @@ def resolve_default_judge() -> tuple[str | None, str | None]:
     """Return ``(judge_spec, env_var)`` for zero-config auto-selection.
 
     Precedence: ``PAIRSORT_JUDGE`` / ``PAIRSORT_BACKEND`` -> ``OPENROUTER_API_KEY`` (Jev)
-    -> native decision-model keys (TypeSafe, Fastino) -> direct frontier provider keys.
+    -> native decision-model keys (TypeSafe, Fastino, Cloudflare Clef) -> direct frontier provider keys.
     """
     for env_name in ("PAIRSORT_JUDGE", "PAIRSORT_BACKEND"):
         val = (os.environ.get(env_name) or "").strip()
         if val:
             return val, env_name
-    for env_name, spec in _AUTO_JUDGE_ENV:
+    for env_name, spec in _AUTO_JUDGE_ENV[:3]:
+        if os.environ.get(env_name):
+            return spec, env_name
+    cf_acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID")
+    cf_tok_env = "CLOUDFLARE_API_TOKEN" if os.environ.get("CLOUDFLARE_API_TOKEN") else (
+        "CLOUDFLARE_AUTH_TOKEN" if os.environ.get("CLOUDFLARE_AUTH_TOKEN") else None
+    )
+    if cf_acct and cf_tok_env:
+        return "cloudflare", f"CLOUDFLARE_ACCOUNT_ID+{cf_tok_env}"
+    for env_name, spec in _AUTO_JUDGE_ENV[3:]:
         if os.environ.get(env_name):
             return spec, env_name
     return None, None
@@ -306,14 +315,16 @@ def resolve_default_judge() -> tuple[str | None, str | None]:
 
 def _missing_openrouter_hint() -> str:
     found = [f"judge={spec!r} ({env})" for env, spec in _AUTO_JUDGE_ENV if env != "OPENROUTER_API_KEY" and os.environ.get(env)]
+    if os.environ.get("CLOUDFLARE_ACCOUNT_ID") and (os.environ.get("CLOUDFLARE_API_TOKEN") or os.environ.get("CLOUDFLARE_AUTH_TOKEN")):
+        found.insert(0, "judge='cloudflare' (CLOUDFLARE_ACCOUNT_ID+CLOUDFLARE_API_TOKEN)")
     if found:
         return (
             f"set OPENROUTER_API_KEY for Jev — or use a provider key already in your environment: "
             f"{', '.join(found[:3])}"
         )
     return (
-        "set OPENROUTER_API_KEY (or FASTINO_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY, "
-        "or pass judge='vllm'/'ollama' or a Python function)"
+        "set OPENROUTER_API_KEY (or FASTINO_API_KEY / CLOUDFLARE_ACCOUNT_ID+CLOUDFLARE_API_TOKEN / "
+        "OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY, or pass judge='vllm'/'ollama' or a Python function)"
     )
 
 

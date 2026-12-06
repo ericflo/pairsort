@@ -267,7 +267,14 @@ class SortResult:
         if multi:
             shares = self.shares()
             even = max(shares.values()) - min(shares.values()) < 0.02
-            labels = {d: d[:12] if even else f"{d[:9]} {round(100 * shares[d])}%" for d in self.dims}
+            labels = {}
+            for d in self.dims:
+                neg = self.weights.get(d, 0.0) < 0
+                sign = "-" if neg else ""
+                if even:
+                    labels[d] = f"{sign}{d[:11 if neg else 12]}"
+                else:
+                    labels[d] = f"{d[:8 if neg else 9]} {sign}{round(100 * shares[d])}%"
             cols += [f"{labels[d]:>{max(len(labels[d]), 4)}}" for d in self.dims]
         head = "  ".join(cols) + "  item"
         if width is None:
@@ -295,7 +302,10 @@ class SortResult:
         if multi:
             shares = self.shares()
             even = max(shares.values()) - min(shares.values()) < 0.02
-            headers += [d if even else f"{d} ({round(100 * shares[d])}%)" for d in self.dims]
+            for d in self.dims:
+                neg = self.weights.get(d, 0.0) < 0
+                sign = "-" if neg else ""
+                headers.append(f"{sign}{d}" if even else f"{d} ({sign}{round(100 * shares[d])}%)")
         headers.append("item")
         aligns = ["---:"] + ([":---"] if show_id else []) + ["---:"] + (["---:"] * len(self.dims) if multi else []) + [":---"]
         lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(aligns) + " |"]
@@ -517,11 +527,22 @@ class SortResult:
         for opp in range(K):
             if opp == idx:
                 continue
-            obs_probs = [float(self.matrices[d].P[idx, opp]) for d in self.dims if self.matrices[d].observed[idx, opp]]
-            if not obs_probs:
+            obs_dims = [d for d in self.dims if self.matrices[d].observed[idx, opp]]
+            if not obs_dims:
                 continue
             compared_opps.add(opp)
-            p_avg = float(np.mean(obs_probs))
+            aligned_probs: list[float] = []
+            dim_weights: list[float] = []
+            for d in obs_dims:
+                p_raw = float(self.matrices[d].P[idx, opp])
+                w_d = float(self.weights.get(d, 1.0))
+                aligned_probs.append(1.0 - p_raw if w_d < 0 else p_raw)
+                dim_weights.append(abs(w_d))
+            w_sum = sum(dim_weights)
+            if w_sum > 0.0:
+                p_avg = float(sum(p * w for p, w in zip(aligned_probs, dim_weights)) / w_sum)
+            else:
+                p_avg = float(np.mean(aligned_probs))
             p_imp = float(self.win_prob(idx, opp))
             entry = {
                 "opponent_id": self.items[opp].id,

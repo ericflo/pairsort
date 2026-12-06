@@ -22,7 +22,7 @@ import numpy as np
 
 from .backends.mock import SyntheticJudge
 from .blend import LinearBlend
-from .calibrate import apply_temperature, fit_temperature, reliability
+from .calibrate import apply_temperature, fit_temperature, reliability, sigmoid
 from .couple import couple
 from .metrics import kendall_tau, pair_scores_labels, pairwise_accuracy, roc_auc, roc_curve, spearman, top_k_recall
 from .pairwise import PairwiseMatrix
@@ -129,7 +129,7 @@ def sampled_outcomes(lat, seed: int = 0) -> np.ndarray:
     for c in range(D):
         for i in range(k):
             for j in range(i + 1, k):
-                y = rng.random() < 1 / (1 + np.exp(-(lat[i, c] - lat[j, c])))
+                y = rng.random() < float(sigmoid(lat[i, c] - lat[j, c]))
                 Y[c, i, j], Y[c, j, i] = y, not y
     return Y
 
