@@ -165,9 +165,10 @@ def _read_message(stream: BinaryIO) -> tuple[Any | None, str]:
             cur = stream.readline(65536)
         if "content-length" not in headers:
             raise ValueError("missing Content-Length header")
-        length = int(headers["content-length"])
-        if length < 0:
-            raise ValueError(f"negative Content-Length header: {length}")
+        raw_len = headers["content-length"].strip()
+        if not raw_len or not raw_len.isascii() or not raw_len.isdigit():
+            raise ValueError(f"invalid Content-Length header: {headers['content-length']!r}")
+        length = int(raw_len)
         if length == 0:
             continue
         if length > MAX_MESSAGE_BYTES:

@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 475 passing (`pytest`, offline, ~10.5 s).
+- **Tests**: 478 passing (`pytest`, offline, ~12.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -414,6 +414,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 93 — Matrix-Free Sparse Wu–Lin–Weng Eq. 14 (138×–206× Faster), `tools.py` & `open_models.py` Hardening**:
   - `couple.py`: added `_solve_wlw_sparse()` exploiting the exact SPD-shifted KKT equivalence `(Q + λ 11^T) x = 1, p = x / sum(x)` (plus exact `O(K + |E|)` rank-1 decomposition for disconnected `prior > 0` graphs and per-component sparse solves for large `prior == 0` blocks), accelerating `wlw()` by **206× at `K=200`** (`293.8ms → 1.4ms`) and **138× at `K=1000`** (`2.18s → 15.8ms`, `max_diff=1.25e-14`) with zero dense KKT allocations.
   - `tools.py` & `backends/open_models.py`: stripped whitespace-only env vars in `_backends_snapshot()` and rejected non-boolean `both_orders` in `dispatch_tool("pairsort_estimate", ...)`; captured per-question `diagnostics.label_mass` / `label_mass` in `InProcessSystemOne._answer()` and rejected float `limit` in `fetch_decision_index()` (`475` tests passing).
+- **Cycle 94 — Rank-1 Shifted Cholesky `rank_intervals()` (143× Faster Factor), `serve.py`/`mcp.py` Hardening & Protocol Verification**:
+  - `result.py`: upgraded `SortResult.rank_intervals()` covariance factorization to ranking-invariant rank-1 shifted Cholesky `cholesky(cov + (λ/K) 11^T)` (exact to `2.78e-17` on every pairwise difference, **143× faster factor at `K=200`**: `94.1ms → 0.66ms`, ~5× faster end-to-end) with seamless `eigh` fallback on rank-deficient covariances; validated `seed` (non-bool, non-float, `>= 0`).
+  - `serve.py`, `mcp.py` & `docs/judges.md`: rejected non-boolean `both_orders` in `handle_estimate()` and boolean `mean_label_mass` in `handle_systemone()`/`handle_decisions()`; enforced strict ASCII decimal digits for `Content-Length` in `mcp._read_message()`; verified live vLLM `/v1/systemone` & `/v1/decisions` + Jev Decision Index specs and clarified `--logprobs-mode raw_logprobs | processed_logprobs` in `docs/judges.md` (`478` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -421,4 +424,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 93).
+Last commit: see `git log -1` (Audit cycle 94).

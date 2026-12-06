@@ -173,7 +173,7 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
         },
     }
     lm = getattr(backend, "mean_label_mass", None)
-    if lm is not None and math.isfinite(float(lm)):
+    if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
         out["diagnostics"] = {"label_mass": round(float(lm), 6)}
     if errors:
         out["errors"] = errors
@@ -326,7 +326,7 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
         },
     }
     lm = getattr(backend, "mean_label_mass", None)
-    if lm is not None and math.isfinite(float(lm)):
+    if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
         out["diagnostics"] = {"label_mass": round(float(lm), 6)}
     if errors:
         out["errors"] = errors
@@ -459,12 +459,15 @@ def handle_estimate(body: dict) -> dict:
     for key in ("input_usd_per_1m", "output_usd_per_1m"):
         if isinstance(body.get(key), bool):
             raise ValueError(f"{key!r} must be numeric, got {body[key]!r}")
+    raw_bo = True if body.get("both_orders") is None else body["both_orders"]
+    if not isinstance(raw_bo, bool):
+        raise ValueError(f"'both_orders' must be a boolean, got {raw_bo!r}")
     return estimate(
         int(body["n_items"]),
         int(1 if body.get("n_dims") is None else body["n_dims"]),
         pair_strategy=str("auto" if body.get("pair_strategy") is None else body["pair_strategy"]),
         max_pairs=body.get("max_pairs"),
-        both_orders=bool(True if body.get("both_orders") is None else body["both_orders"]),
+        both_orders=raw_bo,
         model=body.get("model"),
         avg_item_chars=int(300 if body.get("avg_item_chars") is None else body["avg_item_chars"]),
         context_chars=int(0 if body.get("context_chars") is None else body["context_chars"]),
