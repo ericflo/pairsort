@@ -886,7 +886,7 @@ class AnthropicJudge(_HTTPJudgeBase):
     def _handle_anthropic_response(self, r: httpx.Response, body: dict, attempt: int):
         if r.status_code in (408, 429, 500, 502, 503, 504, 520, 522, 524, 529):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
-        if r.status_code in (401, 403, 404):
+        if r.status_code in (401, 402, 403, 404):
             raise BackendUnavailable(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
         if r.status_code >= 400:
             raise RuntimeError(f"anthropic HTTP {r.status_code}: {r.text[:300]}")
@@ -995,8 +995,9 @@ class GeminiJudge(_HTTPJudgeBase):
         if mode not in ("auto", "logprobs", "verbal"):
             raise ValueError(f"mode must be 'auto', 'logprobs', or 'verbal', got {mode!r}")
         self.mode = mode
-        if mode == "auto" and "2.5-pro" in self.model.lower():
-            # Gemini 2.5 Pro cannot disable hidden thinking; go straight to schema-constrained JSON.
+        m_low = self.model.lower()
+        if mode == "auto" and ("2.5-pro" in m_low or m_low.startswith("gemini-3") or "thinking" in m_low):
+            # Gemini thinking models cannot disable hidden thinking for 1-token logprobs; go straight to schema JSON.
             self._logprobs_ok: bool | None = False
         else:
             self._logprobs_ok = None if mode == "auto" else (mode == "logprobs")
@@ -1020,7 +1021,7 @@ class GeminiJudge(_HTTPJudgeBase):
         self.usage.add(requests=1)
         u = data.get("usageMetadata") or {}
         in_tok = int(u.get("promptTokenCount") or 0)
-        out_tok = int(u.get("candidatesTokenCount") or 0)
+        out_tok = int(u.get("candidatesTokenCount") or 0) + int(u.get("thoughtsTokenCount") or 0)
         cached = int(u.get("cachedContentTokenCount") or 0)
         cost = (
             estimate_token_cost(
@@ -1037,7 +1038,7 @@ class GeminiJudge(_HTTPJudgeBase):
             return None, f"HTTP {r.status_code}: {r.text[:200]}", parse_retry_after(r.headers.get("Retry-After"))
         if r.status_code == 400 and body.get("generationConfig", {}).get("responseLogprobs"):
             raise _LogprobsRejected(r.text[:200])
-        if r.status_code in (401, 403, 404):
+        if r.status_code in (401, 402, 403, 404):
             raise BackendUnavailable(f"gemini HTTP {r.status_code}: {r.text[:300]}")
         if r.status_code >= 400:
             raise RuntimeError(f"gemini HTTP {r.status_code}: {r.text[:300]}")
@@ -1098,7 +1099,10 @@ class GeminiJudge(_HTTPJudgeBase):
         if not cands:
             return ""
         parts = (cands[0].get("content") or {}).get("parts") or []
-        return "".join(str(p.get("text") or "") for p in parts).strip()
+        visible = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
+        if visible:
+            return visible
+        return "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
 
     def _try_lp_sync(self, prompt: str, letters: str) -> dict[str, float] | None:
         try:

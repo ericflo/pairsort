@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 291 passing (`pytest`, offline, ~6.8 s).
+- **Tests**: 295 passing (`pytest`, offline, ~6.6 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -247,6 +247,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `api.py` & `serve.py`: added `max_requests` circuit breaker to `compare()` / `acompare()`, forwarded from `Sorter.compare()`/`acompare()` and `serve.py:handle_compare()`.
   - `mcp.py`: hardened JSON-RPC 2.0 compliance — non-string `method` returns `-32600`, non-dict `params` returns `-32602` (preventing server crash), negative `Content-Length` returns `-32700`, and `tools/call` errors emit `structuredContent` with `allow_nan=False`.
   - `couple.py` & `backends/open_models.py`: short-circuited `m.k <= max_pkpd_k and m.complete` before allocating `m.P` in `couple(..., "auto")` (eliminating $O(K^2)$ transient allocations on sparse/large-$K$ rounds); added `max_iter`/`tol`/`prior` validation and empty-graph fast path in `bradley_terry`/`wlw`; guarded `fetch_decision_index()` against malformed non-dict JSON payloads (`291` tests passing).
+- **Cycle 41 — Gemini Thinking-Part Filtering & Token Billing, HTTP 402 Parity, Atomic `add_ranking()` & Partial-Label `eval` Fixes**:
+  - `backends/providers.py`: filtered Gemini `"thought": true` parts out of `GeminiJudge._extract_text()` so internal reasoning traces never contaminate verbal/JSON parsing; included `usageMetadata.thoughtsTokenCount` in `output_tokens` and caller-priced `cost_usd`; skipped the doomed 1-token `responseLogprobs` probe on `gemini-3*` and `*-thinking*` models in `mode="auto"`; aligned HTTP `402` to raise `BackendUnavailable` in `AnthropicJudge` and `GeminiJudge`.
+  - `pairwise.py`: validated all indices upfront in `PairwiseMatrix.add_ranking()` for strong exception safety (no partial mutation on out-of-range index).
+  - `eval.py`: supported partial / `None` truth dicts in `audit_judge()`, masked missing ground-truth labels cleanly via `_masked_corr()` in `audit_judge()` and `real_suite()` so one unlabeled item never collapses `kendall_tau`/`spearman` to `NaN`, and made `summarize()` `None`/`NaN`-safe (`295` tests passing).
 
 ## Next
 - Check the weather resolve Action after 2026-09-25 13:30 UTC; then add the result to README/landing.
@@ -255,4 +259,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: PyPI release; a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 40).
+Last commit: see `git log -1` (Audit cycle 41).

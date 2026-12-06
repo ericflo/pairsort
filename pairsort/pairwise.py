@@ -202,6 +202,9 @@ class PairwiseMatrix:
             raise ValueError("add_ranking requires at least 2 items")
         if len(set(idxs)) != len(idxs):
             raise ValueError("add_ranking indices must be distinct")
+        for idx in idxs:
+            if not (0 <= idx < self.k):
+                raise IndexError(f"item index {idx} out of range for k={self.k}")
         w = float(weight)
         if not np.isfinite(w) or w <= 0.0:
             raise ValueError(f"weight must be finite and positive, got {weight!r}")

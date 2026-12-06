@@ -35,6 +35,16 @@ DIMS = [d.name for d in PAPER_DIMENSIONS]
 # helpers
 
 
+def _masked_corr(fn, scores, truth) -> float:
+    """Compute rank correlation over items with finite ground-truth labels."""
+    s = np.asarray(scores, dtype=float).ravel()
+    t = np.asarray(truth, dtype=float).ravel()
+    valid = np.isfinite(s) & np.isfinite(t)
+    if int(valid.sum()) < 2:
+        return float("nan")
+    return fn(s[valid], t[valid])
+
+
 def _curve(scores, labels, max_points: int = 300) -> dict:
     fpr, tpr, _ = roc_curve(scores, labels)
     if len(fpr) > max_points:
@@ -370,8 +380,8 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
         s, y = pair_scores_labels(coupled[d].implied(), t)
         blk["coupled"] = _curve(s, y)
         blk["coupling"] = coupled[d].method
-        blk["kendall_tau"] = kendall_tau(coupled[d].log_strength, t)
-        blk["spearman"] = spearman(coupled[d].log_strength, t)
+        blk["kendall_tau"] = _masked_corr(kendall_tau, coupled[d].log_strength, t)
+        blk["spearman"] = _masked_corr(spearman, coupled[d].log_strength, t)
         out["per_dim"][d] = blk
         pr, yr = _cal_pairs(rec, t)
         out["reliability"][d] = {"raw": _rel(pr, yr, 5)}
@@ -381,11 +391,11 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
     # --- fusion
     fused_eq, _, w_eq = LinearBlend().fuse(coupled, DIMS)
     s, y = pair_scores_labels(fused_eq.implied(), overall)
-    out["fused"]["equal"] = {**_curve(s, y), "kendall_tau": kendall_tau(fused_eq.log_strength, overall),
+    out["fused"]["equal"] = {**_curve(s, y), "kendall_tau": _masked_corr(kendall_tau, fused_eq.log_strength, overall),
                              "top3_recall": top_k_recall(fused_eq.log_strength, overall, 3)}
     for d in DIMS:
         s, y = pair_scores_labels(coupled[d].implied(), overall)
-        out["fused"][f"only_{d}"] = {"auc": roc_auc(s, y), "kendall_tau": kendall_tau(coupled[d].log_strength, overall)}
+        out["fused"][f"only_{d}"] = {"auc": roc_auc(s, y), "kendall_tau": _masked_corr(kendall_tau, coupled[d].log_strength, overall)}
     fit = LinearBlend().fit_pairwise(coupled, DIMS, overall)  # in-sample, reported as weights only
     out["blend_weights"] = {"equal": dict(zip(DIMS, map(float, w_eq))), "learned_in_sample": fit.weights}
 
@@ -394,7 +404,7 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
         n0 = backend.usage.questions
         r_meta = PairSorter(backend, "papers", objective, pair_strategy="round_robin", fusion="linear+meta+pairwise",
                            progress=progress).sort(items)
-        out["fused"]["meta"] = {"kendall_tau": kendall_tau(r_meta.fused.log_strength, overall),
+        out["fused"]["meta"] = {"kendall_tau": _masked_corr(kendall_tau, r_meta.fused.log_strength, overall),
                                 "top3_recall": top_k_recall(r_meta.fused.log_strength, overall, 3),
                                 "extra_questions": backend.usage.questions - n0,
                                 **_curve(*pair_scores_labels(r_meta.fused.implied(), overall))}
@@ -402,19 +412,19 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
 
     # --- cost/quality on the real judge: adaptive strategies reuse cached judgments
     total = K * (K - 1) // 2
-    out["tau_vs_pairs"] = {"total_pairs": total, "round_robin_tau": kendall_tau(fused_eq.log_strength, overall),
+    out["tau_vs_pairs"] = {"total_pairs": total, "round_robin_tau": _masked_corr(kendall_tau, fused_eq.log_strength, overall),
                            "runs": {}}
     strategies = ["random", "active"] + (["referee"] if referee else [])
     for strat in strategies:
         curve = []
 
         def cb(n, fused, curve=curve):
-            curve.append([n, kendall_tau(fused.log_strength, overall)])
+            curve.append([n, _masked_corr(kendall_tau, fused.log_strength, overall)])
 
         r = PairSorter(backend, "papers", objective, pair_strategy=strat, max_pairs=total, adaptive=True,
                       batch_size=4, on_round=cb, progress=progress).sort(items)
         out["tau_vs_pairs"]["runs"][strat] = {"curve": curve, "stop_pairs": r.usage["pairs"],
-                                              "stop_tau": kendall_tau(r.fused.log_strength, overall),
+                                              "stop_tau": _masked_corr(kendall_tau, r.fused.log_strength, overall),
                                               "reason": r.config["stop_reason"]}
     out["ranking"] = full.rows()
     out["truth_overall"] = {it.id: float(v) for it, v in zip(items, overall)}
@@ -426,6 +436,16 @@ def real_suite(items: list[Item], objective: str, backend, progress=None, meta: 
     return out
 
 
+def _fmt_num(val, fmt: str = ".3f", width: int = 0) -> str:
+    if val is None:
+        return f"{'n/a':>{width}}" if width else "n/a"
+    fv = float(val)
+    if not np.isfinite(fv):
+        return f"{'n/a':>{width}}" if width else "n/a"
+    s = format(fv, fmt)
+    return f"{s:>{width}}" if width else s
+
+
 def summarize(res: dict) -> str:
     """Human-readable summary table of a suite result."""
     lines = [f"mode: {res['mode']}  K={res['k']}" + (f"  backend: {res['backend']}" if "backend" in res else "")]
@@ -433,23 +453,29 @@ def summarize(res: dict) -> str:
     for d, b in res["per_dim"].items():
         T = res["temperatures"][d]
         T = T["all"] if isinstance(T, dict) else T
-        lines.append(f"{d:<14}{b['raw']['auc']:>9.3f}{b['sym']['auc']:>9.3f}{b['cal']['auc']:>9.3f}"
-                     f"{b['coupled']['auc']:>13.3f}{b['kendall_tau']:>8.3f}   {T:.2f}")
+        lines.append(
+            f"{d:<14}{_fmt_num(b['raw']['auc'], '.3f', 9)}{_fmt_num(b['sym']['auc'], '.3f', 9)}"
+            f"{_fmt_num(b['cal']['auc'], '.3f', 9)}{_fmt_num(b['coupled']['auc'], '.3f', 13)}"
+            f"{_fmt_num(b['kendall_tau'], '.3f', 8)}   {_fmt_num(T, '.2f')}"
+        )
     for name, b in res["fused"].items():
-        extra = f"  tau={b['kendall_tau']:.3f}" if "kendall_tau" in b else ""
-        lines.append(f"fused[{name}] AUC={b['auc']:.3f}{extra}")
+        extra = f"  tau={_fmt_num(b['kendall_tau'], '.3f')}" if "kendall_tau" in b else ""
+        lines.append(f"fused[{name}] AUC={_fmt_num(b['auc'], '.3f')}{extra}")
     rel = res["reliability"]["pooled"]
-    lines.append(f"ECE raw={rel['raw']['ece']:.3f}  calibrated={rel['calibrated']['ece']:.3f}")
+    lines.append(f"ECE raw={_fmt_num(rel['raw']['ece'], '.3f')}  calibrated={_fmt_num(rel['calibrated']['ece'], '.3f')}")
     tvp = res.get("tau_vs_pairs", {})
+    rr_tau = _fmt_num(tvp.get("round_robin_tau"), ".3f")
     if "stops" in tvp:
         for s, v in tvp["stops"].items():
             if v:
+                taus = [x["tau"] for x in v if x.get("tau") is not None and np.isfinite(float(x["tau"]))]
+                t_mean = float(np.mean(taus)) if taus else float("nan")
                 lines.append(f"adaptive[{s}]: {np.mean([x['pairs'] for x in v]):.0f}/{tvp['total_pairs']} pairs, "
-                             f"tau={np.mean([x['tau'] for x in v]):.3f} (round robin tau={tvp['round_robin_tau']:.3f})")
+                             f"tau={_fmt_num(t_mean, '.3f')} (round robin tau={rr_tau})")
     if "runs" in tvp:
         for s, v in tvp["runs"].items():
-            lines.append(f"adaptive[{s}]: {v['stop_pairs']}/{tvp['total_pairs']} pairs, tau={v['stop_tau']:.3f} "
-                         f"(round robin tau={tvp['round_robin_tau']:.3f}) — {v['reason']}")
+            lines.append(f"adaptive[{s}]: {v['stop_pairs']}/{tvp['total_pairs']} pairs, tau={_fmt_num(v.get('stop_tau'), '.3f')} "
+                         f"(round robin tau={rr_tau}) — {v['reason']}")
     return "\n".join(lines)
 
 
@@ -508,7 +534,10 @@ def audit_judge(
         if truth is None:
             truth_arr = None
         elif isinstance(truth, dict):
-            truth_arr = np.array([float(truth[it.id]) for it in audit_items], dtype=float)
+            truth_arr = np.array(
+                [float(truth[it.id]) if (it.id in truth and truth[it.id] is not None) else float("nan") for it in audit_items],
+                dtype=float,
+            )
         else:
             truth_arr = np.asarray(truth, dtype=float)
             if len(truth_arr) != len(audit_items):
@@ -549,7 +578,7 @@ def audit_judge(
     else:
         mean_margin = extreme_rate = mean_entropy = float("nan")
 
-    tau = kendall_tau(res.fused.log_strength, truth_arr) if truth_arr is not None else float("nan")
+    tau = _masked_corr(kendall_tau, res.fused.log_strength, truth_arr) if truth_arr is not None else float("nan")
     pw_acc = pairwise_accuracy(res.matrices["quality"].P, truth_arr) if truth_arr is not None else float("nan")
 
     n_q = max(1, int(res.usage.get("judgments") or len(raw_probs) or 1))
