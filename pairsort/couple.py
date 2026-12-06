@@ -257,12 +257,13 @@ def bradley_terry(
     ``compute_cov`` defaults to ``True`` for ``K <= 256`` (exact full Laplace
     covariance) and ``False`` for larger ``K`` (diagonal Laplace standard errors).
     """
-    if prior < 0.0 or not math.isfinite(prior):
+    if isinstance(prior, bool) or not math.isfinite(float(prior)) or float(prior) < 0.0:
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
-    if int(max_iter) < 1:
+    if isinstance(max_iter, bool) or int(max_iter) < 1:
         raise ValueError(f"max_iter must be >= 1, got {max_iter!r}")
-    if not math.isfinite(float(tol)) or float(tol) <= 0.0:
+    if isinstance(tol, bool) or not math.isfinite(float(tol)) or float(tol) <= 0.0:
         raise ValueError(f"tol must be finite and positive, got {tol!r}")
+    prior, max_iter, tol = float(prior), int(max_iter), float(tol)
     m = _as_matrix(m)
     K = m.k
     if K == 0:
@@ -406,8 +407,9 @@ def wlw(m, eps: float = EPS, prior: float = 1e-6) -> Coupled:
     ``sum_i p_i = 1``. Exact on consistent matrices (complete or sparse) and
     strictly positive even on strongly inconsistent cycles.
     """
-    if prior < 0.0 or not math.isfinite(prior):
+    if isinstance(prior, bool) or not math.isfinite(float(prior)) or float(prior) < 0.0:
         raise ValueError(f"prior must be finite and non-negative, got {prior!r}")
+    prior = float(prior)
     m = _as_matrix(m)
     K = m.k
     if K == 0:

@@ -124,6 +124,11 @@ def _matrix(records, k, T=1.0):
 
 def synthetic_world(k: int, rho: float = 0.55, seed: int = 0, w_true=(0.5, 0.3, 0.2), prefix: str = "s") -> tuple[list[Item], dict, dict, np.ndarray, np.ndarray]:
     """K items with 3 correlated latent dimensions; overall = w_true . latent."""
+    if isinstance(k, bool) or int(k) < 2:
+        raise ValueError(f"k must be >= 2, got {k!r}")
+    if isinstance(rho, bool) or not np.isfinite(float(rho)) or abs(float(rho)) > 1.0:
+        raise ValueError(f"rho must be finite and in [-1, 1], got {rho!r}")
+    k, rho = int(k), float(rho)
     rng = np.random.default_rng(seed)
     g = rng.normal(size=k)
     lat = np.column_stack([rho * g + np.sqrt(1 - rho**2) * rng.normal(size=k) for _ in DIMS])
@@ -207,6 +212,9 @@ def _roc_suite(test_res, test_truth, test_overall, calib_res, calib_truth, calib
 
 def synthetic_suite(k: int = 40, seed: int = 7, n_seeds: int = 5, judge_kw: dict | None = None, quick: bool = False) -> dict:
     """Everything the figures need, offline. ~1 minute on a laptop."""
+    if isinstance(k, bool) or int(k) < 2:
+        raise ValueError(f"k must be >= 2, got {k!r}")
+    k = int(k)
     t0 = time.time()
     # a realistically noisy judge: 3x overconfident, position-biased, with
     # persistent per-pair errors (intransitivity) and per-call noise

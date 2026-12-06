@@ -292,7 +292,9 @@ class MetaResult:
 
 def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta_temperature: float):
     p = np.array([(ans["meta_fwd"][items[i].id] + ans["meta_rev"][items[i].id]) / 2.0 for i in order], dtype=float)
-    p = p / p.sum()
+    p = np.where(np.isfinite(p) & (p > 0.0), p, 0.0)
+    p_tot = float(p.sum())
+    p = (p / p_tot) if p_tot > 0.0 else np.full(len(order), 1.0 / len(order), dtype=float)
     prior_sub = fused.posterior[order]
     mass = float(prior_sub.sum())
     prior = prior_sub / max(mass, 1e-300)
@@ -372,10 +374,16 @@ async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, 
 def close_pairs(fused: Coupled, top_n: int, margin: float) -> list[tuple[int, int]]:
     """Adjacent pairs in the fused ranking (within the top-n) whose implied
     probability is within ``margin`` of a coin flip."""
-    order = list(fused.order[:top_n])
+    n_top = max(0, int(top_n))
+    mf = float(margin)
+    if not math.isfinite(mf) or mf < 0.0:
+        raise ValueError(f"margin must be finite and >= 0, got {margin!r}")
+    if n_top < 2:
+        return []
+    order = list(fused.order[:n_top])
     out = []
     for a, b in zip(order, order[1:]):
-        if abs(float(fused.implied(a, b)) - 0.5) < margin:
+        if abs(float(fused.implied(a, b)) - 0.5) < mf:
             out.append((int(a), int(b)))
     return out
 
@@ -489,7 +497,9 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
             stderr_post = np.sqrt(np.maximum(np.diag(cov_post), 0.0))
         elif fused.stderr is not None:
             se_arr = np.asarray(fused.stderr, dtype=float)
-            prec = np.where(np.isfinite(se_arr) & (se_arr > 0.0), 1.0 / (se_arr * se_arr), 0.0)
+            valid_se = np.isfinite(se_arr) & (se_arr > 0.0)
+            safe_var = np.where(valid_se, se_arr * se_arr, 1.0)
+            prec = np.where(valid_se, 1.0 / safe_var, 0.0)
             for a, b, _ in obs:
                 pr = float(sigmoid(new_ls[a] - new_ls[b]))
                 w_curv = w_meta * pr * (1.0 - pr)
@@ -523,6 +533,15 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
     return new, res, audit
 
 
+def _check_meta_weight(meta_weight: float) -> float:
+    if isinstance(meta_weight, bool):
+        raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
+    w_meta = float(meta_weight)
+    if not math.isfinite(w_meta) or w_meta < 0.0:
+        raise ValueError(f"meta_weight must be finite and non-negative, got {meta_weight!r}")
+    return w_meta
+
+
 def pairwise_meta(
     backend,
     objective,
@@ -534,11 +553,12 @@ def pairwise_meta(
     meta_weight: float = 3.0,
 ) -> tuple[Coupled, MetaResult, list[dict]]:
     """Option C. Returns (re-coupled Coupled, MetaResult, audit rows)."""
+    w_meta = _check_meta_weight(meta_weight)
     if not pairs:
         return fused, MetaResult("pairwise-meta"), []
     reqs = _pairwise_meta_prep(objective, items, coupled, dims, pairs)
     answers = backend.system_one_many(reqs)
-    return _pairwise_meta_post(items, fused, pairs, answers, meta_weight)
+    return _pairwise_meta_post(items, fused, pairs, answers, w_meta)
 
 
 async def apairwise_meta(
@@ -552,11 +572,12 @@ async def apairwise_meta(
     meta_weight: float = 3.0,
 ) -> tuple[Coupled, MetaResult, list[dict]]:
     """Async counterpart to :func:`pairwise_meta`."""
+    w_meta = _check_meta_weight(meta_weight)
     if not pairs:
         return fused, MetaResult("pairwise-meta"), []
     reqs = _pairwise_meta_prep(objective, items, coupled, dims, pairs)
     answers = await backend.asystem_one_many(reqs)
-    return _pairwise_meta_post(items, fused, pairs, answers, meta_weight)
+    return _pairwise_meta_post(items, fused, pairs, answers, w_meta)
 
 
 def gap(post) -> float:
@@ -633,8 +654,9 @@ def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: in
 def _referee_post(items, ans: dict, info: dict, n_pick: int):
     p_stop = float(ans.get("STOP", 0.0))
     ranked = sorted((k for k in info), key=lambda k: -ans.get(k, 0.0))
-    stop = p_stop >= 0.5 or not ranked
-    picks = [] if stop else [info[k] for k in ranked[:n_pick]]
+    k_pick = max(0, int(n_pick))
+    stop = p_stop >= 0.5 or not ranked or k_pick == 0
+    picks = [] if stop else [info[k] for k in ranked[:k_pick]]
     verdict = {
         "p_stop": p_stop,
         "stop": stop,

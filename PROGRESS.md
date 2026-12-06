@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 350 passing (`pytest`, offline, ~7.0 s).
+- **Tests**: 353 passing (`pytest`, offline, ~6.8 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -310,6 +310,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
   - `metrics.py`: validated `P.shape == (n, n)` in `pairwise_accuracy()` and `pair_scores_labels()` (preventing silent truncation), fixed upper-triangular `NaN` injection on orientation swaps in `pair_scores_labels()`, and rejected boolean `k` in `top_k_recall()` and `ndcg()`.
   - `schedule.py`: returned `[]` cleanly when `top_m < 2` in `active_pairs()` (preventing negative-slice inversion).
   - `result.py`: rejected negative/boolean `top` in `table()` and `markdown()`, escaped `|`/`\n`/`\r` in `markdown()` IDs and dimension headers, and rejected `bool` in `_index_of()` (`350` tests passing).
+- **Cycle 57 — Zero-Stderr `pairwise_meta` Fix, Negative-Slice Guards, `couple` Booleans & `synthetic_world` Validation**:
+  - `blend.py`: eliminated eager `1.0 / 0.0` `RuntimeWarning` in `_pairwise_meta_post()` when `fused.stderr` contains `0.0`, guarded all-zero meta-judge answers in `_meta_judge_post()`, fixed negative-slice inversions in `close_pairs()` and `_referee_post()`, and validated `meta_weight` upfront in `pairwise_meta()`/`apairwise_meta()`.
+  - `couple.py` & `eval.py`: rejected boolean parameters in `bradley_terry()`/`wlw()` and validated `k >= 2` and finite `rho in [-1, 1]` in `synthetic_world()`/`synthetic_suite()` (`353` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -317,4 +320,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 56).
+Last commit: see `git log -1` (Audit cycle 57).
