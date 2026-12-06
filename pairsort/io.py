@@ -12,32 +12,37 @@ from .sorter import Item
 
 def _first_present(d: dict, keys: tuple[str, ...]):
     for k in keys:
-        if k in d and d[k] is not None and d[k] != "":
+        if k in d and d[k] is not None and str(d[k]).strip() != "":
             return d.pop(k)
     return None
+
+
+def _valid_raw_id(val: Any) -> str | None:
+    if val is None or isinstance(val, (bool, dict, list)):
+        return None
+    s = str(val).strip()
+    return s if s else None
 
 
 def _item_from(d: dict, n: int) -> Item:
     d = dict(d)
     raw_id = d.pop("id", None)
-    if raw_id is None or str(raw_id).strip() == "":
-        raw_id = d.get("key")
-    iid = str(raw_id).strip() if (raw_id is not None and str(raw_id).strip() != "") else f"item{n + 1}"
+    iid = _valid_raw_id(raw_id) or _valid_raw_id(d.get("key")) or f"item{n + 1}"
 
     raw_text = d.pop("text", None)
     if raw_text is not None and str(raw_text).strip() != "":
         text = str(raw_text)
     else:
         raw_title = d.pop("title", None)
-        title = "" if raw_title is None else str(raw_title)
+        title = "" if (raw_title is None or not str(raw_title).strip()) else str(raw_title)
         body = _first_present(d, ("abstract", "body", "description", "content", "summary"))
         if title and body is not None:
             text = f"{title}\n{body}".strip()
         elif title:
-            text = str(title)
+            text = title
         elif body is not None:
             text = str(body)
-        elif "name" in d and d["name"] is not None:
+        elif "name" in d and d["name"] is not None and str(d["name"]).strip() != "":
             text = str(d["name"])
         else:
             # Last resort: serialize remaining non-label metadata so items are never silently empty.

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import warnings
 from statistics import NormalDist
 from typing import Callable
@@ -123,7 +124,7 @@ class PairSorter:
 
         self.backend = as_judge(backend)
         self.dimensions = as_dimensions(dimensions)
-        self.objective = objective
+        self.objective = "" if objective is None else str(objective)
         if coupling not in VALID_COUPLINGS:
             raise ValueError(f"unknown coupling method {coupling!r}; valid: {sorted(VALID_COUPLINGS)}")
         self.coupling = coupling
@@ -174,7 +175,14 @@ class PairSorter:
             raise ValueError(f"unknown state_mode {state_mode!r}; use 'auto', 'pair', or 'shared'")
         self.state_mode = state_mode
         self.max_shared_chars = _nonbool_int(max_shared_chars, "max_shared_chars", 1)
-        self.profile = profile or Profile()
+        if profile is None:
+            self.profile = Profile()
+        elif isinstance(profile, Profile):
+            self.profile = profile
+        elif isinstance(profile, (str, os.PathLike)):
+            self.profile = Profile.load(profile)
+        else:
+            raise TypeError(f"profile must be a Profile, path, or None, got {type(profile).__name__}")
         if norm is None:
             prof_norm = (
                 self.profile.meta.get("norm")
@@ -578,7 +586,7 @@ class PairSorter:
         lm = getattr(self.backend, "mean_label_mass", None)
         if lm is None:
             lm = getattr(root_backend, "mean_label_mass", None)
-        if lm is not None and math.isfinite(float(lm)):
+        if lm is not None and not isinstance(lm, bool) and math.isfinite(float(lm)):
             cfg["mean_label_mass"] = round(float(lm), 5)
 
         res = SortResult(

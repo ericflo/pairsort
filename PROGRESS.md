@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 506 passing (`pytest`, offline, ~12.4 s).
+- **Tests**: 509 passing (`pytest`, offline, ~12.4 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -443,6 +443,9 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 103 — CLI Pool Cleanup & `insert`/`merge` Parity, `api.py` Blank-ID Round-Trip Safety & Type Guards**:
   - `cli.py`: closed `OpenRouterJevJudge` after `probe()` in `cmd_backends()` (`try`/`finally`); added `--focus-top-k` to `pairsort insert` (inheriting `existing.config["focus_top_k"]` by default); rejected `< 2` files in `cmd_merge()` after path checks; normalized hyphenated `pair_strategy` in `cmd_sort()`.
   - `api.py`: rejected blank/boolean dict keys in `as_items()` and treated blank/boolean `.id` / `id_col` values as missing in `as_items(key=...)` and `sort_dataframe()` so all results round-trip cleanly through `SortResult.save()`/`load()`; added fail-fast type guards on `insert()`/`ainsert()` (`SortResult`), `sort()`/`asort()`/`insert()`/`ainsert()` (`verbose`), `estimate()` (`both_orders`, `pair_strategy`, `model`), and `Sorter.objective()` (`506` tests passing).
+- **Cycle 104 — Honest Unobserved-Item `stderr` Propagation, Log-Exact `meta_judge` Pooling, `PairSorter` & `io.py` Hardening**:
+  - `blend.py`: preserved `np.inf` in `fused.stderr` across `LinearBlend.fuse()` and `_pairwise_meta_post()` for unobserved items whose Moore–Penrose covariance diagonal is `0.0` (preventing false zero-uncertainty reports in `referee()` and `to_records()`); switched `_meta_judge_post()` to pure log-strength-space pooling so `alpha=0` is machine-exact identity (`< 1e-12`) even across extreme spreads; rejected float/bool `top_m`, `top_n`, and `n_pick`.
+  - `sorter.py` & `io.py`: normalized `PairSorter(objective=None)` to `""`, accepted `Profile` file paths in `PairSorter(profile=...)` (rejecting invalid types), and ignored boolean `mean_label_mass` in `_build_result()`; ignored bool/container `id`/`key` and whitespace-only title/body/name cells in `io._item_from()` (`509` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -450,4 +453,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 103).
+Last commit: see `git log -1` (Audit cycle 104).

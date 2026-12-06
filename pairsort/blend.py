@@ -287,12 +287,15 @@ class LinearBlend:
         stderr = None
         if dims and all(coupled[d].cov is not None for d in dims):
             cov = np.zeros((K, K), dtype=float)
+            unobs = np.zeros(K, dtype=bool)
             for c, d in zip(mult, dims):
                 cf = float(c)
                 if cf != 0.0:
                     cov = cov + (cf * cf) * coupled[d].cov
+                    if coupled[d].stderr is not None:
+                        unobs |= ~np.isfinite(np.asarray(coupled[d].stderr, dtype=float))
             cov = 0.5 * (cov + cov.T)
-            stderr = np.sqrt(np.maximum(np.diag(cov), 0.0))
+            stderr = np.where(unobs, np.inf, np.sqrt(np.maximum(np.diag(cov), 0.0)))
         elif dims and all(coupled[d].stderr is not None for d in dims):
             var = np.zeros(K, dtype=float)
             for c, d in zip(mult, dims):
@@ -392,24 +395,23 @@ def _meta_judge_post(order, items, fused: Coupled, ans: dict, alpha: float, meta
     p = np.where(np.isfinite(p) & (p > 0.0), p, 0.0)
     p_tot = float(p.sum())
     p = (p / p_tot) if p_tot > 0.0 else np.full(len(order), 1.0 / len(order), dtype=float)
-    prior_sub = fused.posterior[order]
-    mass = float(prior_sub.sum())
-    prior = prior_sub / max(mass, 1e-300)
-    pm = np.exp(np.log(np.maximum(p, 1e-12)) / meta_temperature)
-    pm = pm / pm.sum()
-    # Bayesian logarithmic opinion pool preserving total mass on the top-m subset:
-    # exact identity at alpha=0, honest posterior separation when meta-judge is decisive.
-    score = (1.0 - alpha) * np.log(np.maximum(prior, 1e-12)) + alpha * np.log(np.maximum(pm, 1e-12))
-    score = score - score.max()
-    sub_post = np.exp(score)
-    sub_post = sub_post / sub_post.sum()
-    # Update only the top-m subset in log-strength space so tail items outside `order`
-    # keep their exact relative log_strength even under softmax underflow.
+    # Bayesian logarithmic opinion pool directly in log-strength space preserving total mass on
+    # the top-m subset: exact identity at alpha=0 at any separation, without 1e-12/1e-300 underflow.
     new_ls = np.array(fused.log_strength, dtype=float, copy=True)
     sub_ls = new_ls[order]
     sub_max = float(sub_ls.max())
     log_sum_order = sub_max + math.log(float(np.sum(np.exp(sub_ls - sub_max))))
-    new_ls[order] = log_sum_order + np.log(np.maximum(sub_post, 1e-300))
+    log_prior = sub_ls - log_sum_order
+    if alpha == 0.0:
+        score = log_prior
+    else:
+        log_pm_raw = np.log(np.maximum(p, 1e-12)) / meta_temperature
+        pm_max = float(log_pm_raw.max())
+        log_pm = log_pm_raw - (pm_max + math.log(float(np.sum(np.exp(log_pm_raw - pm_max)))))
+        score = (1.0 - alpha) * log_prior + alpha * log_pm
+    sc_max = float(score.max())
+    log_sub_post = score - (sc_max + math.log(float(np.sum(np.exp(score - sc_max)))))
+    new_ls[order] = log_sum_order + log_sub_post
     new_ls = new_ls - new_ls.mean()
     post = np.exp(new_ls - new_ls.max())
     post = post / post.sum()
@@ -441,6 +443,8 @@ def _validate_meta_params(alpha: float, meta_temperature: float) -> tuple[float,
 def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Option B. Returns (new fused Coupled, MetaResult)."""
+    if isinstance(top_m, (bool, float)):
+        raise ValueError(f"top_m must be an integer, got {top_m!r}")
     a, t = _validate_meta_params(alpha, meta_temperature)
     order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
     if len(order) < 2:
@@ -459,6 +463,8 @@ def meta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: 
 async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, top_m: int = 5, alpha: float = 0.5,
                       meta_temperature: float = 2.0) -> tuple[Coupled, MetaResult]:
     """Async counterpart to :func:`meta_judge`."""
+    if isinstance(top_m, (bool, float)):
+        raise ValueError(f"top_m must be an integer, got {top_m!r}")
     a, t = _validate_meta_params(alpha, meta_temperature)
     order = list(fused.order[: min(max(0, int(top_m)), len(items), 26)])
     if len(order) < 2:
@@ -481,8 +487,10 @@ async def ameta_judge(backend, objective, items, coupled, dims, fused: Coupled, 
 def close_pairs(fused: Coupled, top_n: int, margin: float) -> list[tuple[int, int]]:
     """Adjacent pairs in the fused ranking (within the top-n) whose implied
     probability is within ``margin`` of a coin flip."""
-    if isinstance(top_n, bool) or isinstance(margin, bool):
-        raise ValueError(f"close_pairs arguments must be numeric, not booleans: top_n={top_n!r}, margin={margin!r}")
+    if isinstance(top_n, (bool, float)):
+        raise ValueError(f"top_n must be an integer (not booleans or floats), got {top_n!r}")
+    if isinstance(margin, bool):
+        raise ValueError(f"close_pairs margin must be numeric (not booleans), got {margin!r}")
     n_top = max(0, int(top_n))
     mf = float(margin)
     if not math.isfinite(mf) or mf < 0.0:
@@ -611,6 +619,14 @@ def _pairwise_meta_post(items, fused: Coupled, pairs, answers, meta_weight: floa
                         cov_post -= (w_curv / denom) * np.outer(v, v)
             cov_post = 0.5 * (cov_post + cov_post.T)
             stderr_post = np.sqrt(np.maximum(np.diag(cov_post), 0.0))
+            if fused.stderr is not None:
+                prev_unobs = ~np.isfinite(np.asarray(fused.stderr, dtype=float))
+                if np.any(prev_unobs):
+                    touched = np.zeros(len(stderr_post), dtype=bool)
+                    for a, b, _ in obs:
+                        touched[a] = True
+                        touched[b] = True
+                    stderr_post = np.where(prev_unobs & (~touched), np.inf, stderr_post)
         elif fused.stderr is not None:
             se_arr = np.asarray(fused.stderr, dtype=float)
             valid_se = np.isfinite(se_arr) & (se_arr > 0.0)
@@ -775,6 +791,8 @@ def _referee_prep(objective, items, fused: Coupled, candidates, asked, total: in
 
 
 def _referee_post(items, ans: dict, info: dict, n_pick: int):
+    if isinstance(n_pick, (bool, float)):
+        raise ValueError(f"n_pick must be an integer, got {n_pick!r}")
     p_stop = float(ans.get("STOP", 0.0))
     ranked = sorted((k for k in info), key=lambda k: -ans.get(k, 0.0))
     k_pick = max(0, int(n_pick))
