@@ -847,13 +847,17 @@ def sort_dataframe(
         return str(v)
 
     if records:
-        avail_cols = set(records[0].keys())
+        if not all(isinstance(r, dict) for r in records):
+            raise TypeError("sort_dataframe list input must contain dicts")
+        avail_cols: set[Any] = set()
+        for r in records:
+            avail_cols.update(r.keys())
         if id_col is not None and id_col not in avail_cols:
-            raise KeyError(f"id_col {id_col!r} not found in columns {sorted(avail_cols)}")
+            raise KeyError(f"id_col {id_col!r} not found in columns {sorted(avail_cols, key=str)}")
         req_text_cols = text_col if isinstance(text_col, list) else ([text_col] if isinstance(text_col, str) else [])
         missing_cols = [c for c in req_text_cols if c not in avail_cols]
         if missing_cols:
-            raise KeyError(f"text_col {missing_cols!r} not found in columns {sorted(avail_cols)}")
+            raise KeyError(f"text_col {missing_cols!r} not found in columns {sorted(avail_cols, key=str)}")
 
     items: list[Item] = []
     for idx, row in enumerate(records):

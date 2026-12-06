@@ -615,7 +615,29 @@ class OpenAICompatJudge(_HTTPJudgeBase):
         if not choices or not isinstance(choices[0], dict):
             raise RuntimeError(f"{self.provider_name}: response contained no choices")
         msg = choices[0].get("message") or {}
-        return str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
+        if not isinstance(msg, dict):
+            return ""
+        raw = msg.get("content")
+        if raw is None:
+            return ""
+        if isinstance(raw, str):
+            return raw.strip()
+        if isinstance(raw, list):
+            parts: list[str] = []
+            for block in raw:
+                if isinstance(block, str):
+                    parts.append(block)
+                elif isinstance(block, dict):
+                    btype = str(block.get("type") or "").lower()
+                    if btype in ("thinking", "reasoning", "thought", "redacted_thinking"):
+                        continue
+                    txt = block.get("text")
+                    if isinstance(txt, str):
+                        parts.append(txt)
+                    elif isinstance(txt, dict) and isinstance(txt.get("value"), str):
+                        parts.append(txt["value"])
+            return "\n".join(parts).strip()
+        return str(raw).strip()
 
     def _via_verbal(self, prompt: str, letters: str) -> dict[str, float]:
         data = self._post(self._verbal_body(prompt, len(letters)))

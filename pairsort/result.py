@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import NormalDist
@@ -15,6 +17,30 @@ from . import blend as B
 from .couple import Coupled, bradley_terry, couple
 from .metrics import kendall_tau, rbo, spearman
 from .pairwise import PairwiseMatrix, position_bias
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write UTF-8 text atomically via a unique sibling temp file and ``os.replace``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _sanitize_json(obj: Any) -> Any:
@@ -1030,9 +1056,8 @@ class SortResult:
 
     def save(self, path: str | Path, *, indent: int = 2) -> None:
         """Persist this :class:`SortResult` losslessly to JSON (reloadable with :meth:`load`)."""
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(self.to_json(indent=indent) + "\n", encoding="utf-8")
+        payload = self.to_json(indent=indent) + "\n"
+        _atomic_write_text(Path(path), payload)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SortResult":
@@ -1043,9 +1068,20 @@ class SortResult:
         raw_dims = data.get("dimensions")
         if not isinstance(raw_items, list) or not isinstance(raw_dims, list):
             raise ValueError("SortResult JSON must contain 'items' and 'dimensions' lists")
-        items = [Item(str(it["id"]), str(it["text"])) for it in raw_items]
+        items: list[Item] = []
+        seen_ids: set[str] = set()
+        for idx, it in enumerate(raw_items):
+            if not isinstance(it, dict) or "id" not in it or "text" not in it:
+                raise ValueError(f"items[{idx}] must be a JSON object with 'id' and 'text' fields")
+            iid = str(it["id"])
+            if iid in seen_ids:
+                raise ValueError(f"duplicate item id {iid!r} in SortResult JSON")
+            seen_ids.add(iid)
+            items.append(Item(iid, str(it["text"])))
         K = len(items)
-        dims = list(raw_dims)
+        dims = [str(d) for d in raw_dims]
+        if len(set(dims)) != len(dims):
+            raise ValueError("duplicate dimension names in SortResult JSON")
         coupling_map = data.get("coupling") or {}
         pw_map = data.get("pairwise") or {}
         cnt_map = data.get("pairwise_counts") or {}
@@ -1098,11 +1134,21 @@ class SortResult:
         id_to_idx = {it.id: i for i, it in enumerate(items)}
         ranking_rows = data.get("ranking") or []
         saved_ls = data.get("fused_log_strength")
-        if saved_ls is not None and len(saved_ls) == K:
-            ls = np.asarray(saved_ls, dtype=float)
-            ls = ls - ls.mean()
-            ex = np.exp(ls - ls.max())
-            full_post = ex / ex.sum()
+        if saved_ls is not None:
+            if not isinstance(saved_ls, list) or len(saved_ls) != K:
+                raise ValueError(f"fused_log_strength must be a list of length {K}")
+            try:
+                ls = np.asarray(saved_ls, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("fused_log_strength entries must be finite numbers") from exc
+            if ls.ndim != 1 or not np.all(np.isfinite(ls)):
+                raise ValueError("fused_log_strength entries must be finite numbers")
+            if K > 0:
+                ls = ls - ls.mean()
+                ex = np.exp(ls - ls.max())
+                full_post = ex / ex.sum()
+            else:
+                full_post = np.empty(0, dtype=float)
             fused = Coupled(
                 full_post,
                 str(data.get("fusion", fused.method)),

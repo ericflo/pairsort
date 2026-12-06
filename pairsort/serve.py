@@ -115,9 +115,9 @@ def handle_systemone(backend: JudgeBackend, body: dict) -> dict:
             crit = q.get("criteria") if isinstance(q.get("criteria"), dict) else {}
             choices[key] = Choice(q.get("instructions", ""), {"true": crit.get("true", "yes"), "false": crit.get("false", "no")})
         elif qtype == "score":
-            levels = q.get("criteria") or []
-            if not levels:
-                errors[key] = "score question requires non-empty criteria levels"
+            levels = q.get("criteria")
+            if not isinstance(levels, list) or not levels:
+                errors[key] = "score question requires a non-empty list of criteria levels"
                 continue
             choices[key] = Choice(q.get("instructions", ""), {str(n): lv for n, lv in enumerate(levels)})
         else:
@@ -177,10 +177,14 @@ def handle_decisions(backend: JudgeBackend, body: dict) -> dict:
     is_list = isinstance(raw_questions, list)
     if is_list:
         q_items: list[tuple[str, dict]] = []
+        seen_names: set[str] = set()
         for idx, entry in enumerate(raw_questions):
             if not isinstance(entry, dict):
                 raise ValueError(f"questions[{idx}] must be a JSON object")
             qname = str(entry.get("name") or entry.get("id") or f"q{idx}")
+            if qname in seen_names:
+                raise ValueError(f"duplicate question name {qname!r} in 'questions'")
+            seen_names.add(qname)
             q_items.append((qname, entry))
     elif isinstance(raw_questions, dict):
         q_items = [(str(k), v) for k, v in raw_questions.items()]
@@ -314,9 +318,11 @@ def _per_request_caps(backend: JudgeBackend, body: dict) -> tuple[float | None, 
     max_cost = _effective_max_cost(body.get("max_cost_usd"), backend.max_cost_usd)
     max_req = backend.max_requests
     if body.get("max_requests") is not None:
+        if isinstance(body["max_requests"], bool):
+            raise ValueError(f"max_requests must be a non-negative integer, got {body['max_requests']!r}")
         rc = int(body["max_requests"])
-        if rc < 1:
-            raise ValueError(f"max_requests must be >= 1, got {body['max_requests']!r}")
+        if rc < 0:
+            raise ValueError(f"max_requests must be >= 0, got {body['max_requests']!r}")
         max_req = rc if max_req is None else min(rc, max_req)
     return max_cost, max_req
 

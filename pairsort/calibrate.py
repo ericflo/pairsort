@@ -285,9 +285,9 @@ class Profile:
         return json.dumps(_sanitize_json(self.__dict__), indent=2, allow_nan=False)
 
     def save(self, path) -> None:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(self.to_json() + "\n", encoding="utf-8")
+        from .result import _atomic_write_text
+
+        _atomic_write_text(Path(path), self.to_json() + "\n")
 
     @classmethod
     def load(cls, path) -> "Profile":

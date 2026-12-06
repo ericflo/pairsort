@@ -21,7 +21,7 @@ _Last updated: 2026-12-06_
   and fused, Kendall τ / Spearman, ECE, cost), `examples/make_plots.py` → `examples/figures/*.png`
   (ROC, AUC per stage, calibration, τ-vs-pairs, guards, paper ranking). Results JSON in `examples/results/`.
 - **CLI**: `pairsort sort | insert | explain | diff | merge | compare | audit | calibrate | eval | agreement | backends | estimate | mcp | cache | serve | demo`.
-- **Tests**: 315 passing (`pytest`, offline, ~6.9 s).
+- **Tests**: 320 passing (`pytest`, offline, ~7.0 s).
 - **README** with figures, results tables, backends table, Jev wire mapping, reproduction commands.
 
 ## Real-judge results (DeepSeek-V4.1-Flash fallback, 16 papers, 720 judgments, $0.050)
@@ -274,6 +274,10 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - **Cycle 47 — Dynamic CLI `PAIRSORT_CACHE`, Budget-Cap Validation, UTC `parse_retry_after` & Shorthand CLI Weights**:
   - `backends/base.py` & `backends/__init__.py`: fail-fast validated finite `max_cost_usd >= 0.0` and `max_requests >= 0` (preserving `0` for cache-only mode while blocking `NaN`/negative caps) in `JudgeBackend.__init__` and `make_backend()`; treated naive RFC-2822 HTTP-dates as UTC in `parse_retry_after()`.
   - `cli.py` & `docs/usage.md`: resolved `default_cache_dir()` dynamically in `_backend()` and `cmd_cache()` when `--cache-dir` is omitted (fixing `PAIRSORT_CACHE=""` being ignored in the CLI); accepted shorthand CLI weights (`+.5`, `-.25`, `+2`); updated `docs/usage.md` for `/v1/models`, backends layout, and 300+ tests (`315` tests passing).
+- **Cycle 48 — Atomic `save()`, Strict `from_dict()`, Structured Content Blocks, `serve` & Sparse `sort_dataframe` Hardening**:
+  - `result.py` & `calibrate.py`: replaced in-place writes in `SortResult.save()` and `Profile.save()` with atomic sibling temp-file write + `os.replace()` (preserving existing persisted files on crashes/interrupts); validated item dict shape, unique IDs, duplicate dims, and finite `fused_log_strength` in `SortResult.from_dict()`.
+  - `backends/providers.py`: updated `OpenAICompatJudge._extract_chat_text()` to parse list-shaped typed `message.content` blocks while stripping thinking/reasoning blocks.
+  - `serve.py` & `api.py`: required list-typed `criteria` for `score` questions in `handle_systemone()`, rejected duplicate question names in list-shaped `handle_decisions()`, allowed `max_requests=0` (cache-only) while rejecting booleans/negatives in `_per_request_caps()`, and validated columns against the union of keys across sparse `list[dict]` inputs in `sort_dataframe()` (`320` tests passing).
 
 ## Next
 - Collect human ballots (issues labeled `human-ballot`), then `pairsort agreement --github ericflo/pairsort` and commit
@@ -281,4 +285,4 @@ Active + adaptive stop: τ 0.858 with 80/120 pairs.
 - Exercise the in-process open-model adapters against real checkpoints (needs GPU + each project's package).
 - Optional: a Worker/Supabase `submit_endpoint` for ballots.
 
-Last commit: see `git log -1` (Audit cycle 47).
+Last commit: see `git log -1` (Audit cycle 48).
