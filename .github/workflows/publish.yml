@@ -59,13 +59,30 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # Keep the PyPI trusted publisher tied to this workflow and environment.
+      # Only the hash lock is checked out. Never import the built project here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/publish/requirements.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install verified publisher wheels
+        run: |
+          python -I -m venv "$RUNNER_TEMP/publisher"
+          "$RUNNER_TEMP/publisher/bin/python" -I -m pip install --only-binary=:all: --require-hashes -r .github/publish/requirements.txt
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
-        with:
-          repository-url: https://test.pypi.org/legacy/
+      - name: Sign each distribution and upload with short-lived OIDC credentials
+        run: |
+          py="$RUNNER_TEMP/publisher/bin/python"
+          "$py" -I -m twine check --strict dist/*
+          "$py" -I -m pypi_attestations sign dist/*.whl dist/*.tar.gz
+          "$py" -I -m twine upload --non-interactive --attestations --repository-url https://test.pypi.org/legacy/ dist/*
 
   publish-pypi:
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
@@ -77,8 +94,27 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # Keep the PyPI trusted publisher tied to this workflow and environment.
+      # Only the hash lock is checked out. Never import the built project here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/publish/requirements.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install verified publisher wheels
+        run: |
+          python -I -m venv "$RUNNER_TEMP/publisher"
+          "$RUNNER_TEMP/publisher/bin/python" -I -m pip install --only-binary=:all: --require-hashes -r .github/publish/requirements.txt
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+      - name: Sign each distribution and upload with short-lived OIDC credentials
+        run: |
+          py="$RUNNER_TEMP/publisher/bin/python"
+          "$py" -I -m twine check --strict dist/*
+          "$py" -I -m pypi_attestations sign dist/*.whl dist/*.tar.gz
+          "$py" -I -m twine upload --non-interactive --attestations --repository-url https://upload.pypi.org/legacy/ dist/*
