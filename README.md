@@ -3,7 +3,7 @@
 **Sort anything with Jev.** [Jev](https://ericflo.github.io/pairsort/judges.html) judges *"which of these two is
 better?"* for a fraction of a cent. pairsort turns its answers into one ranking with honest probabilities.
 
-[![tests](https://github.com/ericflo/pairsort/actions/workflows/ci.yml/badge.svg)](https://github.com/ericflo/pairsort/actions/workflows/ci.yml)
+[![tests](https://ci.eflorenzano.com/api/badges/24/status.svg)](https://ci.eflorenzano.com/repos/24)
 [![PyPI](https://img.shields.io/pypi/v/pairsort)](https://pypi.org/project/pairsort/)
 [![site](https://img.shields.io/badge/site-ericflo.github.io%2Fpairsort-2a78d6)](https://ericflo.github.io/pairsort/)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ericflo/pairsort/blob/main/LICENSE)
